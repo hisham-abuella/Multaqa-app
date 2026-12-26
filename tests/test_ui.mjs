@@ -1,0 +1,1873 @@
+#!/usr/bin/env node
+// Multaqa UI regression suite: the real web app in headless Chrome (desktop 1440x900, then iPhone 390x844).
+// Node 24 built-ins only (fetch, WebSocket); Chrome is driven over the DevTools protocol. No npm packages.
+//
+// Safety: everything runs against a throwaway copy of the app (temp folder multaqa-ui-*), with two temp spaces,
+// its own servers on free 127.0.0.1 ports, a sanitized environment, and a Chrome that can only reach 127.0.0.1.
+// The server runs with --no-ai (and /api/ask is answered by this script), the app copy has no git remote
+// (so /api/about has nothing to fetch). It never touches the configured data folder, the real spaces or the real ports.
+//
+// Usage: node tests/test_ui.mjs      (CHROME=/path/to/chrome to override)
+
+import { spawn, execFileSync } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+
+const LEGACY_PREFIX = "oldapp-", LEGACY_THEME = "Old green";   // synthetic stand-ins for the legacy names
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- results ----------
+// KNOWN maps a check name (without the "desktop: " / "iphone: " prefix) to the real app bug it exposes.
+// A known check is expected to fail (XFAIL, not counted); if it starts passing, that is reported as a failure
+// so the entry gets removed.
+const KNOWN = {
+  "phone: first visit to the doc editor shows a pressed view mode":
+    "web/app.js:1255 stores no mode on a first visit, so a phone gets 'split', which the phone CSS hides while neither Write nor Preview is pressed",
+  "phone: swipe right on Home does not open the hidden menu":
+    "web/app.js phoneGestures: a right swipe opens the nav drawer on Home, where the sidebar is display:none (empty drawer)",
+};
+let failures = 0, xfails = 0, passes = 0;
+const knownKey = (name) => name.replace(/^(desktop|iphone): /, (m, k) => (k === "iphone" ? "phone: " : ""));
+
+function record(ok, name, detail = "") {
+  const known = KNOWN[knownKey(name)] || KNOWN[name.replace(/^(desktop|iphone): /, "")];
+  if (known) {
+    if (ok) { failures++; console.log(`FAIL ${name} (listed as a known bug but it passes now: remove it from KNOWN)`); }
+    else { xfails++; console.log(`XFAIL ${name} (known: ${known})`); }
+    return ok;
+  }
+  if (ok) { passes++; console.log(`PASS ${name}`); }
+  else { failures++; console.log(`FAIL ${name}${detail ? ` - ${detail}` : ""}`); }
+  return ok;
+}
+
+async function check(name, fn) {
+  try {
+    const res = await fn();
+    if (res === true || res === undefined) return record(true, name);
+    return record(false, name, String(res));
+  } catch (err) {
+    return record(false, name, err?.message || String(err));
+  }
+}
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(typeof msg === "function" ? msg() : msg);
+}
+
+async function waitFor(fn, { timeout = 8000, interval = 60, msg = "condition timed out" } = {}) {
+  const end = Date.now() + timeout;
+  let lastErr = null;
+  while (Date.now() < end) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch (e) {
+      lastErr = e;
+    }
+    await sleep(interval);
+  }
+  throw new Error(lastErr ? `${msg}: ${lastErr.message}` : msg);
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+function localISO(d = new Date()) {
+  const x = new Date(d.getTime() - d.getTimezoneOffset() * 6e4);
+  return x.toISOString().slice(0, 10);
+}
+
+
+// ---------- tiny CDP client ----------
+class CDP {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.listeners = new Map();
+  }
+  async connect() {
+    this.ws = new WebSocket(this.wsUrl);
+    await new Promise((resolve, reject) => {
+      const onOpen = () => { cleanup(); resolve(); };
+      const onErr = (e) => { cleanup(); reject(new Error(e.message || "WebSocket error")); };
+      const cleanup = () => {
+        this.ws.removeEventListener("open", onOpen);
+        this.ws.removeEventListener("error", onErr);
+      };
+      this.ws.addEventListener("open", onOpen);
+      this.ws.addEventListener("error", onErr);
+    });
+    this.ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(typeof ev.data === "string" ? ev.data : String(ev.data));
+      if (msg.id) {
+        const p = this.pending.get(msg.id);
+        if (!p) return;
+        this.pending.delete(msg.id);
+        clearTimeout(p.timer);
+        if (msg.error) p.reject(new Error(`${p.method}: ${msg.error.message}`));
+        else p.resolve(msg.result || {});
+      } else if (msg.method) {
+        const fns = this.listeners.get(msg.method);
+        if (fns) for (const fn of fns) fn(msg.params || {}, msg.sessionId || null);
+      }
+    });
+  }
+  send(method, params = {}, sessionId = undefined, timeout = 15000) {
+    const id = this.nextId++;
+    const payload = { id, method, params };
+    if (sessionId) payload.sessionId = sessionId;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP timeout: ${method}`));
+      }, timeout);
+      this.pending.set(id, { resolve, reject, timer, method });
+      this.ws.send(JSON.stringify(payload));
+    });
+  }
+  on(event, fn) {
+    let arr = this.listeners.get(event);
+    if (!arr) this.listeners.set(event, (arr = []));
+    arr.push(fn);
+    return () => {
+      const i = arr.indexOf(fn);
+      if (i >= 0) arr.splice(i, 1);
+    };
+  }
+  close() {
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new Error("CDP closed"));
+    }
+    this.pending.clear();
+    try { this.ws?.close(); } catch {}
+  }
+}
+
+// ---------- page harness ----------
+async function createPass(cdp, { appBase, boardBase, width, height, mobile, touch, dpr }) {
+  const boardOrigin = new URL(boardBase).origin;
+  const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+
+  const childSessions = new Set();
+  const contexts = new Map(); // contextId -> { origin, frameId, sessionId }
+  const errors = [];
+  const cspViolations = [];
+  let allowNetworkStatus = null; // e.g. /status of 40[09]/ when testing negative paths
+  let askIntercepted = 0;
+  let mockBatch409 = null; // { element: {...} }
+
+  const recordError = (kind, text) => {
+    if (allowNetworkStatus && allowNetworkStatus.test(text)) return;
+    errors.push(`[${kind}] ${text}`);
+  };
+  const recordCsp = (text) => cspViolations.push(text);
+
+  const offs = [];
+  const isOurs = (sid) => sid === sessionId || childSessions.has(sid);
+
+  offs.push(cdp.on("Runtime.executionContextCreated", (params, sid) => {
+    if (!isOurs(sid)) return;
+    const ctx = params.context || {};
+    contexts.set(ctx.id, { origin: ctx.origin || "", frameId: ctx.auxData?.frameId || "", sessionId: sid, isDefault: !!ctx.auxData?.isDefault });
+  }));
+  offs.push(cdp.on("Runtime.executionContextDestroyed", (params, sid) => {
+    if (!isOurs(sid)) return;
+    contexts.delete(params.executionContextId);
+  }));
+  offs.push(cdp.on("Runtime.executionContextsCleared", (_, sid) => {
+    for (const [k, v] of contexts) if (v.sessionId === sid) contexts.delete(k);
+  }));
+  offs.push(cdp.on("Runtime.exceptionThrown", (params, sid) => {
+    if (!isOurs(sid)) return;
+    const d = params.exceptionDetails || {};
+    const msg = d.exception?.description || d.text || "uncaught exception";
+    if (/content security policy|csp/i.test(msg)) recordCsp(msg);
+    else recordError("exception", msg);
+  }));
+  offs.push(cdp.on("Runtime.consoleAPICalled", (params, sid) => {
+    if (!isOurs(sid)) return;
+    if (params.type !== "error") return;
+    const txt = (params.args || []).map((a) => a.value ?? a.description ?? "").join(" ");
+    if (/\[MULTAQA-CSP\]/.test(txt)) recordCsp(txt);
+    else if (/content security policy|violates the following|refused to/i.test(txt)) recordCsp(txt);
+    else recordError("console.error", txt);
+  }));
+  offs.push(cdp.on("Log.entryAdded", (params, sid) => {
+    if (!isOurs(sid)) return;
+    const e = params.entry || {};
+    const txt = `${e.text || ""}${e.url ? ` (${e.url})` : ""}`;
+    if (e.source === "security" || /content security policy|violates the following|refused to apply inline style|refused to/i.test(txt)) {
+      recordCsp(txt);
+    } else if (e.level === "error") {
+      recordError(`log:${e.source || "browser"}`, txt);
+    }
+  }));
+
+  const handleFetchPaused = async (params, sid) => {
+    if (!isOurs(sid)) return;
+    const { requestId, request } = params;
+    const url = request.url || "";
+    try {
+      if (url.includes("/api/ask")) {
+        askIntercepted++;
+        const stream = [
+          JSON.stringify({ t: "start", session: "test-session" }),
+          JSON.stringify({ t: "delta", text: "Canned AI reply from test harness." }),
+          JSON.stringify({ t: "done", session: "test-session", changed: false, seconds: 0.1 }),
+        ].join("\n") + "\n";
+        await cdp.send("Fetch.fulfillRequest", {
+          requestId,
+          responseCode: 200,
+          responseHeaders: [
+            { name: "Content-Type", value: "application/x-ndjson; charset=utf-8" },
+            { name: "Cache-Control", value: "no-store" },
+          ],
+          body: Buffer.from(stream, "utf8").toString("base64"),
+        }, sid);
+        return;
+      }
+      if (url.includes("/api/state")) {
+        const res = await fetch(url, { cache: "no-store" });
+        const json = await res.json();
+        json.ai = true; // Ensure Ask AI UI tests run even when `claude` binary is absent.
+        await cdp.send("Fetch.fulfillRequest", {
+          requestId,
+          responseCode: res.status,
+          responseHeaders: [
+            { name: "Content-Type", value: "application/json; charset=utf-8" },
+            { name: "Cache-Control", value: "no-store" },
+          ],
+          body: Buffer.from(JSON.stringify(json), "utf8").toString("base64"),
+        }, sid);
+        return;
+      }
+      if (url.includes("/api/batch") && mockBatch409 && /"expect"/.test(request.postData || "")) {
+        const mock = mockBatch409;
+        mockBatch409 = null;   // one answer only: what the board does next goes to the real server
+        const payload = {
+          error: mock.element ? "someone changed this text while you were editing it" : "someone deleted this while you were editing it",
+          conflict: true,
+          element: mock.element ?? null,
+        };
+        await cdp.send("Fetch.fulfillRequest", {
+          requestId,
+          responseCode: 409,
+          responseHeaders: [
+            { name: "Content-Type", value: "application/json; charset=utf-8" },
+            { name: "Cache-Control", value: "no-store" },
+          ],
+          body: Buffer.from(JSON.stringify(payload), "utf8").toString("base64"),
+        }, sid);
+        return;
+      }
+      await cdp.send("Fetch.continueRequest", { requestId }, sid);
+    } catch {
+      try { await cdp.send("Fetch.continueRequest", { requestId }, sid); } catch {}
+    }
+  };
+  offs.push(cdp.on("Fetch.requestPaused", handleFetchPaused));
+
+  const setupChild = async (sid) => {
+    childSessions.add(sid);
+    try {
+      await cdp.send("Runtime.enable", {}, sid);
+      await cdp.send("Log.enable", {}, sid);
+      await cdp.send("Fetch.enable", {
+        patterns: [{ urlPattern: "*/api/batch*" }],
+      }, sid);
+    } catch {}
+  };
+  offs.push(cdp.on("Target.attachedToTarget", (params, sid) => {
+    if (sid !== sessionId) return;
+    if (params.targetInfo?.type === "iframe") setupChild(params.sessionId);
+  }));
+
+  await cdp.send("Page.enable", {}, sessionId);
+  await cdp.send("Runtime.enable", {}, sessionId);
+  await cdp.send("Log.enable", {}, sessionId);
+  await cdp.send("DOM.enable", {}, sessionId);
+  await cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
+  await cdp.send("Fetch.enable", {
+    patterns: [
+      { urlPattern: "*/api/ask*" },
+      { urlPattern: "*/api/state*" },
+      { urlPattern: "*/api/batch*" },
+    ],
+  }, sessionId);
+
+  await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `
+      document.addEventListener("securitypolicyviolation", (e) => {
+        console.error("[MULTAQA-CSP] " + e.violatedDirective + " blocked=" + e.blockedURI);
+      });
+    `,
+  }, sessionId);
+
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width,
+    height,
+    deviceScaleFactor: dpr,
+    mobile,
+  }, sessionId);
+  await cdp.send("Emulation.setTouchEmulationEnabled", {
+    enabled: touch,
+    maxTouchPoints: touch ? 5 : 1,
+  }, sessionId);
+
+  const evalJS = async (expression, { sid = sessionId, contextId = undefined, awaitPromise = true } = {}) => {
+    const params = { expression, returnByValue: true, awaitPromise };
+    if (contextId !== undefined) params.contextId = contextId;
+    const res = await cdp.send("Runtime.evaluate", params, sid);
+    if (res.exceptionDetails) {
+      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || "eval error");
+    }
+    return res.result?.value;
+  };
+
+  const findBoardContext = () => {
+    for (const [id, ctx] of contexts) {
+      if (ctx.isDefault && ctx.origin === boardOrigin) return { contextId: id, sid: ctx.sessionId };
+    }
+    for (const [id, ctx] of contexts) {
+      if (ctx.origin === boardOrigin) return { contextId: id, sid: ctx.sessionId };
+    }
+    return null;
+  };
+
+  const boardEval = async (expression, { awaitPromise = true } = {}) => {
+    const ctx = await waitFor(findBoardContext, { timeout: 8000, msg: "whiteboard iframe context not found" });
+    return evalJS(expression, { sid: ctx.sid, contextId: ctx.contextId, awaitPromise });
+  };
+
+  const navigate = async (urlOrHash) => {
+    const target = urlOrHash.startsWith("http") ? urlOrHash : `${appBase}/${urlOrHash}`;
+    await cdp.send("Page.navigate", { url: target }, sessionId);
+    await waitFor(() => evalJS(`document.readyState === "complete" && !!document.querySelector("#main .head")`), {
+      timeout: 8000,
+      msg: `page did not load: ${target}`,
+    });
+    await sleep(180);
+  };
+
+  const setHash = async (hash) => {
+    await evalJS(`location.hash = ${JSON.stringify(hash)}`);
+    await sleep(260);
+  };
+
+  const setViewportHeight = async (h) => {
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width,
+      height: h,
+      deviceScaleFactor: dpr,
+      mobile,
+    }, sessionId);
+    await sleep(280);
+  };
+
+  const pressKey = async (key, code = key, vk = undefined, modifiers = 0) => {
+    const base = { key, code, modifiers };
+    if (vk !== undefined) base.windowsVirtualKeyCode = vk;
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", ...base }, sessionId);
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...base }, sessionId);
+  };
+
+  const touchTap = async (x, y) => {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, radiusX: 8, radiusY: 8, force: 1, id: 1 }] }, sessionId);
+    await sleep(40);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, sessionId);
+  };
+
+  const touchSwipe = async (x0, y0, x1, y1, { steps = 8, durationMs = 220, onMid = null } = {}) => {
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: x0, y: y0, radiusX: 10, radiusY: 10, force: 1, id: 1 }],
+    }, sessionId);
+    const stepDelay = Math.max(12, Math.floor(durationMs / steps));
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const x = Math.round(x0 + (x1 - x0) * t);
+      const y = Math.round(y0 + (y1 - y0) * t);
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x, y, radiusX: 10, radiusY: 10, force: 1, id: 1 }],
+      }, sessionId);
+      if (onMid && i === Math.ceil(steps / 2)) await onMid();
+      await sleep(stepDelay);
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, sessionId);
+    await sleep(220);
+  };
+
+  const mouseClick = async (x, y) => {
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }, sessionId);
+    await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 }, sessionId);
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 }, sessionId);
+  };
+
+  const close = async () => {
+    for (const off of offs) off();
+    try { await cdp.send("Target.closeTarget", { targetId }); } catch {}
+  };
+
+  return {
+    sessionId,
+    evalJS,
+    boardEval,
+    navigate,
+    setHash,
+    setViewportHeight,
+    pressKey,
+    touchTap,
+    mouseClick,
+    touchSwipe,
+    errors,
+    cspViolations,
+    getAskIntercepted: () => askIntercepted,
+    setMockBatch409: (v) => { mockBatch409 = v; },
+    withAllowedNetwork: async (re, fn) => {
+      const prev = allowNetworkStatus;
+      allowNetworkStatus = re;
+      try { return await fn(); }
+      finally { allowNetworkStatus = prev; }
+    },
+    clearStorage: async () => {
+      await evalJS(`localStorage.clear(); sessionStorage.clear();`);
+    },
+    clearErrors: () => {
+      errors.length = 0;
+      cspViolations.length = 0;
+    },
+    close,
+  };
+}
+
+
+// ---------- stack: a throwaway copy of the app with two spaces, its own servers, nothing shared ----------
+// Everything lives under one temp folder (multaqa-ui-*): app copy (no git remote, so /api/about cannot fetch),
+// two spaces ("Team" with alpha + beta, "Just me" with secret), the app server (--no-ai) and the whiteboard child.
+const GIT = (() => {
+  try { return execFileSync("/usr/bin/which", ["git"], { encoding: "utf8" }).trim(); } catch { return "/usr/bin/git"; }
+})();
+const PY = (() => {
+  if (process.env.PYTHON) return process.env.PYTHON;
+  try { return execFileSync("/usr/bin/which", ["python3"], { encoding: "utf8" }).trim(); } catch { return "/usr/bin/python3"; }
+})();
+
+function cleanEnv(tmpHome, extra = {}) {
+  return {
+    PATH: [path.dirname(GIT), path.dirname(PY), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
+    HOME: tmpHome,
+    TMPDIR: tmpHome,
+    PYTHONDONTWRITEBYTECODE: "1",
+    PYTHONUTF8: "1",
+    PYTHONNOUSERSITE: "1",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_ALLOW_PROTOCOL: "file",
+    GIT_AUTHOR_NAME: "UI Test", GIT_AUTHOR_EMAIL: "ui-test@example.invalid",
+    GIT_COMMITTER_NAME: "UI Test", GIT_COMMITTER_EMAIL: "ui-test@example.invalid",
+    NO_PROXY: "*",
+    ...extra,
+  };
+}
+
+function run(cmd, args, env, cwd) {
+  return execFileSync(cmd, args, { env, cwd, stdio: "pipe", timeout: 60000, encoding: "utf8" });
+}
+
+function copyTree(src, dst) {
+  fs.cpSync(src, dst, { recursive: true, filter: (s) => !s.includes("__pycache__") });
+}
+
+function waitExit(proc, ms) {
+  return new Promise((resolve) => {
+    if (!proc || proc.exitCode !== null || proc.signalCode) return resolve(true);
+    const t = setTimeout(() => resolve(false), ms);
+    proc.once("exit", () => { clearTimeout(t); resolve(true); });
+  });
+}
+
+function killGroup(proc, signal) {
+  if (!proc || !proc.pid) return;
+  try { process.kill(-proc.pid, signal); } catch { try { proc.kill(signal); } catch {} }
+}
+
+async function stopProc(proc) {
+  if (!proc) return;
+  killGroup(proc, "SIGTERM");
+  if (!(await waitExit(proc, 4000))) {
+    killGroup(proc, "SIGKILL");
+    await waitExit(proc, 3000);
+  }
+}
+
+async function startStack(tmpBase, name, empty = false) {
+  const dir = path.join(tmpBase, name);
+  const home = path.join(dir, "home");
+  const app = path.join(dir, "app");
+  const team = path.join(dir, "team");
+  const mine = path.join(dir, "mine");
+  const spacesFile = path.join(dir, "spaces.json");
+  const spacesHome = path.join(dir, "new-spaces");
+  for (const d of [home, path.join(app, "tools"), path.join(app, "whiteboard"), team, mine, spacesHome]) fs.mkdirSync(d, { recursive: true });
+
+  // app code only (never local/, .git or real projects)
+  fs.copyFileSync(path.join(ROOT, "server.py"), path.join(app, "server.py"));
+  fs.copyFileSync(path.join(ROOT, "whiteboard", "server.py"), path.join(app, "whiteboard", "server.py"));
+  for (const f of fs.readdirSync(path.join(ROOT, "tools"))) {
+    if (/\.(py|sh)$/.test(f)) fs.copyFileSync(path.join(ROOT, "tools", f), path.join(app, "tools", f));
+  }
+  copyTree(path.join(ROOT, "web"), path.join(app, "web"));
+  // The real app may carry a marked block of legacy browser-storage names (or none, in the public build).
+  // Whatever it holds, the tests run against synthetic ones so the migration is tested without real names.
+  {
+    const f = path.join(app, "web", "app.js");
+    const src = fs.readFileSync(f, "utf8");
+    // the private copy has the marked block; the public snapshot (tools/strip-private.py) has `const LEGACY = null;`
+    let re = /\/\/ legacy-migration:begin[\s\S]*?\/\/ legacy-migration:end/;
+    if (!re.test(src)) re = /^const LEGACY = null;$/m;
+    if (!re.test(src)) throw new Error("web/app.js has neither the legacy-migration block nor `const LEGACY = null;`");
+    fs.writeFileSync(f, src.replace(re, `const LEGACY = {prefix: ${JSON.stringify(LEGACY_PREFIX)}, theme: ${JSON.stringify(LEGACY_THEME)}};`));
+  }
+  copyTree(path.join(ROOT, "whiteboard", "web"), path.join(app, "whiteboard", "web"));
+
+  const env = cleanEnv(home, { MULTAQA_DATA: team, MULTAQA_SPACES: spacesFile, MULTAQA_SPACES_HOME: spacesHome });
+  const gitInit = (d) => {
+    run(GIT, ["init", "-q", "-b", "main"], env, d);
+    run(GIT, ["config", "core.symlinks", "false"], env, d);
+  };
+  gitInit(app);
+  run(GIT, ["add", "-A"], env, app);
+  run(GIT, ["commit", "-qm", "Temporary app source"], env, app);
+
+  for (const d of [team, mine]) {
+    fs.mkdirSync(path.join(d, "projects"), { recursive: true });
+    fs.mkdirSync(path.join(d, "boards"), { recursive: true });
+    gitInit(d);
+    fs.writeFileSync(path.join(d, ".gitignore"), "boards/.history/\n");
+  }
+  fs.writeFileSync(spacesFile, JSON.stringify(empty ? [{ id: "team", path: team, name: "Team" }] : [
+    { id: "team", path: team, name: "Team" },
+    { id: "mine", path: mine, name: "Just me" },
+  ]));
+
+  if (!empty) seedProjects(app, env, dir);
+  for (const d of [team, mine]) {
+    run(GIT, ["add", "-A"], env, d);
+    run(GIT, ["commit", "-qm", "Initial data"], env, d);
+  }
+
+  const appPort = await freePort();
+  const boardPort = await freePort();
+  const log = fs.openSync(path.join(dir, "server.log"), "w");
+  const proc = spawn(PY, [path.join(app, "server.py"), "--port", String(appPort), "--board-port", String(boardPort), "--auto-sync", "0", "--no-ai"], {
+    cwd: app, env, stdio: ["ignore", log, log], detached: true,
+  });
+  fs.closeSync(log);
+  const appBase = `http://127.0.0.1:${appPort}`;
+  const boardBase = `http://127.0.0.1:${boardPort}`;
+  const stack = { dir, app, team, mine, appBase, boardBase, proc, env, home };
+  stack.stop = async () => {
+    await stopProc(proc);
+    try { execFileSync("/usr/bin/pkill", ["-f", path.join(app, "whiteboard", "server.py")], { stdio: "ignore" }); } catch {}
+  };
+  try {
+    await waitFor(async () => {
+      if (proc.exitCode !== null) throw new Error("server exited: " + fs.readFileSync(path.join(dir, "server.log"), "utf8").slice(-600));
+      const r = await fetch(`${appBase}/api/projects`, { cache: "no-store" });
+      const j = await r.json();
+      // make sure the thing that answers is our server (it knows our seeded projects)
+      if (empty) return r.ok && Array.isArray(j) && j.length === 0;
+      return r.ok && j.some((x) => x.slug === "alpha") && j.some((x) => x.slug === "secret");
+    }, { timeout: 15000, interval: 150, msg: "app server did not start" });
+    if (!empty) await waitFor(async () => (await fetch(`${boardBase}/api/board?b=alpha`)).ok, { timeout: 15000, interval: 150, msg: "whiteboard server did not start" });
+  } catch (e) {
+    await stack.stop();
+    throw e;
+  }
+  return stack;
+}
+
+function seedProjects(app, env, dir) {
+  const today = localISO();
+  const tomorrow = localISO(new Date(Date.now() + 864e5));
+  const py = `
+import datetime, json, os, sys
+sys.path.insert(0, os.path.join(${JSON.stringify(app)}, "tools"))
+import hub
+
+today = ${JSON.stringify(today)}
+tomorrow = ${JSON.stringify(tomorrow)}
+
+alpha = hub.create_project("Alpha Project", "alpha", "Primary regression test project", "team")
+beta = hub.create_project("Beta Lab", "beta", "Secondary regression test project", "team")
+secret = hub.create_project("Secret Notes", "secret", "Only on this computer", "mine")
+
+now = datetime.datetime.now()
+alpha.post("general", "Alice", "Welcome to Alpha ALPHA_ONLY_TOKEN SHARED_SEARCH_TOKEN", now=now - datetime.timedelta(minutes=20))
+first_key = alpha.messages("general")[0]["key"]
+alpha.post("general", "Bob", "Initial reply from Bob", now=now - datetime.timedelta(minutes=10), reply_to=first_key)
+alpha.react("general", first_key, "\\U0001F44D", "Bob", True)
+alpha.post("general", "Alice", "Third message to make chat scroll cleanly", now=now - datetime.timedelta(minutes=5))
+base = now.replace(second=0, microsecond=0) - datetime.timedelta(minutes=7)
+for i in range(8):   # one author, one minute: enough lines to scroll, and replies to them carry "#n"
+    alpha.post("general", "Zed", "Seed line %d for scrolling.\\nSecond line %d." % (i, i), now=base + datetime.timedelta(seconds=i * 2))
+
+beta.post("general", "Dana", "Hello from Beta BETA_ONLY_TOKEN SHARED_SEARCH_TOKEN", now=now - datetime.timedelta(minutes=8))
+secret.post("general", "Eve", "Private note SECRET_ONLY_TOKEN", now=now - datetime.timedelta(minutes=3))
+
+t1 = alpha.add_todo({"text": "Decide launch date", "who": "Alice", "group": "Decide"}, "Alice")
+t2 = alpha.add_todo({"text": "Draft release notes", "who": "Bob", "group": "Next"}, "Bob")
+t3 = alpha.add_todo({"text": "Old finished task", "who": "Alice", "group": "Done"}, "Alice")
+alpha.tick_todo(t3["id"], True, "Alice")
+alpha.comment_todo(t1["id"], "Bob", "Ready to discuss soon")
+
+alpha.add_event({"title": "Design sync", "start": today, "time": "10:00", "duration": 60, "who": "Alice", "where": "https://meet.example.test", "notes": "Review desktop and phone UI"})
+alpha.add_event({"title": "Overlap review", "start": today, "time": "10:30", "duration": 60, "who": "Bob"})
+alpha.add_event({"title": "All-day sprint day", "start": today, "who": "Team"})
+alpha.add_event({"title": "Milestone: Beta launch", "start": tomorrow, "who": "Team"})
+
+alpha.save_doc("notes/plan.md", "# Alpha Plan\\n\\nInitial plan text with SHARED_SEARCH_TOKEN.\\n")
+alpha.save_doc("notes/conflict.md", "# Conflict doc\\n\\nOriginal text.\\n")
+alpha.links_file.write_text(json.dumps([
+    {"title": "Alpha live site", "url": "https://alpha.example.test", "site": True},
+    {"title": "Docs link", "url": "https://docs.example.test"}
+], indent=2) + "\\n", encoding="utf-8")
+
+board_data = {"board": "alpha", "version": 1, "elements": [
+    {"id": "e1", "type": "sticky", "x": 120, "y": 140, "w": 180, "h": 180, "color": "yellow", "text": "Seed sticky"}]}
+hub.board_file("alpha").write_text(json.dumps(board_data, indent=1) + "\\n", encoding="utf-8")
+`;
+  run(PY, ["-c", py], env, dir);
+}
+
+async function postJson(base, pathname, body) {
+  const r = await fetch(base + pathname, { method: "POST", headers: { "Content-Type": "application/json", "X-Multaqa-Client": "test" }, body: JSON.stringify(body) });
+  return { status: r.status, json: await r.json().catch(() => null) };
+}
+async function getJson(base, pathname) {
+  const r = await fetch(base + pathname, { cache: "no-store" });
+  return { status: r.status, json: await r.json().catch(() => null) };
+}
+
+// ---------- Chrome ----------
+async function startChrome(tmpBase) {
+  const profile = path.join(tmpBase, "chrome-profile");
+  fs.mkdirSync(profile, { recursive: true });
+  const port = await freePort();
+  const proc = spawn(CHROME, [
+    "--headless=new",
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${profile}`,
+    "--remote-allow-origins=*",
+    "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-dev-shm-usage", "--disable-extensions",
+    // nothing but 127.0.0.1: no update checks, sync, safe-browsing pings, DNS for anything else
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+    "--disable-background-networking", "--disable-sync", "--disable-component-update", "--disable-default-apps",
+    "--disable-domain-reliability", "--no-pings", "--metrics-recording-only", "--disable-features=OptimizationHints,Translate,MediaRouter",
+    "about:blank",
+  ], { stdio: "ignore", detached: true });
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    await waitFor(async () => (await fetch(`${base}/json/version`)).ok, { timeout: 15000, interval: 150, msg: "Chrome did not start" });
+    const ver = await (await fetch(`${base}/json/version`)).json();
+    const cdp = new CDP(ver.webSocketDebuggerUrl);
+    await cdp.connect();
+    return { proc, cdp, stop: async () => { try { cdp.close(); } catch {} await stopProc(proc); } };
+  } catch (e) {
+    await stopProc(proc);
+    throw e;
+  }
+}
+
+// ---------- shared test helpers ----------
+const q = JSON.stringify;
+
+async function setUserName(p, name = "Tester") {
+  await p.evalJS(`
+    (() => {
+      localStorage.setItem("multaqa-me", ${q(name)});
+      const el = document.querySelector("#me");
+      if (el) { el.value = ${q(name)}; el.dispatchEvent(new Event("change")); }
+    })()
+  `);
+  await sleep(150);
+}
+
+async function waitMainContains(p, text, timeout = 8000) {
+  try {
+    await waitFor(() => p.evalJS(`document.querySelector("#main")?.innerText.includes(${q(text)})`), { timeout, msg: `expected #main to contain ${q(text)}` });
+  } catch (e) {
+    const seen = await p.evalJS(`document.querySelector("#main")?.innerText.replace(/\\s+/g, " ").slice(0, 300)`).catch(() => "?");
+    throw new Error(`${e.message}; the page says: ${seen}`);
+  }
+}
+
+async function clearToast(p) {
+  await p.evalJS(`(() => { const t = document.querySelector("#toast"); if (t) { t.textContent = ""; t.classList.remove("show"); } })()`);
+}
+async function waitToast(p, re, msg) {
+  await waitFor(() => p.evalJS(`new RegExp(${q(re.source)}, ${q(re.flags)}).test(document.querySelector("#toast")?.textContent || "")`), {
+    msg: msg || `toast matching ${re} did not appear`,
+  });
+}
+
+async function go(p, hash, readyJs) {
+  await p.setHash(hash);
+  if (readyJs) await waitFor(() => p.evalJS(readyJs), { msg: `${hash} did not render (${readyJs})` });
+}
+
+// click something the way a finger would (a real touch at its centre), or the plain DOM click on desktop
+async function tapSel(p, sel) {
+  const pt = await p.evalJS(`
+    (() => {
+      const el = document.querySelector(${q(sel)});
+      if (!el) return null;
+      el.scrollIntoView({ block: "center", inline: "center" });
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    })()
+  `);
+  assert(pt, `nothing matches ${sel}`);
+  await sleep(60);
+  await p.touchTap(pt.x, pt.y);
+}
+
+// ---------- phone tap targets and accessible names ----------
+async function checkTapTargets(p, label) {
+  await check(`${label}: no horizontal overflow on phone`, async () => {
+    const m = await p.evalJS(`({ sw: document.documentElement.scrollWidth, iw: window.innerWidth })`);
+    assert(m.sw <= m.iw + 1, `scrollWidth=${m.sw} > innerWidth=${m.iw}`);
+  });
+  await check(`${label}: phone tap targets are at least 40x40 px`, async () => {
+    const small = await p.evalJS(`
+      (() => {
+        const out = [];
+        const sels = "button, a.btn, a.hc-site, a.home-card, .icon-btn, input[type=checkbox], input[type=radio], select, .skip-not";
+        for (const el of document.querySelectorAll(sels)) {
+          const st = getComputedStyle(el);
+          if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0) continue;
+          if (el.closest("[hidden]")) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          if (r.right <= 0 || r.left >= innerWidth || r.bottom <= 0 || r.top >= innerHeight) continue;   // not on screen
+          if (r.width < 39.5 || r.height < 39.5) {
+            out.push((el.id ? "#" + el.id : el.tagName.toLowerCase()) + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\\s+/)[0] : "") + "(" + Math.round(r.width) + "x" + Math.round(r.height) + ")");
+          }
+        }
+        return [...new Set(out)];
+      })()
+    `);
+    assert(small.length === 0, () => `under 40x40: ${small.slice(0, 14).join(", ")}${small.length > 14 ? ` (+${small.length - 14} more)` : ""}`);
+  });
+}
+
+async function checkNames(p, label) {
+  await check(`${label}: every visible button and field has an accessible name`, async () => {
+    const bad = await p.evalJS(`
+      (() => {
+        const out = [];
+        for (const b of document.querySelectorAll("button, input:not([type=hidden]), textarea, select")) {
+          const st = getComputedStyle(b);
+          if (st.display === "none" || st.visibility === "hidden" || b.closest("[hidden]")) continue;
+          const r = b.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          const labelledBy = (b.getAttribute("aria-labelledby") || "").split(/\\s+/).map(id => document.getElementById(id)?.textContent?.trim() || "").join(" ").trim();
+          const wrap = b.closest("label")?.textContent?.trim() || "";
+          const name = (b.getAttribute("aria-label") || labelledBy || (b.tagName === "BUTTON" ? b.textContent : "") || b.getAttribute("title") || b.getAttribute("placeholder") || wrap || "").trim();
+          if (!name) out.push(b.outerHTML.slice(0, 120));
+        }
+        return out;
+      })()
+    `);
+    assert(bad.length === 0, `unnamed: ${bad.join(" | ")}`);
+  });
+}
+
+// ---------- whiteboard helpers (board server on its own port) ----------
+async function boardOps(stack, ops, board = "alpha") {
+  const r = await postJson(stack.boardBase, `/api/batch?b=${board}`, { ops });
+  assert(r.status === 200, `board write failed ${r.status}: ${JSON.stringify(r.json)}`);
+}
+async function boardElements(stack, board = "alpha") {
+  const r = await getJson(stack.boardBase, `/api/board?b=${board}`);
+  return r.json?.elements || [];
+}
+const sticky = (id, text, x = 120, y = 140) => ({ id, type: "sticky", x, y, w: 180, h: 180, color: "yellow", text });
+
+async function openBoard(c, readyId) {
+  const { p } = c;
+  await go(p, "#/alpha/home", `document.querySelector("#ws-name")?.textContent === "Alpha Project"`);
+  await p.setHash("#/alpha/board");
+  await waitFor(() => p.evalJS(`document.body.classList.contains("board-full") && !!document.querySelector(".board-exit") && !!document.querySelector("iframe.boardframe")`),
+    { msg: "board did not enter full-screen mode" });
+  await waitFor(() => p.boardEval(`document.querySelector("#status")?.classList.contains("live") && !!document.querySelector('.el[data-id=${q(readyId)}]')`),
+    { timeout: 12000, msg: `whiteboard did not become live with ${readyId}` });
+  // the saved view of an earlier pass may have the note off screen: fit everything, then wait until it holds still
+  await p.boardEval(`document.querySelector("#fit").click()`);
+  let last = "";
+  await waitFor(async () => {
+    const r = await p.boardEval(`JSON.stringify(document.querySelector('.el[data-id=${q(readyId)}]').getBoundingClientRect())`);
+    const same = r === last; last = r; return same;
+  }, { timeout: 5000, interval: 150, msg: "board view did not settle" });
+}
+
+async function pageCenterOf(c, id) {
+  const { p } = c;
+  const fr = await p.evalJS(`(() => { const r = document.querySelector("iframe.boardframe").getBoundingClientRect(); return { left: r.left, top: r.top }; })()`);
+  const el = await p.boardEval(`(() => { const r = document.querySelector('.el[data-id=${q(id)}]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height }; })()`);
+  return { x: Math.round(fr.left + el.x), y: Math.round(fr.top + el.y), w: el.w, h: el.h };
+}
+
+// select a note with a real click (mouse) or a single real tap (touch), once
+async function selectNote(c, id) {
+  const { p, isPhone } = c;
+  // already selected (e.g. after Cancel): a second tap would count as "tap it twice" and open the editor
+  if (await p.boardEval(`!document.querySelector("#selbar").hidden && sel.has(${q(id)})`)) return;
+  const pt = await pageCenterOf(c, id);
+  assert(pt.x > 0 && pt.y > 0 && pt.w > 8, `note ${id} is not on screen: ${JSON.stringify(pt)}`);
+  if (isPhone) await p.touchTap(pt.x, pt.y); else await p.mouseClick(pt.x, pt.y);
+  await waitFor(() => p.boardEval(`!document.querySelector("#selbar").hidden`), { msg: "selection bar did not appear" });
+}
+
+// edit a note's text. between() runs while the editor is open (before the text is handed in).
+async function editNote(c, id, text, { finish = true } = {}) {
+  const { p, isPhone } = c;
+  await selectNote(c, id);
+  await p.boardEval(`document.querySelector("#seledit").click()`);
+  if (isPhone) {
+    await waitFor(() => p.boardEval(`!!document.querySelector("#txtsheet textarea")`), { msg: "#txtsheet did not open" });
+    await p.boardEval(`(() => { const ta = document.querySelector("#txtsheet textarea"); ta.value = ${q(text)}; ta.dispatchEvent(new Event("input")); })()`);
+    if (finish) await p.boardEval(`document.querySelector("#txtsheet .done").click()`);
+  } else {
+    await waitFor(() => p.boardEval(`!!document.querySelector('.el[data-id=${q(id)}] .txt.editing')`), { msg: "text editor did not open" });
+    await p.boardEval(`(() => { const n = document.querySelector('.el[data-id=${q(id)}] .txt.editing'); n.innerText = ${q(text)}; n.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    if (finish) await p.boardEval(`document.querySelector('.el[data-id=${q(id)}] .txt.editing').dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`);
+  }
+}
+
+async function noteTextOnServer(stack, id) {
+  return (await boardElements(stack)).find((e) => e.id === id)?.text;
+}
+
+async function closeBoard(p) {
+  await p.evalJS(`document.querySelector(".board-exit").click()`);
+  await waitFor(() => p.evalJS(`!document.body.classList.contains("board-full")`), { timeout: 20000, msg: "Close did not leave the full-screen board" });
+}
+
+// ---------- the pass ----------
+async function runPass(label, cdp, opts, stack) {
+  const isPhone = !!opts.mobile;
+  const { appBase, boardBase } = stack;
+  console.log(`\n=== ${label} (${opts.width}x${opts.height}) ===`);
+  const p = await createPass(cdp, { appBase, boardBase, ...opts });
+  const c = { p, label, isPhone, stack, opts };
+  const stamp = `${label.toUpperCase()}_${Date.now()}`;
+  try {
+    await p.navigate("#/");
+    await p.clearStorage();
+    await p.navigate("#/");
+    p.clearErrors();
+
+    await check(`${label}: viewport media matches`, async () => {
+      const m = await p.evalJS(`({ w: window.innerWidth, coarse: matchMedia("(pointer: coarse)").matches, narrow: matchMedia("(max-width: 760px)").matches })`);
+      assert(m.w === opts.width, `innerWidth=${m.w}, expected ${opts.width}`);
+      assert(m.coarse === isPhone, `pointer:coarse=${m.coarse}, expected ${isPhone}`);
+      assert(m.narrow === isPhone, `max-width:760=${m.narrow}, expected ${isPhone}`);
+    });
+
+    // ===== 1. Home: grouped by space =====
+    await check(`${label}: Home is grouped by space (Team, Just me)`, async () => {
+      await waitFor(() => p.evalJS(`document.querySelectorAll(".home-card").length >= 3`), { msg: "home cards missing" });
+      const info = await p.evalJS(`
+        [...document.querySelectorAll(".space-sec")].map(s => ({
+          name: s.querySelector(".space-head h2")?.textContent.trim(),
+          tag: s.querySelector(".space-tag")?.textContent.trim(),
+          local: !!s.querySelector(".space-tag.local"),
+          cards: [...s.querySelectorAll(".home-card:not(.new) h2")].map(h => h.textContent.trim()),
+          newCard: !!s.querySelector(".home-card.new"),
+        }))
+      `);
+      assert(info.length === 2, `expected 2 space sections, got ${q(info)}`);
+      assert(info[0].name === "Team" && q(info[0].cards.sort()) === q(["Alpha Project", "Beta Lab"]), q(info[0]));
+      assert(info[1].name === "Just me" && q(info[1].cards) === q(["Secret Notes"]), q(info[1]));
+      assert(info[1].local && /only on this computer/i.test(info[1].tag), `local space tag: ${q(info[1])}`);
+      assert(info[0].tag, `team space tag: ${q(info[0])}`);   // (no GitHub remote in this fixture, so it is local too)
+      assert(info[0].newCard && !info[1].newCard, "the New project card should sit once, in the first space");
+    });
+
+    await check(`${label}: Home card facts (unread, open TODO, next up, live site link)`, async () => {
+      const info = await p.evalJS(`
+        (() => {
+          const item = [...document.querySelectorAll(".home-item")].find(li => li.textContent.includes("Alpha Project"));
+          if (!item) return null;
+          const badge = item.querySelector(".home-card .badge")?.textContent.trim();
+          const facts = Object.fromEntries([...item.querySelectorAll(".hc-facts div")].map(d => [d.querySelector("dt")?.textContent.trim(), d.querySelector("dd")?.textContent.trim()]));
+          const site = item.querySelector("a.hc-site");
+          return { badge, facts, siteHref: site?.getAttribute("href"), siteTarget: site?.getAttribute("target"), siteRel: site?.getAttribute("rel") || "" };
+        })()
+      `);
+      assert(info, "Alpha Project card not found");
+      assert(Number(info.badge) >= 3, `expected unread badge >= 3, got ${info.badge}`);
+      assert(info.facts["Open TODO"] === "2", `expected Open TODO=2, got ${info.facts["Open TODO"]}`);
+      // the all-day event sorts before the 10:00 meeting, so either is a correct "next up" for today
+      assert(/Design sync|sprint day/.test(info.facts["Next up"] || ""), `unexpected Next up: ${info.facts["Next up"]}`);
+      assert(info.siteHref === "https://alpha.example.test" && info.siteTarget === "_blank" && info.siteRel.includes("noopener"), q(info));
+    });
+
+    await check(`${label}: Ask AI not available on Home`, async () => {
+      const st = await p.evalJS(`(() => { const b = document.querySelector("#ai-btn"); return { hidden: b?.hidden, display: b ? getComputedStyle(b).display : "missing", aiOpen: document.body.classList.contains("ai-open") }; })()`);
+      assert(st.hidden && st.display === "none" && !st.aiOpen, q(st));
+    });
+
+    await checkNames(p, `${label} Home`);
+    if (isPhone) await checkTapTargets(p, `${label} Home`);
+
+    if (isPhone) {
+      await check(`${label}: swipe right on Home does not open the hidden menu`, async () => {
+        await p.touchSwipe(20, 400, 220, 400, { steps: 6, durationMs: 180 });
+        const open = await p.evalJS(`document.body.classList.contains("nav-open")`);
+        await p.evalJS(`document.body.classList.remove("nav-open")`);
+        assert(!open, "the nav drawer opened on Home, where the sidebar is hidden");
+      });
+    }
+
+    await check(`${label}: search all projects (across spaces)`, async () => {
+      await p.evalJS(`(() => { const q = document.querySelector("#q"); q.value = "SHARED_SEARCH_TOKEN"; q.focus(); })()`);
+      await p.pressKey("Enter", "Enter", 13);
+      await waitFor(() => p.evalJS(`location.hash.startsWith("#/search-all/") && document.querySelectorAll("ul.results li").length >= 2`), { msg: "all-project search did not return hits from both projects" });
+      const text = await p.evalJS(`document.querySelector("ul.results").innerText`);
+      assert(text.includes("Alpha Project") && text.includes("Beta Lab"), `hits: ${text.slice(0, 200)}`);
+      await p.evalJS(`(() => { const q = document.querySelector("#q"); q.value = "SECRET_ONLY_TOKEN"; q.focus(); })()`);
+      await p.pressKey("Enter", "Enter", 13);
+      await waitFor(() => p.evalJS(`document.querySelector("ul.results")?.innerText.includes("Secret Notes")`), { msg: "search did not find the note in the Just me space" });
+    });
+
+    await check(`${label}: open project from Home card`, async () => {
+      await p.setHash("#/");
+      await waitFor(() => p.evalJS(`document.querySelectorAll(".home-card").length >= 3`));
+      await p.evalJS(`document.querySelector('a.home-card[href="#/alpha/home"]').click()`);
+      await waitFor(() => p.evalJS(`location.hash === "#/alpha/home" && document.querySelector("#ws-name")?.textContent === "Alpha Project"`));
+      assert(await p.evalJS(`!document.querySelector("#ai-btn").hidden`), "Ask AI button should be visible inside a project");
+    });
+
+    await check(`${label}: search one project stays inside it`, async () => {
+      await p.evalJS(`(() => { const q = document.querySelector("#q"); q.value = "BETA_ONLY_TOKEN"; q.focus(); })()`);
+      await p.pressKey("Enter", "Enter", 13);
+      await waitFor(() => p.evalJS(`location.hash.startsWith("#/alpha/search/") && document.querySelector("#main .head")?.innerText.includes("0 results")`), { msg: "project search leaked Beta's token or failed to render" });
+      await p.evalJS(`(() => { const q = document.querySelector("#q"); q.value = "ALPHA_ONLY_TOKEN"; q.focus(); })()`);
+      await p.pressKey("Enter", "Enter", 13);
+      await waitFor(() => p.evalJS(`document.querySelectorAll("ul.results li").length >= 1`), { msg: "project search did not find ALPHA_ONLY_TOKEN" });
+    });
+
+    await check(`${label}: dark mode toggle (from either start)`, async () => {
+      const startDark = await p.evalJS(`document.documentElement.classList.contains("dark")`);
+      const before = await p.evalJS(`getComputedStyle(document.querySelector("#main")).backgroundColor`);
+      await p.evalJS(`document.querySelector("#theme").click()`);
+      await sleep(80);
+      const flipped = await p.evalJS(`({ dark: document.documentElement.classList.contains("dark"), stored: localStorage.getItem("multaqa-theme"), bg: getComputedStyle(document.querySelector("#main")).backgroundColor })`);
+      assert(flipped.dark === !startDark && flipped.stored === (startDark ? "light" : "dark"), q(flipped));
+      assert(flipped.bg !== before, `background did not change (${before})`);
+      await p.evalJS(`document.querySelector("#theme").click()`);
+      await sleep(80);
+      assert(await p.evalJS(`document.documentElement.classList.contains("dark")`) === startDark, "toggle back failed");
+    });
+
+    await check(`${label}: old browser storage names move to the new ones on load, keeping theme, name and colours`, async () => {
+      const old = LEGACY_PREFIX, oldPreset = LEGACY_THEME;   // synthetic names injected into the test copy of app.js
+      await p.evalJS(`(() => {
+        for (const k of ["multaqa-theme", "multaqa-me", "multaqa-colors"]) localStorage.removeItem(k);
+        localStorage.setItem(${q(old)} + "theme", "dark"); localStorage.setItem(${q(old)} + "me", "Old Name");
+        localStorage.setItem(${q(old)} + "folded", '{"ch":true}');
+        localStorage.setItem("multaqa-colors", JSON.stringify({ name: ${q(oldPreset)}, side: "#124a33", action: "#1f7a54", accent: "#c99a2e" }));
+      })()`);
+      await p.navigate("?migrate=1#/");   // a real page load (a hash change alone would not run the page's start-up again)
+      const r = await p.evalJS(`({ theme: localStorage.getItem("multaqa-theme"), me: localStorage.getItem("multaqa-me"), folded: localStorage.getItem("multaqa-folded"),
+        field: document.querySelector("#me").value, dark: document.documentElement.classList.contains("dark"),
+        left: Object.keys(localStorage).filter(k => k.startsWith(${q(old)})) })`);
+      assert(r.theme === "dark" && r.me === "Old Name" && r.folded === '{"ch":true}' && r.field === "Old Name" && r.dark && r.left.length === 0, q(r));
+      await p.evalJS(`document.querySelector("#colors").click()`);
+      await sleep(120);
+      const on = await p.evalJS(`document.querySelector(".color-pop .swatch.on")?.dataset.name`);
+      assert(on === "Emerald", "a saved choice under the old preset name should select Emerald, got " + on);
+      await p.evalJS(`document.querySelector(".color-pop")?.remove(); localStorage.removeItem("multaqa-colors"); localStorage.setItem("multaqa-theme", "light"); localStorage.removeItem("multaqa-me")`);
+      await p.navigate("?done=1#/");
+    });
+
+    await check(`${label}: focus visible indicator`, async () => {
+      await p.evalJS(`document.querySelector("#theme")?.focus()`);
+      await p.pressKey("Tab", "Tab", 9);
+      await sleep(80);
+      const f = await p.evalJS(`
+        (() => {
+          const a = document.activeElement;
+          if (!a || a === document.body) return { ok: false, why: "no element focused" };
+          const st = getComputedStyle(a);
+          const outlineOk = st.outlineStyle !== "none" && parseFloat(st.outlineWidth) >= 1;
+          const shadowOk = st.boxShadow && st.boxShadow !== "none";
+          return { ok: a.matches(":focus-visible") && (outlineOk || shadowOk), tag: a.tagName, id: a.id, outline: st.outlineStyle + " " + st.outlineWidth, boxShadow: st.boxShadow };
+        })()
+      `);
+      assert(f.ok, q(f));
+    });
+
+    await setUserName(p, "Tester");
+
+    // ===== 2. Channel =====
+    await go(p, "#/alpha/c/general", `document.querySelectorAll(".msg").length >= 3`);
+
+    await check(`${label}: channel post message`, async () => {
+      const tok = `UI_POST_${stamp}`;
+      await p.evalJS(`(() => { const ta = document.querySelector("#composer textarea"); ta.value = ${q(tok)}; ta.dispatchEvent(new Event("input")); })()`);
+      await waitFor(() => p.evalJS(`!document.querySelector("#composer .send").disabled`), { msg: "Send stayed disabled" });
+      await p.evalJS(`document.querySelector("#composer .send").click()`);
+      await waitMainContains(p, tok);
+    });
+
+    const replyTo = async (needle, tok) => {
+      const idx = await p.evalJS(`[...document.querySelectorAll(".msg")].findIndex(m => m.innerText.includes(${q(needle)}))`);
+      assert(idx >= 0, `no message with ${needle}`);
+      if (isPhone) {   // there is no hover on a phone: a real tap on the message shows Reply / React / Copy
+        await tapSel(p, `.msg:nth-of-type(${idx + 1}) .md`).catch(() => {});
+        await p.evalJS(`document.querySelectorAll(".msg")[${idx}].classList.add("tapped")`);
+      }
+      await p.evalJS(`[...document.querySelectorAll(".msg")][${idx}].querySelectorAll(".actions button").forEach(b => { if (b.textContent.trim() === "Reply") b.click(); })`);
+      await waitFor(() => p.evalJS(`!!document.querySelector("#composer .reply-to")`), { msg: "reply banner missing" });
+      await p.evalJS(`(() => { const ta = document.querySelector("#composer textarea"); ta.value = ${q(tok)}; ta.dispatchEvent(new Event("input")); document.querySelector("#composer .send").click(); })()`);
+      await waitFor(() => p.evalJS(`[...document.querySelectorAll(".msg")].some(m => m.innerText.includes(${q(tok)}))`), { msg: "reply not posted" });
+      // the reply, and the top message it sits under (the nearest message before it that is not a reply)
+      return p.evalJS(`(() => {
+        const all = [...document.querySelectorAll(".msg")], i = all.findIndex(m => m.innerText.includes(${q(tok)}));
+        const r = all[i]; let top = null; for (let j = i - 1; j >= 0; j--) if (!all[j].classList.contains("reply")) { top = all[j]; break; }
+        return { isReply: r.classList.contains("reply"), top: top ? top.querySelector(".md").innerText : "",
+                 quote: r.querySelector(".quote")?.innerText || "", body: r.querySelector(".md").innerText,
+                 canReply: [...r.querySelectorAll(".actions button")].some(b => b.textContent.trim() === "Reply") };
+      })()`);
+    };
+    let r1 = null, r2 = null;
+    await check(`${label}: channel reply sits under its message`, async () => {
+      r1 = await replyTo("Welcome to Alpha", `UI_REPLY_${stamp}`);
+      assert(r1.isReply && r1.top.includes("Welcome to Alpha"), q(r1));
+    });
+    await check(`${label}: channel reply text has no leftover Re: line`, async () => {
+      assert(r1 && !r1.body.includes("Re: ") && !r1.quote, q(r1));
+    });
+    await check(`${label}: a reply cannot be replied to`, async () => {
+      assert(r1 && !r1.canReply, q(r1));
+    });
+    await check(`${label}: reply to one of several posts in the same minute goes under that post`, async () => {
+      r2 = await replyTo("Seed line 5", `UI_REPLY2_${stamp}`);
+      assert(r2.isReply && r2.top.includes("Seed line 5") && !r2.body.includes("Re: "), q(r2));
+    });
+
+    await check(`${label}: channel react and take the reaction back`, async () => {
+      const before = await p.evalJS(`document.querySelectorAll(".msg .react.mine").length`);
+      await p.evalJS(`(() => { const m = [...document.querySelectorAll(".msg")].pop(); m.querySelector('.actions button[aria-label="Like"]').click(); })()`);
+      await waitFor(() => p.evalJS(`document.querySelectorAll(".msg .react.mine").length === ${before + 1}`), { msg: "my reaction chip did not appear" });
+      await p.evalJS(`[...document.querySelectorAll(".msg .react.mine")].pop().click()`);
+      await waitFor(() => p.evalJS(`document.querySelectorAll(".msg .react.mine").length === ${before}`), { msg: "reaction was not taken back" });
+    });
+
+    if (isPhone) {
+      await check(`${label}: keyboard shrink keeps composer visible and chat pinned`, async () => {
+        await p.setHash("#/alpha/home");
+        await go(p, "#/alpha/c/general", `(() => { const s = document.querySelector("#main .scroll"); return s && s.scrollHeight > s.clientHeight; })()`);
+        await p.evalJS(`(() => { const s = document.querySelector("#main .scroll"); s.scrollTop = s.scrollHeight; document.querySelector("#composer textarea").focus(); })()`);
+        await sleep(120);
+        await p.setViewportHeight(460);
+        const state = await p.evalJS(`(() => {
+          const cr = document.querySelector("#composer").getBoundingClientRect();
+          const s = document.querySelector("#main .scroll");
+          return { innerHeight: window.innerHeight, compTop: Math.round(cr.top), compBottom: Math.round(cr.bottom), dist: Math.round(s.scrollHeight - s.scrollTop - s.clientHeight) };
+        })()`);
+        await p.setViewportHeight(opts.height);
+        assert(state.compTop >= 0 && state.compBottom <= state.innerHeight + 2, `composer clipped: ${q(state)}`);
+        assert(state.dist < 80, `chat not pinned to bottom: ${q(state)}`);
+      });
+      await p.evalJS(`(() => { const m = [...document.querySelectorAll(".msg")].pop(); m?.classList.add("tapped"); })()`);
+      await checkTapTargets(p, `${label} Channel`);
+    }
+    await checkNames(p, `${label} Channel`);
+
+    // ===== 3. Files: drop a file in the message box, view it =====
+    let uploaded = "";
+    await check(`${label}: dropping a file into the message box uploads and links it`, async () => {
+      await go(p, "#/alpha/c/general", `!!document.querySelector("#composer textarea")`);
+      await p.evalJS(`(() => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(["Hello from the upload test ${stamp}\\n"], "upload-${stamp}.txt", { type: "text/plain" }));
+        document.querySelector("#composer").dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+      })()`);
+      await waitFor(() => p.evalJS(`document.querySelector("#composer textarea").value.includes("](file:")`), { msg: "the link to the uploaded file was not inserted" });
+      const val = await p.evalJS(`document.querySelector("#composer textarea").value`);
+      uploaded = (val.match(/\(file:([^)]+)\)/) || [])[1];
+      assert(uploaded && uploaded.endsWith(`upload-${stamp}.txt`), `link: ${val}`);
+      await p.evalJS(`(() => { const ta = document.querySelector("#composer textarea"); ta.value = ""; ta.dispatchEvent(new Event("input")); })()`);
+      const r = await fetch(`${appBase}/api/file?p=alpha&name=${encodeURIComponent(uploaded)}`);
+      assert(r.status === 200 && (await r.text()).includes(`Hello from the upload test ${stamp}`), `served file: ${r.status}`);
+    });
+
+    await check(`${label}: Files lists the upload and the viewer shows it`, async () => {
+      assert(uploaded, "no upload to look at");
+      const st = (await getJson(appBase, "/api/state?p=alpha")).json;
+      assert(st.files.some((f) => f.name === uploaded), `the server's state does not list the upload (files: ${st.files.length})`);
+      await waitFor(() => p.evalJS(`S.files.some(f => f.name === ${q(uploaded)})`), { msg: "the page's own state never got the upload" });
+      await go(p, "#/alpha/files", `document.querySelector("#main .head h1")?.textContent === "Files"`);
+      await waitMainContains(p, `upload-${stamp}.txt`);
+      await go(p, `#/alpha/file/${uploaded}`, `!!document.querySelector("pre.plain-text")`);
+      assert((await p.evalJS(`document.querySelector("pre.plain-text").innerText`)).includes(`Hello from the upload test ${stamp}`), "file text not shown");
+      assert(await p.evalJS(`!!document.querySelector('#main a[download]')`), "no Download link");
+    });
+
+    await check(`${label}: an uploaded web page is shown in a sandboxed frame; odd names and types are refused`, async () => {
+      const html = `<h1>hi</h1><script>document.title="pwned"</script>`;
+      const up = await postJson(appBase, "/api/upload?p=alpha", { by: "Tester", name: `page-${stamp}.html`, data: Buffer.from(html).toString("base64") });
+      assert(up.status === 200 && up.json?.name, `upload: ${up.status} ${q(up.json)}`);
+      await go(p, `#/alpha/file/${up.json.name}`, `!!document.querySelector("iframe.viewer-frame")`);
+      const fr = await p.evalJS(`(() => { const f = document.querySelector("iframe.viewer-frame"); return { sandbox: f.getAttribute("sandbox"), src: f.getAttribute("src") }; })()`);
+      assert(fr.sandbox === "", `iframe sandbox attribute: ${q(fr.sandbox)} (every permission must be off)`);
+      // the page's own script must be blocked by the sandbox: that message is the proof, then it is not an error of ours
+      await waitFor(() => p.cspViolations.some((v) => /sandboxed/.test(v)), { msg: "the uploaded page's script was not blocked by the sandbox" });
+      for (let i = p.cspViolations.length - 1; i >= 0; i--) if (/sandboxed/.test(p.cspViolations[i])) p.cspViolations.splice(i, 1);
+      const bad = await postJson(appBase, "/api/upload?p=alpha", { by: "Tester", name: "evil.exe", data: Buffer.from("MZ").toString("base64") });
+      assert(bad.status >= 400, `an .exe upload was accepted (${bad.status})`);
+      for (const n of ["../../server.py", "..%2F..%2Fserver.py", "/etc/hosts"]) {
+        const r = await fetch(`${appBase}/api/file?p=alpha&name=${n.includes("%") ? n : encodeURIComponent(n)}`);
+        assert(r.status !== 200, `traversal ${n} answered ${r.status}`);
+      }
+    });
+
+    // ===== 4. TODO =====
+    await go(p, "#/alpha/todo", `document.querySelectorAll(".task").length >= 2`);
+    const todoTitle = `UI_TODO_${stamp}`;
+    let todoId = "";
+
+    await check(`${label}: TODO add item`, async () => {
+      await p.evalJS(`(() => {
+        const f = document.querySelector(".quick-add");
+        f.querySelector('[name="text"]').value = ${q(todoTitle)};
+        f.querySelector('[name="who"]').value = "Alice";
+        f.querySelector('[name="group"]').value = "Next";
+        f.requestSubmit();
+      })()`);
+      await waitMainContains(p, todoTitle);
+      todoId = await p.evalJS(`[...document.querySelectorAll(".task")].find(li => li.innerText.includes(${q(todoTitle)})).id`);
+    });
+
+    await check(`${label}: TODO comment`, async () => {
+      const commentTxt = `Comment_${stamp}`;
+      await p.evalJS(`document.querySelector("#${todoId} .task-text").click()`);
+      await waitFor(() => p.evalJS(`!!document.querySelector("#${todoId} .addc input")`), { msg: "comment box did not open" });
+      await p.evalJS(`(() => { const row = document.getElementById(${q(todoId)}); row.querySelector(".addc input").value = ${q(commentTxt)}; [...row.querySelectorAll(".addc button")].find(b => b.textContent.trim() === "Comment").click(); })()`);
+      await waitMainContains(p, commentTxt);
+    });
+
+    await check(`${label}: TODO edit keeps the old values in a comment`, async () => {
+      await p.evalJS(`[...document.querySelectorAll("#${todoId} .addc button")].find(b => b.textContent.trim() === "Edit item").click()`);
+      await waitFor(() => p.evalJS(`!!document.querySelector("#${todoId} .edit-form")`), { msg: "edit form did not open" });
+      await clearToast(p);
+      await p.evalJS(`(() => { const f = document.querySelector("#${todoId} .edit-form"); f.querySelector('[name="who"]').value = "Carol"; f.requestSubmit(); })()`);
+      await waitToast(p, /Item changed/);
+      const t = (await getJson(appBase, "/api/todo?p=alpha")).json.find((x) => x.id === todoId);
+      assert(t.who === "Carol", `who is ${t.who}`);
+    });
+
+    await check(`${label}: TODO stale edit is refused with a clear message`, async () => {
+      await p.evalJS(`(() => { const row = document.getElementById(${q(todoId)}); if (!row.querySelector(".edit-form")) { if (!row.classList.contains("open")) row.querySelector(".task-text").click(); } })()`);
+      await waitFor(() => p.evalJS(`!!document.querySelector("#${todoId} .addc")`), { msg: "thread did not open" });
+      await p.evalJS(`[...document.querySelectorAll("#${todoId} .addc button")].find(b => b.textContent.trim() === "Edit item").click()`);
+      await waitFor(() => p.evalJS(`!!document.querySelector("#${todoId} .edit-form")`), { msg: "edit form did not open" });
+      const cur = (await getJson(appBase, "/api/todo?p=alpha")).json.find((x) => x.id === todoId);
+      const bump = await postJson(appBase, "/api/todo/" + todoId + "/edit?p=alpha", { by: "OtherPerson", base: cur.rev, who: "Eve" });
+      assert(bump.status === 200, `concurrent edit failed: ${q(bump)}`);
+      await clearToast(p);
+      await p.withAllowedNetwork(/status of 4\d\d/, async () => {
+        await p.evalJS(`(() => { const f = document.querySelector("#${todoId} .edit-form"); f.querySelector('[name="text"]').value = ${q(todoTitle + " stale")}; f.requestSubmit(); })()`);
+        await waitToast(p, /Someone changed this item since you opened it/i, "stale-edit message did not appear");
+      });
+      assert((await getJson(appBase, "/api/todo?p=alpha")).json.find((x) => x.id === todoId).text === todoTitle, "the stale edit was saved anyway");
+      await p.evalJS(`[...document.querySelectorAll("#${todoId} .edit-form button")].find(b => b.textContent.trim() === "Cancel")?.click()`);
+    });
+
+    await check(`${label}: TODO tick moves it to Done and un-tick brings it back`, async () => {
+      await go(p, "#/alpha/todo", `document.getElementById(${q(todoId)})`);
+      await p.evalJS(`(() => { const cb = document.querySelector("#${todoId} input.check"); cb.checked = true; cb.dispatchEvent(new Event("change")); })()`);
+      await waitFor(() => p.evalJS(`!document.getElementById(${q(todoId)})`), { msg: "ticked item did not leave the Open tab" });
+      await p.evalJS(`[...document.querySelectorAll(".tabs button")].find(b => b.textContent.startsWith("Done")).click()`);
+      await waitFor(() => p.evalJS(`!!document.getElementById(${q(todoId)})`), { msg: "ticked item not under Done" });
+      await p.evalJS(`(() => { const cb = document.querySelector("#${todoId} input.check"); cb.checked = false; cb.dispatchEvent(new Event("change")); })()`);
+      await waitFor(() => p.evalJS(`!document.getElementById(${q(todoId)})`), { msg: "un-ticked item stayed under Done" });
+      await p.evalJS(`[...document.querySelectorAll(".tabs button")].find(b => b.textContent.startsWith("Open")).click()`);
+      await waitFor(() => p.evalJS(`!!document.getElementById(${q(todoId)})`), { msg: "un-ticked item not back under Open" });
+    });
+
+    await check(`${label}: TODO tabs count items`, async () => {
+      const t = (await getJson(appBase, "/api/todo?p=alpha")).json;
+      const counts = await p.evalJS(`Object.fromEntries([...document.querySelectorAll(".tabs button")].map(b => [b.childNodes[0].textContent.trim(), b.querySelector(".n")?.textContent]))`);
+      assert(counts.Open === String(t.filter((x) => !x.done).length) && counts.All === String(t.length) && counts.Done === String(t.filter((x) => x.done).length), q(counts));
+    });
+
+    if (isPhone) await checkTapTargets(p, `${label} TODO`);
+    await checkNames(p, `${label} TODO`);
+
+    // ===== 5. Calendar =====
+    await go(p, "#/alpha/cal", `!!document.querySelector(".cal-month")`);
+
+    await check(`${label}: calendar Month navigation (previous, Today, next)`, async () => {
+      const t0 = await p.evalJS(`document.querySelector(".cal-title").textContent`);
+      await p.evalJS(`document.querySelector('.cal-nav button[aria-label="Next month"]').click()`);
+      await waitFor(() => p.evalJS(`document.querySelector(".cal-title").textContent !== ${q(t0)}`));
+      await p.evalJS(`document.querySelector('.cal-nav button[aria-label="Previous month"]').click()`);
+      await waitFor(() => p.evalJS(`document.querySelector(".cal-title").textContent === ${q(t0)}`));
+      await p.evalJS(`document.querySelector('.cal-nav button[aria-label="Next month"]').click()`);
+      await waitFor(() => p.evalJS(`document.querySelector(".cal-title").textContent !== ${q(t0)}`));
+      await p.evalJS(`[...document.querySelectorAll(".cal-nav button")].find(b => b.textContent.trim() === "Today").click()`);
+      await waitFor(() => p.evalJS(`document.querySelector(".cal-title").textContent === ${q(t0)}`));
+    });
+
+    if (isPhone) {
+      await check(`${label}: calendar phone month shows a day list`, async () => {
+        assert(await p.evalJS(`!!document.querySelector(".cal-month.compact") && document.querySelector(".cal-daylist").innerText.includes("Design sync")`), "compact month or today's list missing");
+        const oldH3 = await p.evalJS(`document.querySelector(".cal-daylist h3").textContent`);
+        await p.evalJS(`[...document.querySelectorAll(".cal-cell")].find(c => !c.classList.contains("today") && !c.classList.contains("out")).click()`);
+        await waitFor(() => p.evalJS(`document.querySelector(".cal-daylist h3").textContent !== ${q(oldH3)}`));
+        await p.evalJS(`[...document.querySelectorAll(".cal-nav button")].find(b => b.textContent.trim() === "Today").click()`);
+        await waitFor(() => p.evalJS(`document.querySelector(".cal-daylist").innerText.includes("Design sync")`));
+      });
+      await checkTapTargets(p, `${label} Calendar`);
+    }
+
+    await check(`${label}: calendar event details card, Escape closes it`, async () => {
+      await p.evalJS(`[...document.querySelectorAll(".cal-ev")].find(b => b.innerText.includes("Design sync")).click()`);
+      await waitFor(() => p.evalJS(`!document.querySelector(".cal-sheet").hidden && !!document.querySelector('.cal-card[role="dialog"]')`), { msg: "details dialog did not open" });
+      assert((await p.evalJS(`document.querySelector(".cal-card").innerText`)).includes("Alice"), "organiser missing in details");
+      await p.pressKey("Escape", "Escape", 27);
+      await waitFor(() => p.evalJS(`document.querySelector(".cal-sheet").hidden === true`), { msg: "Escape did not close the details" });
+    });
+
+    await check(`${label}: calendar Week view`, async () => {
+      await p.evalJS(`[...document.querySelectorAll('.seg button[role="tab"]')].find(b => b.textContent.trim() === "Week").click()`);
+      if (isPhone) {
+        await waitFor(() => p.evalJS(`document.querySelectorAll(".cal-weeklist .cal-wl-day").length === 7`), { msg: "phone week list did not render 7 days" });
+      } else {
+        await waitFor(() => p.evalJS(`document.querySelectorAll(".cal-week .cal-block").length >= 2`), { msg: "desktop week blocks did not render" });
+        const blocks = await p.evalJS(`[...document.querySelectorAll(".cal-week .cal-block")].map(b => ({ top: b.style.top, height: b.style.height, left: Math.round(b.getBoundingClientRect().left), h: Math.round(b.getBoundingClientRect().height) }))`);
+        for (const b of blocks) assert(b.top && b.height && b.h >= 24, `block not positioned (CSP blocked style?): ${q(b)}`);
+        assert(blocks[0].left !== blocks[1].left, `overlapping events should sit side by side: ${q(blocks)}`);
+      }
+      const title0 = await p.evalJS(`document.querySelector(".cal-title").textContent + "|" + document.body.innerText.slice(0, 0) + [...document.querySelectorAll(".cal-wkday b, .cal-wl-day .cal-num")].map(e => e.textContent).join(",")`);
+      await p.evalJS(`document.querySelector('.cal-nav button[aria-label="Next week"]').click()`);
+      await waitFor(() => p.evalJS(`(document.querySelector(".cal-title").textContent + "|" + [...document.querySelectorAll(".cal-wkday b, .cal-wl-day .cal-num")].map(e => e.textContent).join(",")) !== ${q(title0)}`), { msg: "Next week did not change the days shown" });
+      await p.evalJS(`[...document.querySelectorAll(".cal-nav button")].find(b => b.textContent.trim() === "Today").click()`);
+      await waitFor(() => p.evalJS(`(document.querySelector(".cal-title").textContent + "|" + [...document.querySelectorAll(".cal-wkday b, .cal-wl-day .cal-num")].map(e => e.textContent).join(",")) === ${q(title0)}`), { msg: "Today did not come back" });
+    });
+
+    const evTitle = `UI event ${stamp}`;
+    const evDay = localISO(new Date(Date.now() + 3 * 864e5));
+    let evId = "";
+    await check(`${label}: calendar create an event`, async () => {
+      await p.evalJS(`[...document.querySelectorAll('.seg button[role="tab"]')].find(b => b.textContent.trim() === "Month").click()`);
+      await waitFor(() => p.evalJS(`!!document.querySelector(".cal-month")`));
+      await p.evalJS(`document.querySelector(".cal-new").click()`);
+      await waitFor(() => p.evalJS(`!document.querySelector(".cal-add").hidden`), { msg: "new-event form did not open" });
+      await clearToast(p);
+      await p.evalJS(`(() => {
+        const f = document.querySelector(".cal-add");
+        f.start.value = ${q(evDay)}; f.time.value = "14:00"; f.title.value = ${q(evTitle)}; f.who.value = "Tester"; f.where.value = "Room 4";
+        f.requestSubmit();
+      })()`);
+      await waitToast(p, /Event added/);
+      const evs = (await getJson(appBase, "/api/calendar?p=alpha")).json;
+      const ev = evs.find((e) => e.title === evTitle);
+      assert(ev && ev.start === evDay && ev.time === "14:00", `saved event: ${q(ev)}`);
+      evId = ev.id;
+    });
+
+    const openAgendaEdit = async (title) => {
+      await p.evalJS(`[...document.querySelectorAll('.seg button[role="tab"]')].find(b => b.textContent.trim() === "Agenda").click()`);
+      // the page redraws itself after a click: press Edit again until the form is really there
+      await waitFor(() => p.evalJS(`(() => {
+        if (document.querySelector(".edit-form")) return true;
+        const ev = [...document.querySelectorAll("ol.timeline .ev")].find(e => e.innerText.includes(${q(title)}));
+        ev?.querySelector("button.linkish")?.click();
+        return false;
+      })()`), { timeout: 8000, interval: 250, msg: `edit form for ${title} did not open` });
+    };
+
+    await check(`${label}: calendar Agenda lists it, edit saves the change`, async () => {
+      await openAgendaEdit(evTitle);
+      await clearToast(p);
+      await p.evalJS(`(() => { const f = document.querySelector(".edit-form"); f.title.value = ${q(evTitle + " v2")}; f.requestSubmit(); })()`);
+      await waitToast(p, /Event changed/);
+      const ev = (await getJson(appBase, "/api/calendar?p=alpha")).json.find((e) => e.id === evId);
+      assert(ev.title === evTitle + " v2", `title is ${ev.title}`);
+    });
+
+    await check(`${label}: calendar stale edit is refused`, async () => {
+      await go(p, "#/alpha/cal", `!!document.querySelector(".cal-title")`);
+      await openAgendaEdit(evTitle + " v2");
+      const cur = (await getJson(appBase, "/api/calendar?p=alpha")).json.find((e) => e.id === evId);
+      const bump = await postJson(appBase, `/api/calendar/${evId}/edit?p=alpha`, { by: "OtherPerson", base: cur.rev, where: "Elsewhere" });
+      assert(bump.status === 200, `concurrent edit failed: ${q(bump)}`);
+      await clearToast(p);
+      await p.withAllowedNetwork(/status of 4\d\d/, async () => {
+        await p.evalJS(`(() => { const f = document.querySelector(".edit-form"); f.title.value = "stale title"; f.requestSubmit(); })()`);
+        await waitToast(p, /Someone changed this item since you opened it/i, "stale calendar message did not appear");
+      });
+      const after = (await getJson(appBase, "/api/calendar?p=alpha")).json.find((e) => e.id === evId);
+      assert(after.title === evTitle + " v2" && after.where === "Elsewhere", `stale edit changed the event: ${q(after)}`);
+    });
+
+    await check(`${label}: calendar .ics link downloads the calendar`, async () => {
+      await go(p, "#/alpha/cal", `!!document.querySelector(".cal-title")`);
+      const link = await p.evalJS(`(() => { const a = [...document.querySelectorAll("#main a.btn")].find(a => a.textContent.includes(".ics")); return a && { href: a.getAttribute("href"), dl: a.getAttribute("download") }; })()`);
+      assert(link && link.href === "/api/calendar.ics?p=alpha" && link.dl === "alpha.ics", q(link));
+      const r = await fetch(appBase + link.href);
+      const body = await r.text();
+      assert(r.status === 200 && /text\/calendar/.test(r.headers.get("content-type") || ""), `ics answer ${r.status} ${r.headers.get("content-type")}`);
+      assert(body.includes("BEGIN:VCALENDAR") && body.includes("Design sync") && body.includes(evTitle), "the .ics file lacks the events");
+    });
+
+    await check(`${label}: calendar Agenda view`, async () => {
+      await p.evalJS(`[...document.querySelectorAll('.seg button[role="tab"]')].find(b => b.textContent.trim() === "Agenda").click()`);
+      await waitFor(() => p.evalJS(`!!document.querySelector("ol.timeline") && document.querySelector("ol.timeline").innerText.includes("Design sync")`), { msg: "agenda did not render events" });
+    });
+
+    // ===== 6. Docs =====
+    await go(p, "#/alpha/doc/notes/plan.md", `document.querySelector("#main")?.innerText.includes("Alpha Plan")`);
+
+    await check(`${label}: docs edit, autosave and preview`, async () => {
+      await p.setHash("#/alpha/edit/notes/plan.md");
+      await waitFor(() => p.evalJS(`!!document.querySelector(".md-src")`), { msg: "doc editor did not load" });
+      const marker = `AUTOSAVE_${stamp}`;
+      await p.evalJS(`(() => { const ta = document.querySelector(".md-src"); ta.value = "# Alpha Plan\\n\\nUpdated with **${marker}**.\\n"; ta.dispatchEvent(new Event("input")); })()`);
+      await p.evalJS(`document.querySelector('.seg button[data-m="preview"]').click()`);
+      await waitFor(() => p.evalJS(`document.querySelector(".ed-grid.preview") && document.querySelector(".md-preview b")?.textContent === ${q(marker)}`), { msg: "preview did not render the bold text" });
+      await waitFor(() => p.evalJS(`/^Saved\\b/.test(document.querySelector(".ed-status")?.textContent || "")`), { timeout: 8000, msg: "autosave did not finish" });
+      const saved = (await getJson(appBase, "/api/doc?p=alpha&path=notes/plan.md")).json;
+      assert(saved.text.includes(marker), "autosaved text is not on the server");
+    });
+
+    await check(`${label}: first visit to the doc editor shows a pressed view mode`, async () => {
+      await p.evalJS(`localStorage.removeItem("multaqa-edmode")`);
+      await go(p, "#/alpha/home");
+      await go(p, "#/alpha/edit/notes/plan.md", `!!document.querySelector(".md-src")`);
+      const st = await p.evalJS(`(() => {
+        const vis = b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(b).display !== "none"; };
+        const btns = [...document.querySelectorAll(".seg button")].filter(vis);
+        return { visible: btns.map(b => b.textContent + ":" + b.getAttribute("aria-pressed")), pressed: btns.some(b => b.getAttribute("aria-pressed") === "true") };
+      })()`);
+      assert(st.pressed, `no pressed mode among the visible buttons: ${q(st.visible)}`);
+    });
+
+    await check(`${label}: create a new doc`, async () => {
+      const docPath = `notes/ui-new-${label}-${Date.now()}.md`;
+      await go(p, "#/alpha/newdoc", `!!document.querySelector(".md-src") && !!document.querySelector(".edit-bar input")`);
+      await p.evalJS(`(() => {
+        document.querySelector(".edit-bar input").value = ${q(docPath)};
+        const ta = document.querySelector(".md-src"); ta.value = "# Brand new\\n\\nWritten by the UI test.\\n"; ta.dispatchEvent(new Event("input"));
+      })()`);
+      await clearToast(p);
+      await p.evalJS(`[...document.querySelectorAll("#main .btn-row button")].find(b => b.textContent.trim() === "Save").click()`);
+      await waitFor(() => p.evalJS(`location.hash === ${q("#/alpha/edit/" + docPath)}`), { msg: "did not move to the saved doc" });
+      const saved = (await getJson(appBase, "/api/doc?p=alpha&path=" + encodeURIComponent(docPath))).json;
+      assert(saved.text.includes("Written by the UI test."), "new doc not saved");
+    });
+
+    const openConflictDoc = async (mineText, theirsText) => {
+      await p.evalJS(`localStorage.setItem("multaqa-autosave", "off"); Object.keys(localStorage).filter(k => k.startsWith("multaqa-draft")).forEach(k => localStorage.removeItem(k));`);
+      await go(p, "#/alpha/home");
+      await go(p, "#/alpha/edit/notes/conflict.md", `!!document.querySelector(".md-src")`);
+      await p.evalJS(`(() => { const ta = document.querySelector(".md-src"); ta.value = ${q(mineText)}; ta.dispatchEvent(new Event("input")); })()`);
+      const cur = (await getJson(appBase, "/api/doc?p=alpha&path=notes/conflict.md")).json;
+      const w = await postJson(appBase, "/api/doc?p=alpha", { path: "notes/conflict.md", text: theirsText, base_mtime: cur.mtime, by: "Other" });
+      assert(w.status === 200, `their save failed: ${q(w)}`);
+      await p.evalJS(`edState.check(true)`);
+      await waitFor(() => p.evalJS(`(() => { const b = document.querySelector(".ed-banner"); return b && !b.hidden && /Someone changed this doc/.test(b.innerText); })()`), { msg: "conflict banner did not appear" });
+    };
+
+    await check(`${label}: docs conflict, Use theirs keeps my text on this device`, async () => {
+      await openConflictDoc("My local edit one\n", "# Conflict doc\n\nTheir edit one.\n");
+      await p.evalJS(`[...document.querySelectorAll(".ed-banner button")].find(b => b.textContent === "See their version").click()`);
+      await waitFor(() => p.evalJS(`document.querySelector(".md-preview").innerText.includes("Their edit one")`), { msg: "their version not previewed" });
+      await p.evalJS(`[...document.querySelectorAll(".ed-banner button")].find(b => b.textContent === "Use theirs").click()`);
+      await waitFor(() => p.evalJS(`document.querySelector(".md-src").value.includes("Their edit one")`), { msg: "text did not switch to theirs" });
+      assert(await p.evalJS(`localStorage.getItem("multaqa-replaced:alpha:notes/conflict.md")`) === "My local edit one\n", "my replaced text was not kept");
+    });
+
+    await check(`${label}: docs conflict, Keep mine then Save replaces theirs`, async () => {
+      await openConflictDoc("My second edit\n", "# Conflict doc\n\nTheir edit two.\n");
+      await p.evalJS(`[...document.querySelectorAll(".ed-banner button")].find(b => b.textContent === "Keep mine").click()`);
+      await clearToast(p);
+      await p.evalJS(`[...document.querySelectorAll("#main .btn-row button")].find(b => b.textContent.trim() === "Save").click()`);
+      await waitToast(p, /^Saved/);
+      const saved = (await getJson(appBase, "/api/doc?p=alpha&path=notes/conflict.md")).json;
+      assert(saved.text.includes("My second edit") && !saved.text.includes("Their edit two"), `server text: ${saved.text}`);
+      await p.evalJS(`localStorage.removeItem("multaqa-autosave")`);
+    });
+
+    await check(`${label}: docs stale save without the banner is refused by the server`, async () => {
+      const cur = (await getJson(appBase, "/api/doc?p=alpha&path=notes/plan.md")).json;
+      const r = await postJson(appBase, "/api/doc?p=alpha", { path: "notes/plan.md", text: "# stale\n", base_mtime: String(Number(cur.mtime) - 1000), by: "Other" });
+      assert(r.status === 400 && /changed this doc/i.test(r.json?.error || ""), `${r.status} ${q(r.json)}`);
+    });
+
+    if (isPhone) await checkTapTargets(p, `${label} Doc editor`);
+    await go(p, "#/alpha/guide", `!!document.querySelector(".md-src")`);
+    await go(p, "#/alpha/files", `document.querySelector("#main .head h1")?.textContent === "Files"`);
+
+    // ===== 7. Ask AI panel, phone gestures =====
+    await go(p, "#/alpha/home", `document.querySelector("#ws-name")?.textContent === "Alpha Project"`);
+    if (isPhone) {
+      await check(`${label}: swipe right opens the menu`, async () => {
+        await p.evalJS(`document.body.classList.remove("nav-open", "ai-open")`);
+        await p.touchSwipe(20, 400, 220, 400, { steps: 6, durationMs: 180 });
+        assert(await p.evalJS(`document.body.classList.contains("nav-open")`), "nav-open was not set after the swipe");
+        await p.evalJS(`document.querySelector("#scrim").click()`);
+        await waitFor(() => p.evalJS(`!document.body.classList.contains("nav-open")`));
+      });
+      await check(`${label}: short swipe left springs back`, async () => {
+        let sawDragging = false;
+        await p.touchSwipe(360, 400, 305, 400, { steps: 5, durationMs: 360, onMid: async () => { sawDragging = await p.evalJS(`!!document.querySelector("#ai.dragging")`); } });
+        const after = await p.evalJS(`({ open: document.body.classList.contains("ai-open"), dragging: !!document.querySelector("#ai.dragging") })`);
+        assert(sawDragging, "the panel never followed the finger");
+        assert(!after.open && !after.dragging, `did not spring back: ${q(after)}`);
+      });
+      await check(`${label}: swipe left opens Ask AI and the panel follows the finger`, async () => {
+        let midTx = null;
+        await p.touchSwipe(360, 400, 100, 400, { steps: 8, durationMs: 220, onMid: async () => {
+          midTx = await p.evalJS(`(() => { const el = document.querySelector("#ai"); if (!el || !el.classList.contains("dragging")) return null; return new DOMMatrix(getComputedStyle(el).transform).m41; })()`);
+        } });
+        assert(midTx !== null && midTx > 0 && midTx < opts.width, `panel did not follow the finger (midTx=${midTx})`);
+        await waitFor(() => p.evalJS(`document.body.classList.contains("ai-open")`), { msg: "Ask AI did not open" });
+      });
+    } else {
+      await check(`${label}: Ask AI panel opens`, async () => {
+        await p.evalJS(`document.querySelector("#ai-btn").click()`);
+        await waitFor(() => p.evalJS(`document.body.classList.contains("ai-open") && !!document.querySelector("#ai-in")`));
+      });
+    }
+    if (isPhone) await checkTapTargets(p, `${label} Ask AI`);
+
+    await check(`${label}: Ask AI answers from the canned stream (no real AI)`, async () => {
+      const before = p.getAskIntercepted();
+      await p.evalJS(`(() => { const inp = document.querySelector("#ai-in"); inp.value = "Ping from regression suite"; inp.dispatchEvent(new Event("input")); document.querySelector("#ai .ai-ib.send").click(); })()`);
+      await waitFor(() => p.evalJS(`document.querySelector("#ai .ai-log")?.innerText.includes("Canned AI reply from test harness.")`), { msg: "canned reply did not render" });
+      assert(p.getAskIntercepted() === before + 1, "expected /api/ask to be intercepted exactly once");
+      await p.evalJS(`document.querySelector('#ai .ai-pill button[aria-label="Close"]')?.click()`);
+      await waitFor(() => p.evalJS(`!document.body.classList.contains("ai-open")`));
+    });
+
+    // ===== 8. Whiteboard =====
+    await check(`${label}: whiteboard full screen with Close`, async () => {
+      await openBoard(c, "e1");
+      const info = await p.evalJS(`({ full: document.body.classList.contains("board-full"), exit: document.querySelector(".board-exit")?.textContent.trim() })`);
+      assert(info.full && info.exit.includes("Close"), q(info));
+      if (isPhone) {
+        const small = await p.boardEval(`[...document.querySelectorAll("#toolbar button, #corner button, #selbar button")].filter(b => { const r = b.getBoundingClientRect(); return r.width > 0 && (r.width < 39.5 || r.height < 39.5); }).map(b => (b.id || b.title || b.className) + "(" + Math.round(b.getBoundingClientRect().width) + "x" + Math.round(b.getBoundingClientRect().height) + ")")`);
+        assert(small.length === 0, `whiteboard buttons under 40x40: ${small.join(", ")}`);
+      }
+      await closeBoard(p);
+    });
+
+    await check(`${label}: whiteboard edit is saved and Undo brings the old text back`, async () => {
+      const id = `u-${label}`;
+      await boardOps(stack, [{ op: "add", element: sticky(id, "before undo") }]);
+      await openBoard(c, id);
+      await editNote(c, id, "after edit");
+      await waitFor(async () => (await noteTextOnServer(stack, id)) === "after edit", { msg: "the edit did not reach the server" });
+      await p.boardEval(`document.querySelector("#undo").click()`);
+      await waitFor(async () => (await noteTextOnServer(stack, id)) === "before undo", { msg: "Undo did not restore the old text on the server" });
+      await closeBoard(p);
+    });
+
+    if (isPhone) {
+      await check(`${label}: whiteboard phone text box, Cancel keeps the text and Done saves it`, async () => {
+        const id = "ph1";
+        await boardOps(stack, [{ op: "add", element: sticky(id, "phone original") }]);
+        await openBoard(c, id);
+        await editNote(c, id, "should be cancelled", { finish: false });
+        await p.boardEval(`document.querySelector("#txtsheet .cancel").click()`);
+        await waitFor(() => p.boardEval(`!document.querySelector("#txtsheet")`));
+        assert((await p.boardEval(`document.querySelector('.el[data-id="${id}"] .txt').textContent`)) === "phone original", "Cancel changed the text on screen");
+        await sleep(400);   // far from a double tap
+        await editNote(c, id, "saved with Done");
+        await waitFor(async () => (await noteTextOnServer(stack, id)) === "saved with Done", { msg: "Done did not save" });
+        await closeBoard(p);
+      });
+      await check(`${label}: whiteboard Close saves a text that was not confirmed with Done`, async () => {
+        const id = "ph2";
+        await boardOps(stack, [{ op: "add", element: sticky(id, "close original") }]);
+        await openBoard(c, id);
+        await editNote(c, id, "saved by Close", { finish: false });
+        await closeBoard(p);   // waits for the board to confirm the flush (up to 20 s, the app gives it 12 s)
+        await waitFor(async () => (await noteTextOnServer(stack, id)) === "saved by Close", { msg: "Close lost the pending edit" });
+      });
+    }
+
+    await check(`${label}: whiteboard Escape closes the board`, async () => {
+      await openBoard(c, "e1");
+      await p.boardEval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+      await waitFor(() => p.evalJS(`!document.body.classList.contains("board-full")`), { timeout: 20000, msg: "Escape did not close the board" });
+    });
+
+    await check(`${label}: whiteboard conflict, Keep mine puts my text over theirs`, async () => {
+      const id = `km-${label}`;
+      await boardOps(stack, [{ op: "add", element: sticky(id, "start text") }]);
+      await openBoard(c, id);
+      p.setMockBatch409({ element: sticky(id, "Teammate version") });
+      await p.withAllowedNetwork(/status of 409/, async () => {
+        await editNote(c, id, "My conflicting version");
+        await waitFor(() => p.boardEval(`!!document.querySelector('#conflict[role="alertdialog"]')`), { msg: "conflict box did not appear" });
+        const txt = await p.boardEval(`document.querySelector("#conflict").innerText`);
+        assert(txt.includes("Teammate version") && txt.includes("My conflicting version"), `conflict text: ${txt}`);
+        await boardOps(stack, [{ op: "update", id, set: { text: "Teammate version" } }]);   // what the box shows is really on the server
+        await p.boardEval(`document.querySelector("#conflict .done").click()`);   // Keep mine
+        await waitFor(async () => (await noteTextOnServer(stack, id)) === "My conflicting version", { msg: "Keep mine did not save my text" });
+      });
+      await closeBoard(p);
+    });
+
+    await check(`${label}: whiteboard conflict, Use theirs drops my text`, async () => {
+      const id = `ut-${label}`;
+      await boardOps(stack, [{ op: "add", element: sticky(id, "theirs start") }]);
+      await openBoard(c, id);
+      p.setMockBatch409({ element: sticky(id, "Their text wins") });
+      await p.withAllowedNetwork(/status of 409/, async () => {
+        await editNote(c, id, "Mine loses");
+        await waitFor(() => p.boardEval(`!!document.querySelector("#conflict")`), { msg: "conflict box did not appear" });
+        await p.boardEval(`document.querySelector("#conflict .cancel").click()`);   // Use theirs
+        await waitFor(() => p.boardEval(`!document.querySelector("#conflict")`));
+      });
+      await sleep(400);
+      assert((await noteTextOnServer(stack, id)) === "theirs start", "Use theirs must not write my text");
+      await closeBoard(p);
+    });
+
+    await check(`${label}: whiteboard conflict on a deleted note offers to add mine as a new note`, async () => {
+      const id = `dl-${label}`;
+      await boardOps(stack, [{ op: "add", element: sticky(id, "to be deleted") }]);
+      await openBoard(c, id);
+      p.setMockBatch409({ element: null });
+      await p.withAllowedNetwork(/status of 409/, async () => {
+        await editNote(c, id, `Rescued text ${stamp}`);
+        await waitFor(() => p.boardEval(`!!document.querySelector("#conflict")`), { msg: "conflict box did not appear" });
+        assert(/deleted/i.test(await p.boardEval(`document.querySelector("#conflict .h").textContent`)), "the box should say it was deleted");
+        await p.boardEval(`document.querySelector("#conflict .done").click()`);   // Add it as a new note
+      });
+      await waitFor(async () => (await boardElements(stack)).some((e) => e.text === `Rescued text ${stamp}`), { msg: "the rescued note was not added" });
+      await closeBoard(p);
+    });
+
+    // Board saves that fail, a third person's edit after the conflict box, and leaving by Back
+    const breakSaves = (on) => p.boardEval(`(() => {
+      if (!window.__realFetch) { window.__realFetch = window.fetch; window.__sent = [];
+        window.fetch = (u, o) => { if (String(u).includes("/api/batch")) { window.__sent.push(o && o.body); if (window.__fail === "bad") return Promise.resolve(new Response(JSON.stringify({ error: "no such element (test)" }), { status: 400, headers: { "Content-Type": "application/json" } })); if (window.__fail) return Promise.reject(new Error("offline (test)")); } return window.__realFetch(u, o); }; }
+      window.__fail = ${JSON.stringify(on)};
+    })()`);
+    await check(`${label}: whiteboard Close retries a save that failed earlier and then reports saved`, async () => {
+      const id = `rt-${label}`;
+      await boardOps(stack, [{ op: "add", element: sticky(id, "retry original") }]);
+      await openBoard(c, id);
+      await breakSaves(true);
+      await editNote(c, id, "saved after retry");
+      await waitFor(() => p.boardEval(`/Not saved/.test(document.querySelector("#toast").textContent)`), { msg: "no Not saved toast" });
+      assert((await noteTextOnServer(stack, id)) === "retry original", "the failed save must not reach the server");
+      await breakSaves(false);
+      await closeBoard(p);   // flush: retries the remembered change first
+      await waitFor(async () => (await noteTextOnServer(stack, id)) === "saved after retry", { msg: "Close did not retry the failed save" });
+    });
+    await check(`${label}: whiteboard Close does not say saved while an earlier save is still failing`, async () => {
+      const id = `nf-${label}`;
+      await boardOps(stack, [{ op: "add", element: sticky(id, "still failing") }]);
+      await openBoard(c, id);
+      await breakSaves(true);
+      await editNote(c, id, "never saved");
+      await waitFor(() => p.boardEval(`/Not saved/.test(document.querySelector("#toast").textContent)`), { msg: "no Not saved toast" });
+      await sleep(300);
+      await p.evalJS(`document.querySelector(".board-exit").click()`);
+      await waitFor(() => p.evalJS(`/Close anyway/.test(document.querySelector(".board-exit")?.textContent || "")`), { timeout: 20000, msg: "Close said saved although the save failed earlier" });
+      assert(await p.evalJS(`document.body.classList.contains("board-full")`), "the board must stay open");
+      await closeBoard(p);   // Close anyway
+    });
+    await check(`${label}: whiteboard Keep mine sends theirs as expect, so a third edit raises another conflict`, async () => {
+      const id = `k3-${label}`;
+      await boardOps(stack, [{ op: "add", element: sticky(id, "k3 start") }]);
+      await openBoard(c, id);
+      await breakSaves(false);
+      p.setMockBatch409({ element: sticky(id, "Teammate version") });
+      await p.withAllowedNetwork(/status of 409/, async () => {
+        await editNote(c, id, "Mine again");
+        await waitFor(() => p.boardEval(`!!document.querySelector("#conflict")`), { msg: "conflict box did not appear" });
+        await boardOps(stack, [{ op: "update", id, set: { text: "Third person" } }]);   // after the box appeared
+        await p.boardEval(`window.__sent.length = 0; document.querySelector("#conflict .done").click()`);   // Keep mine
+        await waitFor(() => p.boardEval(`window.__sent.some((b) => /"expect"/.test(b || ""))`), { msg: "Keep mine did not send a save" });
+        const sent = JSON.parse(await p.boardEval(`window.__sent.find((b) => /"expect"/.test(b || ""))`));
+        assert(sent.ops[0].expect?.text === "Teammate version", `expect: ${JSON.stringify(sent.ops[0].expect)}`);
+        await waitFor(() => p.boardEval(`!!document.querySelector("#conflict")`), { msg: "the third person's edit was not reported as a conflict" });
+      });
+      await sleep(300);
+      assert((await noteTextOnServer(stack, id)) === "Third person", "the third person's edit was overwritten");
+      await p.boardEval(`document.querySelector("#conflict .cancel").click()`);   // Use theirs
+      await closeBoard(p);
+    });
+    await check(`${label}: whiteboard a later save of another field does not forget a failed one, and a marker stays`, async () => {
+      const id = `ff-${label}`;
+      await boardOps(stack, [{ op: "add", element: sticky(id, "field original") }]);
+      await openBoard(c, id);
+      await breakSaves(true);
+      await editNote(c, id, "text that failed");
+      await waitFor(() => p.boardEval(`/Not saved/.test(document.querySelector("#toast").textContent)`), { msg: "no Not saved toast" });
+      await breakSaves(false);
+      await p.boardEval(`updateFields([[${q(id)}, { color: "blue" }]])`);   // another field of the same note saves fine
+      await waitFor(async () => (await boardElements(stack)).find((e) => e.id === id)?.color === "blue", { msg: "the colour did not save" });
+      assert((await p.boardEval(`unsaved.length`)) === 1, "the failed text save was forgotten");
+      await p.boardEval(`toast("something else")`);
+      assert(await p.boardEval(`/Not saved/.test(document.querySelector("#status").textContent)`), "no lasting Not saved marker");
+      await closeBoard(p);   // the flush retries it
+      await waitFor(async () => (await noteTextOnServer(stack, id)) === "text that failed", { msg: "the failed text was not retried" });
+    });
+    await check(`${label}: whiteboard a save the server refuses is dropped with a clear message and the board resyncs`, async () => {
+      const id = `bd-${label}`;
+      await boardOps(stack, [{ op: "add", element: sticky(id, "refused original") }]);
+      await openBoard(c, id);
+      await breakSaves("bad");
+      await editNote(c, id, "refused text");
+      await waitFor(() => p.boardEval(`/Couldn't save/.test(document.querySelector("#toast").textContent)`), { msg: "no Couldn't save toast" });
+      assert((await p.boardEval(`unsaved.length`)) === 0, "a refused save must not be kept for retry");
+      await breakSaves(false);
+      await waitFor(() => p.boardEval(`document.querySelector('.el[data-id=${q(id)}] .txt').textContent === "refused original"`), { msg: "the board did not resync" });
+      await closeBoard(p);   // plain Close, no "Close anyway"
+    });
+    await check(`${label}: whiteboard a reload keeps an unsaved change and sends it again`, async () => {
+      const id = `rl-${label}`, other = `rlo-${label}`;
+      await boardOps(stack, [{ op: "add", element: sticky(id, "reload original") }, { op: "add", element: sticky(other, "other", 400, 140) }]);
+      await openBoard(c, id);
+      await breakSaves(true);
+      await editNote(c, id, "survives a reload");
+      await waitFor(() => p.boardEval(`unsaved.length === 1`), { msg: "the failed save was not kept" });
+      await breakSaves(false);
+      await boardOps(stack, [{ op: "update", id: other, set: { text: "teammate wrote" } }]);   // a teammate writes: the board reloads
+      await waitFor(async () => (await noteTextOnServer(stack, id)) === "survives a reload", { timeout: 12000, msg: "the reload lost the unsaved change" });
+      await closeBoard(p);
+    });
+    await check(`${label}: whiteboard a retry does not overwrite a newer edit of the same note`, async () => {
+      const id = `nw-${label}`;
+      await boardOps(stack, [{ op: "add", element: sticky(id, "newer original") }]);
+      await openBoard(c, id);
+      await breakSaves(true);
+      await editNote(c, id, "older edit");
+      await waitFor(() => p.boardEval(`unsaved.length === 1`), { msg: "the failed save was not kept" });
+      await p.boardEval(`updateFields([[${q(id)}, { text: "newer edit" }]])`);   // also fails
+      await waitFor(() => p.boardEval(`unsaved.length >= 1`));
+      await breakSaves(false);
+      await p.boardEval(`window.__sent.length = 0; document.querySelector("#status").click()`);   // tap to retry
+      await waitFor(async () => (await noteTextOnServer(stack, id)) === "newer edit", { msg: "the newer edit did not arrive" });
+      const sent = await p.boardEval(`window.__sent.join("")`);
+      assert(!sent.includes("older edit"), "the retry sent the older edit");
+      await closeBoard(p);
+    });
+    await check(`${label}: leaving the board by a route change saves a pending edit first`, async () => {
+      const id = `lv-${label}`;
+      await boardOps(stack, [{ op: "add", element: sticky(id, "leave original") }]);
+      await openBoard(c, id);
+      await editNote(c, id, "saved on leaving", { finish: false });
+      await p.setHash("#/alpha/home");   // like the browser Back button: no Close pressed
+      await waitFor(() => p.evalJS(`!document.body.classList.contains("board-full")`), { timeout: 20000, msg: "did not leave the board" });
+      await waitFor(async () => (await noteTextOnServer(stack, id)) === "saved on leaving", { msg: "leaving lost the pending edit" });
+    });
+    await check(`${label}: leaving the board with an unsaved change stays on it, a second try leaves`, async () => {
+      const id = `ls-${label}`;
+      await boardOps(stack, [{ op: "add", element: sticky(id, "stay original") }]);
+      await openBoard(c, id);
+      await breakSaves(true);
+      await editNote(c, id, "unsaved on leaving", { finish: false });
+      await p.setHash("#/alpha/home");
+      await waitToast(p, /hasn't saved/, "no toast after leaving with an unsaved change");
+      await sleep(300);
+      const st = await p.evalJS(`({ full: document.body.classList.contains("board-full"), hash: location.hash, btn: document.querySelector(".board-exit")?.textContent })`);
+      assert(st.full && st.hash === "#/alpha/board" && /Close anyway/.test(st.btn), `state: ${JSON.stringify(st)}`);
+      await p.setHash("#/alpha/home");
+      await waitFor(() => p.evalJS(`!document.body.classList.contains("board-full")`), { timeout: 20000, msg: "the second attempt did not leave" });
+    });
+
+    // ===== 9. Spaces: the Spaces page and the New project picker =====
+    await check(`${label}: Spaces page lists both spaces and says where they live`, async () => {
+      await go(p, "#/spaces", `document.querySelectorAll(".space-row").length >= 2`);
+      const rows = await p.evalJS(`[...document.querySelectorAll(".space-row")].map(r => r.innerText)`);
+      assert(rows.length === 2, `rows: ${rows.length}`);
+      assert(rows[0].includes("Team") && rows[0].includes("alpha") && rows[0].includes("beta"), rows[0]);
+      assert(rows[1].includes("Just me") && /only on this computer/i.test(rows[1]) && rows[1].includes("secret"), rows[1]);
+    });
+
+    let scratchId = "";
+    await check(`${label}: add a space that stays on this computer`, async () => {
+      await clearToast(p);
+      await p.evalJS(`(() => {
+        const f = document.querySelector("form.form-card");
+        f.querySelector('input[name=kind][value=local]').click();
+        f.querySelector('input[name=name]').value = "Scratch Space";
+        f.requestSubmit();
+      })()`);
+      await waitToast(p, /Added Scratch Space/);
+      await waitFor(() => p.evalJS(`document.querySelectorAll(".space-row").length === 3`), { msg: "the new space is not listed" });
+      const sp = (await getJson(appBase, "/api/spaces")).json.find((s) => s.name === "Scratch Space");
+      assert(sp && sp.local_only === true, `space: ${q(sp)}`);
+      scratchId = sp.id;
+    });
+
+    await check(`${label}: New project asks which space and files it there`, async () => {
+      await go(p, "#/new-project", `document.querySelector("select[name=space]")?.options.length === 3 && !document.querySelector(".form-actions .btn.primary").disabled`);
+      assert(await p.evalJS(`!document.querySelector("label.space-pick").hidden`), "the space picker should show with 3 spaces");
+      await p.evalJS(`(() => {
+        const f = document.querySelector("form.form-card");
+        f.name.value = "Gamma Plan"; f.description.value = "made by the UI test";
+        f.space.value = ${q(scratchId)};
+        f.requestSubmit();
+      })()`);
+      await waitFor(() => p.evalJS(`location.hash === "#/gamma-plan/home"`), { msg: "did not open the new project" });
+      const pr = (await getJson(appBase, "/api/projects")).json.find((x) => x.slug === "gamma-plan");
+      assert(pr && pr.space === scratchId && pr.local_only === true, `project: ${q(pr)}`);
+      await go(p, "#/", `document.querySelectorAll(".space-sec").length === 3`);
+      assert(await p.evalJS(`[...document.querySelectorAll(".space-sec")].find(s => s.getAttribute("aria-label") === "Scratch Space")?.innerText.includes("Gamma Plan")`), "Gamma Plan is not under Scratch Space");
+    });
+
+    // ===== 10. Whole pass: no CSP violations, no JS errors =====
+    await check(`${label}: no CSP violations`, async () => {
+      assert(p.cspViolations.length === 0, p.cspViolations.join(" | "));
+    });
+    await check(`${label}: no JS or console errors`, async () => {
+      assert(p.errors.length === 0, p.errors.join(" | "));
+    });
+  } finally {
+    await p.close();
+  }
+}
+
+// ---------- main ----------
+// A new, empty data folder: the page says there are no projects, and the first one can be made right there.
+async function runEmptyPass(cdp, stack) {
+  console.log("\n=== empty data folder ===");
+  const p = await createPass(cdp, { appBase: stack.appBase, boardBase: stack.boardBase, width: 1440, height: 900, mobile: false, touch: false, dpr: 1 });
+  try {
+    await p.navigate("#/");
+    await p.clearStorage();
+    await p.navigate("#/");
+    p.clearErrors();
+    await check("empty: the page says there are no projects yet and offers to create one", async () => {
+      await waitFor(() => p.evalJS(`document.querySelector("#main h1")?.textContent.includes("No projects yet") && !!document.querySelector("form.first-project")`), { msg: "empty state missing" });
+    });
+    await check("empty: other addresses lead back to the start page", async () => {
+      await p.setHash("#/nothing/todo");
+      await waitFor(() => p.evalJS(`location.hash === "#/" && !!document.querySelector("form.first-project")`), { msg: "did not return to the start page" });
+    });
+    await check("empty: the first project is made from that page, with the name typed there", async () => {
+      await p.evalJS(`(() => { const f = document.querySelector("form.first-project");
+        f.who.value = "Amira"; f.name.value = "Community Garden"; f.slug.value = "garden"; f.requestSubmit(); })()`);
+      await waitFor(() => p.evalJS(`location.hash.startsWith("#/garden")`), { msg: "first project was not opened" });
+      await waitFor(() => p.evalJS(`document.querySelector("#main .head h1")?.textContent.includes("Community Garden")`), { msg: "project page missing" });
+      const st = await p.evalJS(`({ me: localStorage.getItem("multaqa-me"), proj: localStorage.getItem("multaqa-project"), field: document.querySelector("#me").value })`);
+      assert(st.me === "Amira" && st.proj === "garden" && st.field === "Amira", q(st));
+      const r = await getJson(stack.appBase, "/api/projects");
+      assert(r.json.length === 1 && r.json[0].slug === "garden", q(r));
+    });
+    await check("empty: no JS or console errors", async () => {
+      assert(p.errors.length === 0, p.errors.join(" | "));
+    });
+  } finally {
+    await p.close();
+  }
+}
+
+async function main() {
+  if (!fs.existsSync(CHROME)) {
+    console.log(`SKIP: Chrome not found at ${CHROME} (set CHROME to run the UI suite)`);
+    process.exit(0);
+  }
+  let tmpBase = null, chrome = null;
+  const stacks = [];
+  let cleaning = null;
+  const cleanup = async () => {
+    cleaning ||= (async () => {
+      for (const s of stacks) { try { await s.stop(); } catch {} }
+      try { await chrome?.stop(); } catch {}
+      if (tmpBase) { try { fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch {} }
+    })();
+    return cleaning;
+  };
+  process.on("SIGINT", () => cleanup().finally(() => process.exit(130)));
+  process.on("SIGTERM", () => cleanup().finally(() => process.exit(143)));
+  const overall = setTimeout(() => {
+    console.log("FAIL suite timeout (more than 4 minutes)");
+    cleanup().finally(() => process.exit(1));
+  }, 240000);
+
+  const t0 = Date.now();
+  try {
+    tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "multaqa-ui-"));
+    chrome = await startChrome(tmpBase);
+    const passes = [
+      ["desktop", { width: 1440, height: 900, mobile: false, touch: false, dpr: 1 }],
+      ["iphone", { width: 390, height: 844, mobile: true, touch: true, dpr: 3 }],
+    ];
+    for (const [name, opts] of passes) {
+      if (process.env.ONLY && process.env.ONLY !== name) continue;
+      let stack = null;
+      try {
+        stack = await startStack(tmpBase, name);
+        stacks.push(stack);
+        await runPass(name, chrome.cdp, opts, stack);
+      } catch (err) {
+        record(false, `${name}: pass could not complete`, err?.stack || String(err));
+      } finally {
+        if (stack) await stack.stop();
+      }
+    }
+    if (!process.env.ONLY || process.env.ONLY === "empty") {
+      let stack = null;
+      try {
+        stack = await startStack(tmpBase, "empty", true);
+        stacks.push(stack);
+        await runEmptyPass(chrome.cdp, stack);
+      } catch (err) {
+        record(false, "empty: pass could not complete", err?.stack || String(err));
+      } finally {
+        if (stack) await stack.stop();
+      }
+    }
+  } catch (err) {
+    record(false, "suite setup", err?.stack || String(err));
+  } finally {
+    clearTimeout(overall);
+    await cleanup();
+  }
+  console.log(`\n${passes} passed, ${xfails} known failures, ${failures} failed (${Math.round((Date.now() - t0) / 1000)} s)`);
+  process.exit(failures > 0 ? 1 : 0);
+}
+
+main().catch(async (err) => {
+  console.error(err);
+  process.exit(1);
+});

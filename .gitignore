@@ -1,0 +1,20 @@
+__pycache__/
+*.tmp
+site/
+whiteboard/boards/.history/
+.DS_Store
+# never commit these here
+.env
+*.jsonl
+*.key
+*.pem
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+local/
+
+# the team data lives in its own repo (Multaqa-data), never here
+projects/
+whiteboard/boards/

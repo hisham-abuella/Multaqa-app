@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Whiteboard</title>
+<link rel="stylesheet" href="/board.css">
+</head>
+<body>
+<div id="stage">
+  <div id="world">
+    <div id="frames"></div>
+    <div id="els"></div>
+    <svg id="lines" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div id="overlay"></div>
+  </div>
+</div>
+<div id="marquee"></div>
+
+<div id="toolbar" role="toolbar" aria-label="Tools">
+  <button data-tool="select" title="Select and move (V)" aria-label="Select">
+    <svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-3 6z"/></svg></button>
+  <button data-tool="hand" title="Pan (H, or hold Space)" aria-label="Pan">
+    <svg viewBox="0 0 24 24"><path d="M8 12V5.5a1.5 1.5 0 013 0V11m0-6.5a1.5 1.5 0 013 0V11m0-5a1.5 1.5 0 013 0v7c0 4-2.5 7-6.5 7S5 17 4 14l-1-2.5a1.4 1.4 0 012.5-1.2L8 13"/></svg></button>
+  <span class="sep"></span>
+  <button data-tool="sticky" title="Sticky note (S)" aria-label="Sticky note">
+    <svg viewBox="0 0 24 24"><path d="M4 4h16v10l-6 6H4z M14 20v-6h6"/></svg></button>
+  <button data-tool="rect" title="Box (R)" aria-label="Box">
+    <svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="2"/></svg></button>
+  <button data-tool="ellipse" title="Ellipse (O)" aria-label="Ellipse">
+    <svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="6.5"/></svg></button>
+  <button data-tool="diamond" title="Diamond (D)" aria-label="Diamond">
+    <svg viewBox="0 0 24 24"><path d="M12 3l9 9-9 9-9-9z"/></svg></button>
+  <button data-tool="text" title="Text (T, or double-click the canvas)" aria-label="Text">
+    <svg viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg></button>
+  <button data-tool="arrow" title="Arrow: drag from one shape to another (A)" aria-label="Arrow">
+    <svg viewBox="0 0 24 24"><path d="M4 20L20 4M11 4h9v9"/></svg></button>
+  <button data-tool="pen" title="Pen (P)" aria-label="Pen">
+    <svg viewBox="0 0 24 24"><path d="M3 21c3-1 4-4 6-6l9-9 3 3-9 9c-2 2-5 3-6 6"/></svg></button>
+  <button data-tool="frame" title="Frame: a named section (F)" aria-label="Frame">
+    <svg viewBox="0 0 24 24"><path d="M4 8h16v12H4z M4 4h7" stroke-dasharray="3 2"/></svg></button>
+  <span class="sep"></span>
+  <span id="swatches" role="group" aria-label="Colour"></span>
+  <span class="sep"></span>
+  <span id="sizes" role="group" aria-label="Text size">
+    <button data-size="14" title="Small text" aria-label="Small text">S</button>
+    <button data-size="18" title="Medium text" aria-label="Medium text">M</button>
+    <button data-size="28" title="Large text" aria-label="Large text">L</button>
+    <button data-size="48" title="Heading" aria-label="Heading">XL</button>
+  </span>
+</div>
+
+<div id="selbar" role="group" aria-label="Selection" hidden>
+  <button id="seledit" type="button" title="Edit the text (or tap it twice)" aria-label="Edit the text">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4zM13.5 6.5l4 4"/></svg>Edit text</button>
+  <button id="seldel" type="button" title="Delete the selection (Delete)" aria-label="Delete the selection">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>Delete</button>
+</div>
+
+<div id="corner">
+  <button id="zout" title="Zoom out (-)" aria-label="Zoom out">−</button>
+  <button id="zlabel" title="Reset to 100% (0)">100%</button>
+  <button id="zin" title="Zoom in (+)" aria-label="Zoom in">+</button>
+  <button id="fit" title="Fit everything (1)">Fit</button>
+  <button id="undo" title="Undo (⌘Z)" aria-label="Undo">↶</button>
+  <button id="redo" title="Redo (⇧⌘Z)" aria-label="Redo">↷</button>
+  <button id="font" title="Hand-written or plain font">Aa</button>
+  <button id="helpbtn" title="Help">?</button>
+  <span id="status" aria-live="polite">connecting…</span>
+</div>
+
+<div id="toast" aria-live="polite"></div>
+
+<div id="help" hidden>
+  <h2>Whiteboard</h2>
+  <p>Shared live with everyone on this board, and with Claude through its API.</p>
+  <table>
+    <tr><td>V H S R O D T A P F</td><td>select, pan, sticky, box, ellipse, diamond, text, arrow, pen, frame</td></tr>
+    <tr><td>Double-click, double-tap</td><td>edit text (double-click on empty canvas: new text)</td></tr>
+    <tr><td>Enter / Esc</td><td>edit the selected item / stop editing, clear selection</td></tr>
+    <tr><td>⌘Z, ⇧⌘Z</td><td>undo, redo (your own changes)</td></tr>
+    <tr><td>⌘D, ⌘A, Delete</td><td>duplicate, select all, delete (or the Delete button by the selection)</td></tr>
+    <tr><td>Two fingers</td><td>pan and pinch-zoom on a touch screen</td></tr>
+    <tr><td>] [</td><td>bring to front, send to back</td></tr>
+    <tr><td>Scroll, ⌘/pinch-scroll</td><td>pan, zoom &nbsp;·&nbsp; Space-drag: pan &nbsp;·&nbsp; 1: fit</td></tr>
+    <tr><td>Text marks</td><td>**bold**, *italic*, `code`</td></tr>
+  </table>
+  <p>Claude reads <code>/api/board.md</code> and writes with <code>/api/batch</code>; its notes carry an orange “Claude” tag and flash when they arrive.</p>
+  <button id="helpclose">Close</button>
+</div>
+
+<script src="/board.js"></script>
+</body>
+</html>

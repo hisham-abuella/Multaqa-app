@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Multaqa</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b6b4a"/>
+      <stop offset="1" stop-color="#0f3d2c"/>
+    </linearGradient>
+    <clipPath id="door"><path d="M128 428 V236 C128 168 182 118 256 82 C330 118 384 168 384 236 V428 Z"/></clipPath>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- the doorway: a pointed arch, the place people come to -->
+  <path d="M128 428 V236 C128 168 182 118 256 82 C330 118 384 168 384 236 V428 Z" fill="#fdfaf3"/>
+  <!-- two paths rise from the threshold and meet -->
+  <path d="M168 460 V428 C168 352 214 312 256 268 M344 460 V428 C344 352 298 312 256 268" fill="none" stroke="#1f7a54" stroke-width="30" stroke-linecap="round" clip-path="url(#door)"/>
+  <circle cx="256" cy="232" r="34" fill="#c99a2e"/>
+</svg>
