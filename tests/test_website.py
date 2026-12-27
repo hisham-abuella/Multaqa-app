@@ -64,6 +64,20 @@ class BuildWebsite(unittest.TestCase):
     def test_builds(self):
         self.assertEqual(self.result.returncode, 0, self.result.stderr)
 
+    def test_cache_version_on_app_files(self):
+        """Each deploy loads fresh files: app.css and app.js carry ?v=<short hash of the file> in the demo's index.html."""
+        import hashlib
+        page = (self.out / "index.html").read_text(encoding="utf-8")
+        for name, attr in (("app.css", "href"), ("app.js", "src")):
+            want = hashlib.sha256((self.out / name).read_bytes()).hexdigest()[:10]
+            self.assertIn(f'{attr}="{name}?v={want}"', page)
+            self.assertEqual(page.count(name), 1)
+        # the committed demo matches too
+        committed = (SITE / "demo" / "index.html").read_text(encoding="utf-8")
+        for name in ("app.css", "app.js"):
+            ver = hashlib.sha256((SITE / "demo" / name).read_bytes()).hexdigest()[:10]
+            self.assertIn(f"{name}?v={ver}", committed, "run: python3 tools/build-website.py")
+
     def test_setup_guide_copied_byte_for_byte(self):
         self.assertEqual((self.out.parent / "SETUP.md").read_bytes(), (ROOT / "SETUP.md").read_bytes())
 
@@ -175,6 +189,32 @@ class StaticMode(unittest.TestCase):
         self.assertNotIn("api(", draw)
         self.assertNotIn("method:", draw)
         self.assertNotIn(".innerHTML = ", draw.replace("lines.innerHTML", ""))   # board text goes in as text nodes
+
+    def test_mock_ask_ai_is_static_only(self):
+        """The prepared-answer Ask AI exists only in a marked static export; live mode keeps the real /api/ask path."""
+        self.assertIn("const DEMO_AI = FORCED_STATIC;", self.APP)
+        self.assertIn("const aiOn = () => DEMO_AI || !!(S && S.ai && LIVE);", self.APP)
+        send = block(self.APP, "async function aiSend(text, again) {", "\n  text = String")
+        self.assertIn("if (!LIVE) { toast(READ_ONLY); return; }", send)   # the mock never goes through aiSend
+        self.assertIn("fetch(`/api/ask?p=${encodeURIComponent(proj)}`", self.APP)
+        self.assertEqual(self.APP.count("/api/ask"), 1)
+        self.assertIn("if (DEMO_AI) return drawDemoAI();", block(self.APP, "function drawAI() {", "const el = aiPanel()"))
+        self.assertIn("if (!LIVE && !DEMO_AI) { toast(READ_ONLY); return; }", block(self.APP, "function openAI(prefill) {", "atHome()"))
+        mock = block(self.APP, "// ---------- Ask AI in the website demo: prepared answers, no AI ----------", "// ---------- version and")
+        for bad in ("fetch(", "/api/", "XMLHttpRequest", "sendBeacon", "localStorage", "innerHTML = it.", "eval("):
+            self.assertNotIn(bad, mock)
+        # answers are computed from the exported data, not written out
+        for word in ("D.todo", "D.calendar", "D.messages", "D.board", "D.docs"):
+            self.assertIn(word, mock)
+        self.assertNotIn("Elm Street", mock)
+        self.assertNotIn("Amira", mock)
+        # mouse drag gestures: static only; the touch handlers stay
+        g = block(self.APP, "function phoneGestures() {", "\n}\n")
+        self.assertIn("if (DEMO_AI) {", g)
+        for ev in ("touchstart", "touchmove", "touchend", "touchcancel"):
+            self.assertIn(f'document.addEventListener("{ev}"', g)
+        self.assertIn("(coarse.matches || DEMO_AI)", g)
+        self.assertIn("if (LIVE || DEMO_AI) phoneGestures();", self.APP)
 
     def test_full_demo_links(self):
         page = (SITE / "index.html").read_text(encoding="utf-8")

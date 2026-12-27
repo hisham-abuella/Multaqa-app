@@ -54,6 +54,20 @@ def mark_static(index):
     index.write_text(html, encoding="utf-8")
 
 
+def add_cache_versions(out):
+    """Each deploy loads fresh files: app.css and app.js get ?v=<short hash of the file> in the demo's index.html."""
+    import hashlib
+    index = out / "index.html"
+    html = index.read_text(encoding="utf-8")
+    for name, attr in (("app.css", "href"), ("app.js", "src")):
+        ver = hashlib.sha256((out / name).read_bytes()).hexdigest()[:10]
+        old = f'{attr}="{name}"'
+        if html.count(old) != 1:
+            raise SystemExit(f"web/index.html must link {name} exactly once as {old}; cannot add the cache version")
+        html = html.replace(old, f'{attr}="{name}?v={ver}"')
+    index.write_text(html, encoding="utf-8")
+
+
 def export_child(demo, out):
     """Runs in the fresh process: MULTAQA_DATA is the demo folder and MULTAQA_SPACES is off."""
     import importlib.util
@@ -72,6 +86,7 @@ def export_child(demo, out):
     (out / ".nojekyll").unlink(missing_ok=True)
     (out / "icons" / "icon-mac.png").unlink(missing_ok=True)   # the Mac app icon: not used by the page
     mark_static(out / "index.html")
+    add_cache_versions(out)
     boards = out / "boards"
     boards.mkdir()
     for info in projects:

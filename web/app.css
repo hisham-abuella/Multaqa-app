@@ -968,3 +968,25 @@ details.sb-astext ul { margin: 0; padding: 0 var(--s5) var(--s4) 40px; max-heigh
   .sb-ctl { right: var(--s2); bottom: var(--s2); top: auto; }
   .sb-hint { left: var(--s2); top: var(--s2); bottom: auto; font-size: 12px; }
 }
+
+/* ---------- Ask AI in the website demo (prepared answers, no AI) ---------- */
+.demo-note { margin: 10px 12px 0; padding: 8px 12px; border-radius: 10px; border-inline-start: 3px solid var(--gold);
+  background: color-mix(in srgb, var(--gold), var(--card) 86%); color: var(--ink); font-size: 12.5px; line-height: 1.45; }
+.demo-note b { font-weight: 800; margin-inline-end: 3px; }
+.demo-presets { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px 8px; max-height: 38%; overflow-y: auto; overscroll-behavior: contain; }
+.demo-presets .ai-chip { min-height: 36px; border-radius: 999px; padding: 6px 13px; font-size: 13.5px; }
+.demo-busy .demo-presets .ai-chip { opacity: .55; cursor: default; }
+.demo-busy .demo-presets .ai-chip:hover { transform: none; border-color: var(--line); }
+.ai-log:focus-visible { outline-offset: -3px; }
+.demo-draft { display: grid; gap: 10px; padding: 12px; border-radius: 12px; border: 1px dashed var(--line-strong); background: var(--card); }
+.demo-draft-text { margin: 0; white-space: pre-wrap; font-size: 14px; line-height: 1.5; }
+.demo-post { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.demo-post .btn { min-height: 36px; }
+.demo-post .btn:disabled { opacity: .5; cursor: not-allowed; }
+.demo-post-why { margin: 0; flex: 1 1 200px; color: var(--mute); font-size: 12.5px; line-height: 1.4; }
+@media (max-width: 760px) {
+  .demo-presets .ai-chip, .demo-post .btn { min-height: 44px; }
+  .demo-presets { flex-wrap: nowrap; overflow: auto hidden; max-height: none; padding-bottom: 10px; scrollbar-width: thin; }
+  .demo-presets .ai-chip { flex: none; white-space: nowrap; }
+  .demo-note { font-size: 12px; padding: 7px 10px; }
+}

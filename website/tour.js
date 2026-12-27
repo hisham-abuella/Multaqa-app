@@ -135,6 +135,27 @@
   }
   const ringable = r => r.w > 0 && r.h > 0 && r.w < RING_MAX_W && r.h < RING_MAX_H;
 
+  // Desktop | Phone: the same live demo, either full width or in a phone-sized frame (the app draws its phone layout below
+  // 760 px). The choice is kept for this visit (sessionStorage, which may be blocked). Real phones never see the toggle.
+  const wide = matchMedia("(min-width: 761px)");
+  let phoneHintTimer = 0;
+  function remembered() { try { return sessionStorage.getItem("multaqa-site-view") === "phone"; } catch { return false; } }
+  function dismissHint() { clearTimeout(phoneHintTimer); if (ui.hint) ui.hint.hidden = true; }
+  function setView(phone, save) {
+    const on = phone && wide.matches;
+    ui.body.classList.toggle("phone-view", on);
+    ui.vDesktop.setAttribute("aria-pressed", String(!on));
+    ui.vPhone.setAttribute("aria-pressed", String(on));
+    if (save) { try { sessionStorage.setItem("multaqa-site-view", phone ? "phone" : "desktop"); } catch { /* blocked: not remembered */ } }
+    if (!on) dismissHint();
+    else if (save && ui.hint) {   // the gestures hint: once per visit
+      let told = false;
+      try { told = sessionStorage.getItem("multaqa-site-hint") === "1"; sessionStorage.setItem("multaqa-site-hint", "1"); } catch { /* blocked: shown each time */ }
+      if (!told) { ui.hint.hidden = false; clearTimeout(phoneHintTimer); phoneHintTimer = setTimeout(dismissHint, 9000); }
+    }
+    if (save) { hideRing(); setTimeout(refreshGeometry, 400); }
+  }
+
   function syncChapters() {
     [...ui.chapters.querySelectorAll(".chap")].forEach((b, k) => { if (k === ci) b.setAttribute("aria-current", "step"); else b.removeAttribute("aria-current"); });
     ui.chapN.textContent = `${ci + 1} of ${CH.length}`;
@@ -256,7 +277,7 @@
     const d = doc();
     if (!d || hooked.has(d)) return;
     hooked.add(d);
-    const touched = () => { clearOverlay(); if (mode === "tour" && !paused) pause(true); };
+    const touched = () => { dismissHint(); clearOverlay(); if (mode === "tour" && !paused) pause(true); };
     d.addEventListener("pointerdown", touched, true);
     d.addEventListener("keydown", e => { if (mode === "tour" && e.key === "Escape") stop(false); else touched(); }, true);
   }
@@ -271,6 +292,7 @@
     Object.assign(ui, {
       frame: $("#demo"), body: $("#wbody"), cursor: $("#tour-cursor"), ring: $("#tour-ring"), fail: $("#tour-fail"),
       cap: $("#tour-cap"), bar: $("#tour-bar"), count: $("#tour-count"), side: $("#tour-controls"), chapters: $("#chapters"), chapN: $("#chap-n"),
+      vDesktop: $("#view-desktop"), vPhone: $("#view-phone"), hint: $("#phone-hint"),
       start: $("#tour-start"), pause: $("#tour-pause"), next: $("#tour-next"), skip: $("#tour-skip"), explore: $("#explore"), wrap: $(".window-wrap"),
     });
     if (!ui.frame) return;
@@ -289,6 +311,10 @@
     });
     ui.chapters.addEventListener("click", e => { const b = e.target.closest(".chap"); if (b) chapter(+b.dataset.ch); });
     document.addEventListener("keydown", e => { if (e.key === "Escape" && mode === "tour") stop(false); });
+    ui.vDesktop.addEventListener("click", () => setView(false, true));
+    ui.vPhone.addEventListener("click", () => setView(true, true));
+    setView(remembered(), false);
+    wide.addEventListener("change", () => setView(remembered(), false));
     ui.frame.addEventListener("load", hookFrame);
     hookFrame();   // the frame may have finished loading before this ran
     // the tour waits while its window is off screen

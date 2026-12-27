@@ -398,6 +398,145 @@ async function main() {
     await phone(390, 844);
     await phone(360, 740);
     await p.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    // ---- Ask AI in the demo (prepared answers), the website link, and the Desktop | Phone view ----
+    const reqs = [];
+    p.sock.addEventListener("message", ev => { const m = JSON.parse(String(ev.data)); if (m.method === "Network.requestWillBeSent") reqs.push(m.params.request.url); });
+    await p.send("Network.enable");
+    const mouse = async (type, x, y) => p.send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+    const demoAI = async (w, h, label) => {
+      await p.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: w < 500 });
+      await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });   // answers appear at once
+      for (const slug of ["garden", "books"]) {
+        await p.goto(site + `demo/?ai=1#/${slug}`);
+        await waitFor(() => p.eval("document.body.classList.contains('ai-open') && document.querySelectorAll('.demo-presets .ai-chip').length === 6"), { msg: "panel did not open from ?ai=1 in " + slug });
+        await check(`${label} ${slug}: the panel shows the demo note, six preset questions of 44 px on phones, and fits the screen`, async () => {
+          const r = await p.eval(`(() => ({ note: document.querySelector('.demo-note').textContent, labels: [...document.querySelectorAll('.demo-presets .ai-chip')].map(b => b.textContent), hs: [...document.querySelectorAll('.demo-presets .ai-chip')].map(b => Math.round(b.getBoundingClientRect().height)),
+            sw: document.documentElement.scrollWidth, name: S.project.name, sr: document.querySelector('#ai-sr').getAttribute('aria-live'), btn: !document.querySelector('#ai-btn').hidden }))()`);
+          const note = "Demo: answers are prepared from this made-up project. No AI runs here; in your own Multaqa, Ask AI uses Claude Code on your computer.";
+          if (r.note !== note) return "note: " + r.note;
+          if (r.labels[0] !== "Catch me up" || r.labels[1] !== "What's still open?" || r.labels[2] !== "When is the next meeting?" || !/^Summarise the /.test(r.labels[3]) || r.labels[4] !== "What's on the whiteboard?" || r.labels[5] !== "Draft a post for #general") return JSON.stringify(r.labels);
+          if (slug === "garden" && r.labels[3] !== "Summarise the Garden plan") return r.labels[3];
+          if (w < 500 && r.hs.some(x => x < 44)) return "chips " + r.hs;
+          return (r.sw <= w && r.sr === "polite" && r.btn) || JSON.stringify(r);
+        });
+        for (let i = 0; i < 6; i++) {
+          reqs.length = 0;
+          await p.eval(`document.querySelectorAll('.demo-presets .ai-chip')[${i}].click()`);
+          await waitFor(() => p.eval("!document.querySelector('#ai.demo-busy') && document.querySelectorAll('#ai .ai-a').length > " + i), { msg: "no answer " + i });
+          await check(`${label} ${slug}: preset ${i + 1} answers from the exported data, with no network request`, async () => {
+            const r = await p.eval(`(() => {
+              const D = STATIC.p[P], a = [...document.querySelectorAll('#ai .ai-a')].pop().innerText, today = localISO();
+              const open = D.todo.filter(t => !t.done), ev = D.calendar.filter(e => (e.end || e.start) >= today).sort((x, y) => (x.start + (x.time || "")).localeCompare(y.start + (y.time || ""))), next = ev.find(e => e.time) || ev[0];
+              const ch = D.state.channels.filter(c => c.name !== 'claude-log' && D.messages[c.name].length), last = D.messages[ch[0].name].at(-1);
+              const doc = D.state.docs.filter(d => !/^readme/i.test(d.path)).find(d => /plan/i.test(d.title)) || D.state.docs.filter(d => !/^readme/i.test(d.path))[0];
+              const board = (D.board.match(/: "([^"]+)"/) || [])[1].replace(/\\*\\*/g, '');
+              return { a, open: open[0].text, next: next.title, chan: ch.map(c => c.name), last: last.text.replace(/^Re: [^\\n]*\\n\\n/, '').split(/\\s+/).slice(0, 4).join(' '), doc: doc.title, board, steps: [...document.querySelectorAll('#ai .ai-a')].pop().querySelectorAll('.ai-step').length, post: [...document.querySelectorAll('#ai .demo-post .btn')].map(b => b.disabled), why: document.querySelector('#demo-post-why')?.textContent || '' };
+            })()`);
+            const A = r.a;
+            const want = [
+              () => r.chan.every(c => A.includes("Read #" + c)) && A.indexOf("Read #" + r.chan[0]) < A.indexOf("Catch-up") && A.includes(r.last),
+              () => A.includes(r.open) && /Waiting on a decision/.test(A),
+              () => A.includes(r.next) && /Next meeting/.test(A) && /\d/.test(A),
+              () => A.includes(r.doc) && A.includes("Read docs/"),
+              () => A.includes(r.board) || /Still open on the board|The whiteboard/.test(A),
+              () => /#general/.test(A) && A.includes("Read #general") && r.post.length === 1 && r.post[0] === true && r.why === "Read-only demo: in your own Multaqa, Claude would post this as 'Claude (your session)'.",
+            ][i];
+            if (r.steps < 1) return "no tool steps shown";
+            if (reqs.length) return "network: " + reqs.join(", ");
+            return want() || JSON.stringify({ i, A: A.slice(0, 300), ...r, a: undefined });
+          });
+        }
+        await check(`${label} ${slug}: typed text gets the pick-a-question answer`, async () => {
+          await p.eval("(() => { const t = document.querySelector('#ai-in'); t.value = 'Who is Sam?'; document.querySelector('#ai .send').click(); })()");
+          return (await p.eval("[...document.querySelectorAll('#ai .ai-a')].pop().innerText")) === "In the demo, pick one of the questions above." || "wrong answer";
+        });
+        await check(`${label} ${slug}: no console errors`, () => p.errors.length === 0 || p.errors.join(" | "));
+        p.errors.length = 0;
+      }
+    };
+    await demoAI(1440, 900, "Ask AI 1440");
+    await demoAI(390, 844, "Ask AI 390");
+    await demoAI(360, 740, "Ask AI 360");
+    await p.send("Emulation.setEmulatedMedia", { features: [] });
+    await p.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await check("Ask AI: tool steps come first, then the answer types out (normal motion)", async () => {
+      await p.goto("about:blank");
+      await p.goto(site + "demo/#/garden");
+      await waitFor(() => p.eval("!document.querySelector('#ai-btn').hidden && !!document.querySelector('#side a')"), { msg: "no Ask AI button" });
+      await p.eval("document.querySelector('#ai-btn').click()");
+      await waitFor(() => p.eval("document.body.classList.contains('ai-open')"), { msg: "the button did not open the panel" });
+      await p.eval("document.querySelectorAll('.demo-presets .ai-chip')[0].click()");
+      await waitFor(() => p.eval("document.querySelectorAll('#ai .ai-step').length >= 1 && !document.querySelector('#ai .ai-text')"), { timeout: 3000, msg: "steps did not come first" });
+      await waitFor(() => p.eval("document.querySelector('#ai .ai-text.typing')"), { timeout: 5000, msg: "no typing" });
+      await waitFor(() => p.eval("!document.querySelector('#ai.demo-busy')"), { timeout: 15000, msg: "never finished" });
+      return (await p.eval("document.querySelector('#ai-sr').textContent")).startsWith("Answer:") || "the answer was not announced";
+    });
+    await check("the website: \"Try Ask AI in the demo\" opens the demo with the panel open", async () => {
+      await p.goto(site);
+      const l = await p.eval("(() => { const a = document.querySelector('.ai-try a'); return { href: a.getAttribute('href'), t: a.target, text: a.textContent.trim() }; })()");
+      if (!/^Try Ask AI in the demo/.test(l.text) || l.t !== "_blank") return JSON.stringify(l);
+      await p.goto(site + l.href);
+      await waitFor(() => p.eval("document.body.classList.contains('ai-open') && !!document.querySelector('.demo-presets')"), { msg: "panel not open" });
+      return true;
+    });
+    await check("live mode is unchanged by the mock: no mock panel in a live page", async () => (await p.eval("typeof DEMO_AI !== 'undefined' && DEMO_AI === true")) || "not in the demo");
+
+    // phone view on the website
+    const phoneView = async () => {
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      await p.goto(site);
+      await p.eval("sessionStorage.clear()");
+      await waitFor(() => p.eval(`!!(${FR}.document && ${FR}.document.querySelector('#main') && ${FR}.document.querySelector('#side a'))`), { msg: "demo app did not render" });
+      await p.eval("document.querySelector('#app').scrollIntoView()");
+      await check("Desktop | Phone toggle: 44 px, a group of two buttons, Desktop pressed first", async () => {
+        const r = await p.eval("(() => ({ hs: [...document.querySelectorAll('#view-toggle button')].map(b => b.offsetHeight), d: document.querySelector('#view-desktop').getAttribute('aria-pressed'), role: document.querySelector('#view-toggle').getAttribute('role') }))()");
+        return (r.hs.length === 2 && r.hs.every(h => h >= 44) && r.d === "true" && r.role === "group") || JSON.stringify(r);
+      });
+      await p.eval("document.querySelector('#view-phone').click()");
+      await check("Phone view: the demo sits in a phone-sized frame and the app reports its phone layout; remembered; hint shown once", async () => {
+        await sleep(700);
+        const r = await p.eval(`(() => ({ w: Math.round(document.querySelector('#demo').getBoundingClientRect().width), h: Math.round(document.querySelector('#demo').getBoundingClientRect().height), iw: ${FR}.innerWidth, phone: ${FR}.matchMedia('(max-width: 760px)').matches, cls: document.querySelector('#wbody').classList.contains('phone-view'),
+          mem: sessionStorage.getItem('multaqa-site-view'), hint: !document.querySelector('#phone-hint').hidden, ht: document.querySelector('#phone-hint').textContent, p: document.querySelector('#view-phone').getAttribute('aria-pressed'), vh: innerHeight }))()`);
+        return (r.cls && r.iw === 390 && r.phone && r.w >= 400 && r.w <= 420 && r.h <= 830 && r.h <= r.vh && r.mem === "phone" && r.hint && /Drag right for the menu/.test(r.ht) && r.p === "true") || JSON.stringify(r);
+      });
+      await check("Phone view: a mouse drag opens the menu, a drag back closes it, a drag the other way opens Ask AI", async () => {
+        await p.eval("document.querySelector('#demo').scrollIntoView({ block: 'center' })");
+        await sleep(1200);   // the page scrolls smoothly
+        const bx = await p.eval("(() => { const r = document.querySelector('#demo').getBoundingClientRect(); return { x: r.left + 12, y: r.top + 28 + 300 }; })()");
+        const cls = () => p.eval(`${FR}.document.body.className`);
+        const drag = async (from, to) => {
+          await mouse("mouseMoved", bx.x + from, bx.y); await mouse("mousePressed", bx.x + from, bx.y);
+          for (let k = 1; k <= 8; k++) await mouse("mouseMoved", bx.x + from + (to - from) * k / 8, bx.y + 1);
+          await mouse("mouseReleased", bx.x + to, bx.y + 1); await sleep(600);
+        };
+        await drag(4, 220);
+        if (!/nav-open/.test(await cls())) return "left-edge drag did not open the menu: " + await cls();
+        await drag(340, 60);
+        if (/nav-open/.test(await cls())) return "drag back did not close the menu";
+        await drag(340, 60);
+        if (!/ai-open/.test(await cls())) return "drag left did not open Ask AI: " + await cls();
+        await drag(60, 340);
+        return !/ai-open/.test(await cls()) || "drag right did not close Ask AI";
+      });
+      await check("Phone view: the hint goes away once the app is touched, and does not come back this visit", async () => {
+        await p.eval("document.querySelector('#view-desktop').click()");
+        await p.eval("document.querySelector('#view-phone').click()");
+        return (await p.eval("document.querySelector('#phone-hint').hidden")) || "the hint came back";
+      });
+      await check("Phone view: the chapters still drive the app, and Desktop restores the full width", async () => {
+        await p.eval("document.querySelector('.chap[data-ch=\"2\"]').click()");
+        await waitFor(() => p.eval(`${FR}.location.hash === '#/garden/todo'`), { timeout: 8000, msg: "the Tasks chapter did not navigate" });
+        await p.eval("document.querySelector('#view-desktop').click()");
+        await sleep(300);
+        const r = await p.eval(`({ w: Math.round(document.querySelector('#demo').getBoundingClientRect().width), body: Math.round(document.querySelector('#wbody').getBoundingClientRect().width), mem: sessionStorage.getItem('multaqa-site-view'), link: !!document.querySelector('.window-open[href="demo/"]') && !!document.querySelector('.full-demo a[href="demo/"]') })`);
+        return (r.w === r.body && r.mem === "desktop" && r.link) || JSON.stringify(r);
+      });
+    };
+    await phoneView();
+    await p.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await p.goto(site);
+    await check("the Desktop | Phone toggle is hidden on a phone", async () => (await p.eval("getComputedStyle(document.querySelector('#view-toggle')).display")) === "none" || "visible");
+
     // reduced motion: everything shows its finished state at once
     await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
     for (const [w, h] of [[1440, 900], [390, 844]]) {

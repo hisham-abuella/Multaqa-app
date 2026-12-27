@@ -264,11 +264,25 @@ h3 { font-size: 1.3rem; }
   .js .window-wrap:not(.settled) { transform: perspective(1400px) rotateX(calc((1 - var(--p, 1)) * 8deg)) scale(calc(.96 + .04 * var(--p, 1))); transform-origin: 50% 0; }
 }
 .window { border-radius: 12px; overflow: hidden; background: var(--night); box-shadow: 0 20px 48px -20px rgba(13, 56, 38, .28); border: 1px solid #0a2b1d; }
-.window-bar { height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; color: var(--on-night-mute); font-size: .88rem; border-bottom: 1px solid rgba(255,255,255,.08); }
-.window-title { flex: 1; }
+.window-bar { min-height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; color: var(--on-night-mute); font-size: .88rem; border-bottom: 1px solid rgba(255,255,255,.08); }
+.window-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.view-toggle { display: inline-flex; height: 44px; align-items: center; }
+.view-toggle button { min-height: 44px; min-width: 76px; padding: 0 16px; border: 1px solid rgba(255,255,255,.28); background: none; color: var(--on-night); font: inherit; font-size: .9rem; font-weight: 700; cursor: pointer; }
+.view-toggle button:first-child { border-radius: 999px 0 0 999px; }
+.view-toggle button:last-child { border-radius: 0 999px 999px 0; margin-left: -1px; }
+.view-toggle button[aria-pressed="true"] { background: var(--on-night); color: var(--night); border-color: var(--on-night); position: relative; }
+.view-toggle button:focus-visible { outline: 3px solid var(--cream); outline-offset: -3px; z-index: 1; position: relative; }
 .window-open { color: var(--on-night); text-decoration: underline; text-underline-offset: 3px; font-size: .9rem; min-height: 44px; display: inline-flex; align-items: center; padding: 0 8px; }
 .window-body { position: relative; height: clamp(480px, calc(100svh - 150px), 720px); }
 .window-body iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--paper); }
+/* phone view: the same live demo, in a phone-sized frame, so the app draws its real phone layout (it switches at 760 px) */
+.window-body.phone-view { height: clamp(560px, calc(100svh - 80px), 880px); background: radial-gradient(120% 90% at 50% 0, #17402e, var(--night)); }
+.window-body.phone-view iframe { box-sizing: content-box; width: 390px; height: calc(100% - 28px - 56px); max-height: 780px; margin: 14px auto; border: solid #050f0a; border-width: 28px 12px; border-radius: 42px; box-shadow: 0 0 0 2px #2a4a3b, 0 18px 40px -12px rgba(0,0,0,.6); }
+.window-body.phone-view::before { content: ""; position: absolute; z-index: 1; top: 30px; left: 50%; width: 56px; height: 6px; margin-left: -28px; border-radius: 3px; background: #1d3a2d; pointer-events: none; }
+.phone-hint { position: absolute; z-index: 3; left: 50%; bottom: 34px; translate: -50% 0; margin: 0; max-width: calc(100% - 24px); padding: 8px 14px; border-radius: 999px; background: var(--cream); color: var(--ink); font-size: .88rem; font-weight: 700; box-shadow: 0 6px 18px rgba(0,0,0,.35); pointer-events: none; text-align: center; }
+.phone-hint[hidden] { display: none; }
+@media (max-width: 760px) { .view-toggle { display: none; } }
+.ai-try { margin: 14px 0 0; }
 .tour-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .tour-cursor { position: absolute; z-index: 2; left: 0; top: 0; opacity: 0; transform: translate(60%, 80%); transition: transform .55s var(--ease), opacity .3s; filter: drop-shadow(0 3px 4px rgba(0,0,0,.35)); }
 .tour-cursor path { fill: #fff; stroke: var(--ink); stroke-width: 1.6; stroke-linejoin: round; }

@@ -9,6 +9,10 @@ const $ = (s, el = document) => el.querySelector(s);
 // query string can switch it to read-only.
 const FORCED_STATIC = !!document.querySelector('meta[name="multaqa-static"]');
 const LIVE = !FORCED_STATIC && (["127.0.0.1", "localhost"].includes(location.hostname) || location.hostname.endsWith(".ts.net"));
+// Ask AI in the website's read-only demo is a mock: prepared answers built from the demo's own data, no AI. It exists
+// only in a static export (the same mark) and never in the live app.
+const DEMO_AI = FORCED_STATIC;
+const aiOn = () => DEMO_AI || !!(S && S.ai && LIVE);   // is there an Ask AI button at all
 // Browser storage: keys start with "multaqa-". Older copies of this app used another prefix; on load the old
 // values are copied to the new keys (never over a newer value) and the old keys are removed.
 const LEGACY = null;
@@ -414,7 +418,7 @@ async function renderView() {
   document.body.classList.toggle("at-home", home);
   if (!/^board(\/|$)/.test(view) || !LIVE || home) document.body.classList.remove("board-full");   // viewBoard turns it on when a board is shown
   $("#q").placeholder = matchMedia("(max-width: 760px)").matches ? "Search" : home ? "Search all projects" : "Search this project";
-  $("#ai-btn").hidden = home || !(S.ai && LIVE);   // the AI works inside one project
+  $("#ai-btn").hidden = home || !aiOn();   // the AI works inside one project
   if (home && !LIVE && view === "spaces") { toast(READ_ONLY); location.replace(location.pathname + location.search + "#/"); return; }
   if (home) {
     if (document.body.classList.contains("ai-open")) toggleAI();
@@ -1814,7 +1818,7 @@ async function init() {
   $("#q").addEventListener("keydown", e => { if (e.key === "Enter") location.hash = atHome() ? "#/search-all/" + encodeURIComponent($("#q").value) : R("search/" + encodeURIComponent($("#q").value)); });
   document.addEventListener("keydown", e => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#q").focus(); $("#q").select(); }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j" && S.ai && LIVE) { e.preventDefault(); toggleAI(); }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j" && aiOn()) { e.preventDefault(); toggleAI(); }
   });
   $("#ai-btn").addEventListener("click", toggleAI);
   $("#sync").addEventListener("click", async () => {
@@ -1846,11 +1850,12 @@ async function init() {
     if (document.body.classList.contains("ai-open")) drawAI();   // the AI follows the page you're on
   });
   S = await loadState();
-  $("#ai-btn").hidden = atHome() || !(S.ai && LIVE);
+  $("#ai-btn").hidden = atHome() || !aiOn();
   if (LIVE) { drawAbout(); setInterval(drawAbout, 60 * 1000); }
   await render();
   if (LIVE) setInterval(() => refresh(false).catch(() => {}), 4000);
-  if (LIVE) phoneGestures();
+  if (LIVE || DEMO_AI) phoneGestures();
+  if (DEMO_AI && new URLSearchParams(location.search).get("ai") === "1" && !atHome()) openAI("");   // the website's "Try Ask AI" link
   if (window.visualViewport) {   // the app always fills exactly the part of the screen above the phone keyboard
     let raf = 0, lastH = 0, shift = 0;
     const root = document.documentElement.style;
@@ -1953,7 +1958,7 @@ function aiPanel() {
   return el;
 }
 function openAI(prefill) {
-  if (!LIVE) { toast(READ_ONLY); return; }
+  if (!LIVE && !DEMO_AI) { toast(READ_ONLY); return; }
   if (atHome() || document.body.classList.contains("board-full")) return;   // the AI works inside a project page
   const fresh = !$("#ai");
   if (fresh) { drawAI(); void aiPanel().offsetWidth; }   // drawn off screen first, so it slides in instead of popping up
@@ -2045,6 +2050,7 @@ function aiMsg(it, live, last, prev) {
 }
 
 function drawAI() {
+  if (DEMO_AI) return drawDemoAI();
   const el = aiPanel(), c = aiConv(), here = aiHere();
   // keep what they're typing, focus and reading position across redraws while an answer streams in
   const old = $("#ai-in"), oldLog = el.querySelector(".ai-log");
@@ -2198,6 +2204,227 @@ async function aiSend(text, again) {
   }
 }
 
+// ---------- Ask AI in the website demo: prepared answers, no AI ----------
+// Only in the read-only demo (DEMO_AI). Each preset question is answered from the demo's own data (data.json, already moved
+// to today's dates), so the answers follow whichever project is open and never go stale. Nothing is sent anywhere.
+const DAI = { busy: false, run: 0, conv: {} };   // conv: the questions asked so far, per project, in memory only
+const daiNote = "Demo: answers are prepared from this made-up project. No AI runs here; in your own Multaqa, Ask AI uses Claude Code on your computer.";
+const daiData = () => STATIC.p[P] || STATIC.p[Object.keys(STATIC.p)[0]];
+const daiClean = t => String(t || "").replace(/^Re: [^\n]*\n\n/, "").replace(/\s+/g, " ").trim();
+const daiCut = (t, n = 150) => t.length > n ? t.slice(0, n - 1).replace(/\s+\S*$/, "") + "…" : t;
+const daiLong = d => dt(d).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+const daiRel = d => { const n = daysSince(localISO(), d); return n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`; };
+const daiPlural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const daiChannels = D => (D.state.channels || []).filter(c => c.name !== "claude-log" && (D.messages[c.name] || []).length);
+function daiEvents(D) {   // from now on, soonest first
+  const now = localISO() + " " + new Date().toTimeString().slice(0, 5);
+  return (D.calendar || []).filter(e => (e.end || e.start) >= localISO() && !(e.time && e.start + " " + e.time < now && !e.end))
+    .sort((a, b) => (a.start + (a.time || "")).localeCompare(b.start + (b.time || "")));
+}
+const daiWhen = e => daiLong(e.start) + (e.time ? " at " + time(e.start + " " + e.time) : "");
+const daiOpenTodo = D => (D.todo || []).filter(t => !t.done);
+const daiIsDecision = t => /decid|decision|waiting/i.test(t.group || "");
+function daiDocPick(D) {   // the doc to summarise: a plan if there is one, else the first that is not the README
+  const docs = D.state.docs || [], others = docs.filter(d => !/^readme\.md$/i.test(d.path));
+  return others.find(d => /plan/i.test(d.title + d.path)) || others[0] || docs[0] || null;
+}
+function daiBoard(src) {   // the board's text in data.json: frames with their notes, then everything outside a frame
+  const frames = [], loose = []; let cur = null, zone = "";
+  for (const ln of String(src || "").split("\n")) {
+    let m;
+    if ((m = ln.match(/^## Frame (\S+) "(.*)" at /))) { cur = { title: m[2], notes: [] }; frames.push(cur); zone = "frame"; continue; }
+    if (/^## Not in a frame/.test(ln)) { zone = "loose"; continue; }
+    if (/^## /.test(ln)) { zone = ""; continue; }
+    if ((m = ln.match(/^- (\S+) (\S+?)(?: (\w+))? at \([^)]*\): "(.*)"$/)) && zone) {
+      const n = { type: m[2], text: m[4].replace(/\\"/g, '"') };
+      if (zone === "frame") cur.notes.push(n); else loose.push(n);
+    }
+  }
+  return { frames, loose };
+}
+
+function daiCatchUp(D) {
+  const steps = [], out = [`**Catch-up on ${S.project?.name || P}**`];
+  for (const c of daiChannels(D)) {
+    const ms = D.messages[c.name]; steps.push("Read #" + c.name);
+    out.push("", `**#${c.name}**: ${daiPlural(ms.length, "message")}, the latest on ${shortDate(day(ms[ms.length - 1].at))}`);
+    for (const m of ms.slice(-3)) {
+      const reply = (m.text.match(/^Re: [^\n]*? - ([^\n]+)\n/) || [])[1];
+      out.push(`- **${m.by}**, ${shortDate(day(m.at))}${reply ? ` (replying to ${reply})` : ""}: ${daiCut(daiClean(m.text))}`);
+    }
+    const qi = ms.map((m, k) => /\?/.test(m.text) ? k : -1).filter(k => k >= 0).pop();   // a question nobody else answered
+    if (qi !== undefined && ms.slice(qi + 1).every(m => m.by === ms[qi].by)) {
+      const q = (daiClean(ms[qi].text).match(/[^.!?]*\?/) || [daiClean(ms[qi].text)])[0].trim();
+      out.push(`Open question: ${daiCut(q, 120)} (${ms[qi].by})`);
+    }
+  }
+  if (!steps.length) out.push("", "Nothing has been posted yet.");
+  return { steps, md: out.join("\n") };
+}
+function daiOpen(D) {
+  const open = daiOpenTodo(D), done = (D.todo || []).length - open.length, today = localISO();
+  const item = t => `- ${t.text} (${t.who || "no owner yet"}${t.day ? `, due ${shortDate(t.day)}${t.day < today ? ", overdue" : ""}` : ""})`;
+  const out = [`**${open.length} open, ${done} done in ${S.project?.name || P}**`];
+  const wait = open.filter(daiIsDecision), rest = open.filter(t => !daiIsDecision(t)), groups = new Map();
+  for (const t of rest) groups.set(t.group || "", [...(groups.get(t.group || "") || []), t]);
+  for (const [g, list] of groups) out.push("", ...(g || groups.size > 1 ? [`**${g || "Other"}**`] : []), ...list.map(item));
+  out.push("", "**Waiting on a decision**", ...(wait.length ? wait.map(item) : ["- Nothing is waiting on a decision."]));
+  const by = {}; for (const t of open) by[t.who || "no owner yet"] = (by[t.who || "no owner yet"] || 0) + 1;
+  out.push("", "**Who has what:** " + Object.entries(by).map(([w, n]) => `${w} ${n}`).join(", "));
+  return { steps: ["Read TODO"], md: out.join("\n") };
+}
+function daiNext(D) {
+  const evs = daiEvents(D), next = evs.find(e => e.time) || evs[0];
+  if (!next) return { steps: ["Read Calendar"], md: "Nothing is scheduled yet." };
+  const out = [`**Next meeting: ${next.title}**`, "", `${daiWhen(next)} (${daiRel(next.start)})${next.duration ? `, ${next.duration} min` : ""}`];
+  if (next.where) out.push("", `Where: ${next.where}`);
+  if (next.who) out.push("", `Who: ${next.who}`);
+  if (next.notes) out.push("", `Note: ${next.notes}`);
+  const after = evs.filter(e => e !== next).slice(0, 3);
+  if (after.length) out.push("", "**After that**", ...after.map(e => `- ${e.title}, ${daiWhen(e)}`));
+  return { steps: ["Read Calendar"], md: out.join("\n") };
+}
+function daiDoc(D) {
+  const d = daiDocPick(D);
+  if (!d) return { steps: ["Looked at the docs"], md: "There are no docs in this project yet." };
+  const text = (D.docs[d.path] || {}).text || "", intro = [], secs = []; let cur = null, table = null;
+  for (const raw of text.replace(/\r/g, "").split("\n")) {
+    const ln = raw.trim(); let m;
+    if ((m = ln.match(/^(#{1,6})\s+(.*)/))) { table = null; if (m[1].length > 1) { cur = { h: m[2], lines: [] }; secs.push(cur); } continue; }
+    if (!ln) { table = null; continue; }
+    const put = s => (cur ? cur.lines : intro).push(s);
+    if (/^\|.*\|$/.test(ln)) {
+      const cells = ln.replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+      if (/^[\s:|-]+$/.test(cells.join(""))) continue;
+      if (!table) { table = cells; continue; }
+      put(`- ${/^\d+$/.test(cells[0]) ? table[0] + " " : ""}${cells[0]}: ${cells.slice(1).join(", ")}`);
+    } else put(/^([-*]|\d+\.)\s/.test(ln) ? "- " + ln.replace(/^([-*]|\d+\.)\s+/, "") : ln);
+  }
+  const para = intro.filter(l => !l.startsWith("- ")), bullets = intro.filter(l => l.startsWith("- "));
+  const out = [`**${d.title}** (docs/${d.path})`, ...(para.length ? ["", para.slice(0, 2).join(" ")] : []), ...(bullets.length ? ["", ...bullets.slice(0, 5)] : [])];
+  for (const s of secs.slice(0, 5)) out.push("", `**${s.h}**`, ...s.lines.slice(0, 4).map(l => l.startsWith("- ") ? l : "- " + l));
+  return { steps: ["Read docs/" + d.path], md: out.join("\n") };
+}
+function daiBoardAnswer(D) {
+  const b = daiBoard(D.board), title = b.loose.find(n => n.type === "text"), stickies = b.loose.filter(n => n.type !== "text");
+  const count = b.frames.reduce((n, f) => n + f.notes.length, 0) + b.loose.length;
+  const out = [`**The whiteboard**: ${daiPlural(count, "note")}${b.frames.length ? ` in ${daiPlural(b.frames.length, "frame")} and around them` : ""}${title ? `, titled “${title.text}”` : ""}`];
+  for (const f of b.frames) out.push("", `**${f.title}** (${daiPlural(f.notes.length, "note")})`, ...f.notes.map(n => "- " + n.text));
+  if (stickies.length) out.push("", "**Still open on the board**", ...stickies.map(n => "- " + n.text));
+  if (!count) out.push("", "The board is empty.");
+  return { steps: ["Looked at the whiteboard"], md: out.join("\n") };
+}
+function daiDraft(D, ch) {
+  const evs = daiEvents(D), next = evs.find(e => e.time) || evs[0], open = daiOpenTodo(D), wait = open.filter(daiIsDecision)[0];
+  const lines = [`Hi all, a quick update on ${S.project?.name || P}.`];
+  if (next) lines.push(`Next up: ${next.title}, ${daiWhen(next)}${next.where ? ` at ${next.where}` : ""}.`);
+  lines.push(`${daiPlural(open.length, "TODO item")} ${open.length === 1 ? "is" : "are"} still open.`);
+  if (wait) lines.push(`Still to decide: ${wait.text}`);
+  lines.push("Can everyone say here if they can make it?");
+  return { steps: ["Read #" + ch, "Read TODO", "Read Calendar"], md: `Here is a draft for **#${ch}**, written from the open TODO items and the calendar:`, draft: lines.join("\n") };
+}
+function daiPresets(D) {
+  const d = daiDocPick(D), ch = (D.state.channels || []).some(c => c.name === "general") ? "general" : (daiChannels(D)[0] || {}).name || "general";
+  return [
+    { label: "Catch me up", run: () => daiCatchUp(D) },
+    { label: "What's still open?", run: () => daiOpen(D) },
+    { label: "When is the next meeting?", run: () => daiNext(D) },
+    { label: d ? `Summarise the ${d.title}` : "Summarise a doc", run: () => daiDoc(D) },
+    { label: "What's on the whiteboard?", run: () => daiBoardAnswer(D) },
+    { label: `Draft a post for #${ch}`, run: () => daiDraft(D, ch) },
+  ];
+}
+
+function daiAnswerEl(it) {   // the finished answer for one question
+  const steps = it.steps.map(s => h("li", { class: "ai-step ok" }, h("span", { class: "dot", "aria-hidden": "true" }), h("span", {}, s)));
+  const draft = it.draft ? h("div", { class: "demo-draft" },
+    h("p", { class: "demo-draft-text", lang: "en" }, it.draft),
+    h("div", { class: "demo-post" },
+      h("button", { type: "button", class: "btn primary", disabled: true, "aria-describedby": "demo-post-why" }, "Post"),
+      h("p", { id: "demo-post-why", class: "demo-post-why" }, "Read-only demo: in your own Multaqa, Claude would post this as 'Claude (your session)'."))) : null;
+  return h("div", { class: "ai-a" },
+    steps.length ? h("ol", { class: "ai-steps", "aria-label": "What the demo looked at" }, steps) : null,
+    h("div", { class: "md ai-text", html: md(it.md) }), draft);
+}
+const daiUser = it => h("div", { class: "ai-u" }, h("div", { class: "ai-bubble" }, it.q));
+
+async function daiAsk(label, build) {
+  if (DAI.busy) return;
+  const log = $("#ai .ai-log"); if (!log) return;
+  const my = ++DAI.run, it = { q: label, ...build() }, wait = ms => new Promise(r => setTimeout(r, ms));
+  (DAI.conv[P] = DAI.conv[P] || []).push(it);
+  DAI.busy = true; $("#ai")?.classList.add("demo-busy");
+  document.querySelectorAll("#ai .demo-presets .ai-chip").forEach(b => b.setAttribute("aria-disabled", "true"));
+  log.querySelector(".ai-empty")?.remove();
+  log.append(daiUser(it));
+  const fast = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const wrap = h("div", { class: "ai-a live" }), ol = h("ol", { class: "ai-steps", "aria-label": "What the demo looked at" }), text = h("div", { class: "md ai-text typing", "aria-hidden": "true" });
+  log.append(wrap); wrap.append(ol);
+  const toEnd = () => { log.scrollTop = log.scrollHeight; };
+  toEnd();
+  if (!fast) {
+    if (!it.steps.length) wrap.append(h("p", { class: "ai-think" }, h("span", { class: "shimmer" }, "Thinking…")));
+    await wait(350); if (my !== DAI.run) return;
+    for (const s of it.steps) {
+      const li = h("li", { class: "ai-step run" }, h("span", { class: "dot", "aria-hidden": "true" }), h("span", {}, s));
+      ol.append(li); toEnd();
+      await wait(420); if (my !== DAI.run) return;
+      li.className = "ai-step ok";
+    }
+    wrap.querySelector(".ai-think")?.remove();
+    wrap.append(text);
+    for (let n = 0; n < it.md.length; n += 5) {
+      text.innerHTML = md(it.md.slice(0, n + 5)); toEnd();
+      await wait(14); if (my !== DAI.run) return;
+    }
+  }
+  wrap.replaceWith(daiAnswerEl(it)); toEnd();
+  DAI.busy = false; $("#ai")?.classList.remove("demo-busy");
+  document.querySelectorAll("#ai .demo-presets .ai-chip").forEach(b => b.removeAttribute("aria-disabled"));
+  const sr = $("#ai-sr"); if (sr) sr.textContent = "Answer: " + it.md.replace(/[*_`#]/g, "") + (it.draft ? " Draft: " + it.draft : "");
+}
+function daiFree(text) {
+  text = String(text || "").trim();
+  if (!text || DAI.busy) return;
+  const log = $("#ai .ai-log"); if (!log) return;
+  const it = { q: text, steps: [], md: "In the demo, pick one of the questions above." };
+  (DAI.conv[P] = DAI.conv[P] || []).push(it);
+  log.querySelector(".ai-empty")?.remove();
+  log.append(daiUser(it), daiAnswerEl(it));
+  log.scrollTop = log.scrollHeight;
+  const sr = $("#ai-sr"); if (sr) sr.textContent = it.md;
+  $("#ai-in").value = "";
+}
+function drawDemoAI() {
+  DAI.run++; DAI.busy = false;   // a redraw ends any answer being typed (it is kept in full)
+  const el = aiPanel(), D = daiData(), conv = DAI.conv[P] || [], here = aiHere();
+  el.classList.remove("demo-busy");
+  const log = h("div", { class: "ai-log", role: "region", "aria-label": "Conversation with the demo assistant", tabindex: "0" });
+  if (!conv.length) log.append(h("div", { class: "ai-empty" },
+    h("img", { class: "ai-art", src: "icons/ai-welcome.jpg", alt: "", "aria-hidden": "true" }),
+    h("h3", {}, "Ask about this project"),
+    h("p", {}, "Pick a question below. Each answer is put together from this project's channels, TODO list, calendar, docs and whiteboard.")));
+  for (const it of conv) log.append(daiUser(it), daiAnswerEl(it));
+  const chips = daiPresets(D).map(p => h("button", { type: "button", class: "ai-chip", onclick: () => { if (!DAI.busy) daiAsk(p.label, p.run); } }, p.label));
+  const inp = h("textarea", { id: "ai-in", rows: 1, placeholder: "Pick a question above", "aria-label": "Type a question (the demo only answers the questions above)", dir: "auto" });
+  inp.addEventListener("input", () => { inp.style.height = "auto"; inp.style.height = Math.min(160, inp.scrollHeight) + "px"; });
+  inp.addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !coarse.matches) { e.preventDefault(); daiFree(inp.value); }
+    if (e.key === "Escape") closeAI();
+  });
+  const box = h("div", { class: "ai-box" }, inp, h("div", { class: "ai-box-row" }, h("span", { class: "ai-hint" }, ""), iconBtn("up", "Send", () => daiFree(inp.value), "send")));
+  el.replaceChildren(
+    h("div", { class: "ai-head" },
+      h("div", { class: "ai-title" }, h("span", { class: "ai-mark", "aria-hidden": "true" }, "✦"), "Ask AI"),
+      h("span", { class: "ai-here" }, here.label),
+      h("div", { class: "ai-pill" }, iconBtn("close", "Close", closeAI))),
+    h("p", { class: "demo-note", role: "note" }, h("b", {}, "Demo:"), daiNote.slice(5)),
+    h("div", { class: "ai-logwrap" }, log),
+    h("div", { class: "demo-presets", role: "group", "aria-label": "Questions to try" }, chips),
+    box, h("p", { id: "ai-sr", class: "sr-only", "aria-live": "polite" }, ""));
+  log.scrollTop = log.scrollHeight;
+}
+
 // ---------- version and "Update to latest" ----------
 function gitWords(branch) {   // "main...origin/main [ahead 3]" in plain words
   const ahead = +(String(branch).match(/ahead (\d+)/) || [0, 0])[1], behind = +(String(branch).match(/behind (\d+)/) || [0, 0])[1];
@@ -2239,7 +2466,9 @@ async function getLatest() {
   catch (e) { toast(e.message); }
 }
 function phoneGestures() {
-  const phone = () => matchMedia("(max-width: 760px)").matches && coarse.matches;
+  // In the website demo the same gestures also work with a mouse drag (so they can be tried on a computer), and
+  // pull-to-refresh is left out there (nothing to refresh). Touch behaviour in the live app is unchanged.
+  const phone = () => matchMedia("(max-width: 760px)").matches && (coarse.matches || DEMO_AI);
   const ptr = h("div", { class: "ptr", "aria-hidden": "true" }, h("span", { class: "ptr-dot" }), h("span", { class: "ptr-txt" }, "Pull to get the latest"));
   document.body.append(ptr);
   // tap a message to show Reply / React / Copy (there is no hover on a phone)
@@ -2250,24 +2479,23 @@ function phoneGestures() {
     if (msg) msg.classList.toggle("tapped");
   });
   let x0 = 0, y0 = 0, t0 = 0, mode = "", pull = 0, scroller = null;
-  const noSwipe = el => el.closest("input, textarea, select, iframe, pre, table, .ed-toolbar, .tabs, .chips, .timeline, .ai-box, [contenteditable]");
-  document.addEventListener("touchstart", e => {
-    if (!phone() || e.touches.length !== 1) { mode = ""; return; }
-    const t = e.touches[0]; x0 = t.clientX; y0 = t.clientY; pull = 0; t0 = e.timeStamp;
-    scroller = e.target.closest("#main .scroll");
-    mode = noSwipe(e.target) ? "" : "?";
-  }, { passive: true });
-  document.addEventListener("touchmove", e => {
+  const noSwipe = el => el.closest("input, textarea, select, iframe, pre, table, .ed-toolbar, .tabs, .chips, .timeline, .ai-box, .demo-presets, [contenteditable]");
+  const begin = (x, y, target, ts) => {
+    x0 = x; y0 = y; pull = 0; t0 = ts;
+    scroller = target.closest("#main .scroll");
+    mode = noSwipe(target) ? "" : "?";
+  };
+  const moved = (x, y) => {
     if (!mode) return;
-    const t = e.touches[0], dx = t.clientX - x0, dy = t.clientY - y0;
+    const dx = x - x0, dy = y - y0;
     if (mode === "?") {
       if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
       mode = Math.abs(dx) > Math.abs(dy) * 1.5 ? "x"
-        : dy > 0 && scroller && scroller.scrollTop <= 0 && !document.body.classList.contains("nav-open") && !document.body.classList.contains("ai-open") ? "pull" : "";
+        : dy > 0 && !DEMO_AI && scroller && scroller.scrollTop <= 0 && !document.body.classList.contains("nav-open") && !document.body.classList.contains("ai-open") ? "pull" : "";
     }
     if (mode === "x") {
       const open = document.body.classList.contains("ai-open"), w = window.innerWidth;
-      const can = open ? dx > 0 : dx < 0 && !document.body.classList.contains("nav-open") && S.ai && LIVE && !atHome() && !document.body.classList.contains("board-full");
+      const can = open ? dx > 0 : dx < 0 && !document.body.classList.contains("nav-open") && aiOn() && !atHome() && !document.body.classList.contains("board-full");
       const ai = can ? (open || $("#ai") ? aiPanel() : (drawAI(), aiPanel())) : null;
       if (ai) {
         ai.classList.add("dragging");
@@ -2281,20 +2509,20 @@ function phoneGestures() {
       ptr.classList.toggle("ready", pull >= 64);
       ptr.querySelector(".ptr-txt").textContent = pull >= 64 ? "Let go to get the latest" : "Pull to get the latest";
     }
-  }, { passive: true });
-  document.addEventListener("touchcancel", () => { const p = $("#ai"); if (p) { p.classList.remove("dragging"); p.style.transform = ""; } mode = ""; });
-  document.addEventListener("touchend", async e => {
-    const t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0;
+  };
+  const cancelled = () => { const p = $("#ai"); if (p) { p.classList.remove("dragging"); p.style.transform = ""; } mode = ""; };
+  const ended = async (x, y, ts) => {
+    const dx = x - x0, dy = y - y0;
     const panel = $("#ai"), dragged = panel?.classList.contains("dragging");
     if (dragged) {   // let go: finish the slide from where the finger left it
-      const open = document.body.classList.contains("ai-open"), fast = Math.abs(dx) / Math.max(1, e.timeStamp - t0) > 0.5;
+      const open = document.body.classList.contains("ai-open"), fast = Math.abs(dx) / Math.max(1, ts - t0) > 0.5;
       const go = Math.abs(dx) > window.innerWidth * 0.3 || fast;
       panel.classList.remove("dragging"); panel.style.transform = "";
       if (open && go) closeAI(); else if (!open && go) openAI("");
     } else if (mode === "x" && Math.abs(dx) > 70 && Math.abs(dy) < 60) {
       const nav = document.body.classList.contains("nav-open"), ai = document.body.classList.contains("ai-open");
       if (dx > 0) { if (ai) closeAI(); else if (!nav) setNav(true); }            // finger moves right: menu from the left
-      else { if (nav) setNav(false); else if (!ai && S.ai) openAI(""); }         // finger moves left: Ask AI from the right
+      else { if (nav) setNav(false); else if (!ai && aiOn()) openAI(""); }       // finger moves left: Ask AI from the right
     }
     if (mode === "pull") {
       if (pull >= 64) {
@@ -2305,5 +2533,32 @@ function phoneGestures() {
       ptr.classList.remove("ready", "busy", "on"); ptr.style.transform = "";
     }
     mode = "";
-  });
+  };
+  document.addEventListener("touchstart", e => {
+    if (!phone() || e.touches.length !== 1) { mode = ""; return; }
+    const t = e.touches[0];
+    begin(t.clientX, t.clientY, e.target, e.timeStamp);
+  }, { passive: true });
+  document.addEventListener("touchmove", e => { if (mode) moved(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+  document.addEventListener("touchcancel", cancelled);
+  document.addEventListener("touchend", e => { const t = e.changedTouches[0]; return ended(t.clientX, t.clientY, e.timeStamp); });
+  if (DEMO_AI) {   // the same gestures with a mouse (a touch screen keeps using the touch events above)
+    let down = false, dragged = false;
+    document.addEventListener("pointerdown", e => {
+      if (e.pointerType !== "mouse" || e.button !== 0 || !phone()) { down = false; return; }
+      down = true; dragged = false;
+      begin(e.clientX, e.clientY, e.target, e.timeStamp);
+    });
+    document.addEventListener("pointermove", e => {
+      if (!down || e.pointerType !== "mouse") return;
+      if (Math.abs(e.clientX - x0) > 12 || Math.abs(e.clientY - y0) > 12) dragged = true;
+      moved(e.clientX, e.clientY);
+    });
+    const up = e => { if (!down || e.pointerType !== "mouse") return; down = false; ended(e.clientX, e.clientY, e.timeStamp); };
+    document.addEventListener("pointerup", up);
+    document.addEventListener("pointercancel", () => { if (down) { down = false; cancelled(); } });
+    document.addEventListener("dragstart", e => { if (down) e.preventDefault(); });   // a link or picture is not dragged away
+    document.addEventListener("selectstart", e => { if (down && dragged) e.preventDefault(); });   // dragging is not selecting
+    document.addEventListener("click", e => { if (dragged) { dragged = false; e.preventDefault(); e.stopPropagation(); } }, true);   // a drag that ends on a link is not a click
+  }
 }
