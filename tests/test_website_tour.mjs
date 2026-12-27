@@ -1,0 +1,369 @@
+#!/usr/bin/env node
+// The website's behaviour in headless Chrome: Before/After toggle, the guided tour (start, pause drops what is in
+// flight, Next stays paused, Escape leaves nothing on screen, chapters drive the app) and the read-only demo
+// (writes refused with a notice, local search, no history added by the tour).
+// Node built-ins only. Chrome is reached over the DevTools protocol and can only open 127.0.0.1; website/ is served
+// by python3 -m http.server on a free port. Usage: node tests/test_website_tour.mjs   (CHROME=/path to override)
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let failures = 0, passes = 0;
+
+async function check(name, fn) {
+  try { const r = await fn(); if (r === undefined || r === true) { passes++; console.log("PASS " + name); } else { failures++; console.log(`FAIL ${name} - ${r}`); } }
+  catch (e) { failures++; console.log(`FAIL ${name} - ${e.message}`); }
+}
+const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.unref(); s.on("error", rej); s.listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => res(port)); }); });
+async function waitFor(fn, { timeout = 15000, interval = 100, msg = "timed out" } = {}) {
+  const end = Date.now() + timeout;
+  for (;;) { try { const v = await fn(); if (v) return v; } catch { /* retry */ } if (Date.now() > end) throw new Error(msg); await sleep(interval); }
+}
+
+class Page {
+  constructor(ws) { this.ws = ws; this.id = 1; this.pending = new Map(); this.errors = []; }
+  async connect() {
+    this.sock = new WebSocket(this.ws);
+    await new Promise((res, rej) => { this.sock.addEventListener("open", res); this.sock.addEventListener("error", () => rej(new Error("websocket"))); });
+    this.sock.addEventListener("message", ev => { const m = JSON.parse(String(ev.data));
+      if (m.method === "Runtime.exceptionThrown") this.errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+      if (m.method === "Log.entryAdded" && m.params.entry.level === "error") this.errors.push(m.params.entry.text + " " + (m.params.entry.url || "")); const p = m.id && this.pending.get(m.id); if (p) { this.pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); } });
+  }
+  send(method, params = {}) { const id = this.id++; return new Promise((res, rej) => { this.pending.set(id, { res, rej }); this.sock.send(JSON.stringify({ id, method, params })); }); }
+  async eval(expr) {
+    const r = await this.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+    return r.result.value;
+  }
+  async goto(url) { await this.send("Page.navigate", { url }); await sleep(400); await waitFor(() => this.eval("document.readyState === 'complete'")); }
+}
+
+const FR = "document.querySelector('#demo').contentWindow";   // the demo app's window
+async function main() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "multaqa-web-tour-"));
+  const httpPort = await freePort(), dbgPort = await freePort();
+  const procs = [];
+  const http = spawn("python3", ["-m", "http.server", String(httpPort), "--bind", "127.0.0.1", "-d", path.join(ROOT, "website")], { stdio: "ignore" });
+  const chrome = spawn(CHROME, ["--headless=new", `--remote-debugging-port=${dbgPort}`, `--user-data-dir=${path.join(tmp, "profile")}`, "--remote-allow-origins=*",
+    "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-extensions", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+    "--disable-background-networking", "--disable-sync", "--no-pings", "about:blank"], { stdio: "ignore", detached: true });
+  procs.push(http, chrome);
+  try {
+    await waitFor(async () => (await fetch(`http://127.0.0.1:${httpPort}/`)).ok, { msg: "http server did not start" });
+    await waitFor(async () => (await fetch(`http://127.0.0.1:${dbgPort}/json/version`)).ok, { msg: "Chrome did not start" });
+    const tab = await (await fetch(`http://127.0.0.1:${dbgPort}/json/new?about:blank`, { method: "PUT" })).json();
+    const p = new Page(tab.webSocketDebuggerUrl);
+    await p.connect();
+    await p.send("Page.enable"); await p.send("Runtime.enable"); await p.send("Log.enable");
+    await p.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    const site = `http://127.0.0.1:${httpPort}/`;
+    await p.goto(site);
+
+    await check("hero: Before holds the clutter, After turns, grows a full window and settles", async () => {
+      const q = e => p.eval(e);
+      await q("document.querySelector('#ba-before').click()");
+      if ((await q("document.querySelector('#stage').dataset.step + document.querySelector('#ba-before').getAttribute('aria-pressed')")) !== "1true") return "before not pressed";
+      if ((await q("document.querySelector('.unread-n').textContent")) !== "99+") return "the unread count did not show its end";
+      if ((await q("document.querySelector('#flip-w').textContent")) !== "Which chat was that in?") return "flip word";
+      if ((await q("+getComputedStyle(document.querySelector('.cw3')).opacity")) !== 1) return "windows not shown in Before";
+      await q("document.querySelector('#ba-after').click()");
+      await waitFor(() => q("document.querySelector('#stage').dataset.step === '2'"), { timeout: 3000, msg: "no turn" });
+      await waitFor(() => q("document.querySelector('#stage').dataset.step === '4'"), { timeout: 6000, msg: "After never settled" });
+      await sleep(1500);
+      const r = await q(`(() => { const x = s => document.querySelector(s); return { flip: x('#flip-w').textContent, fin: x('#flip').classList.contains('final'), mini: +getComputedStyle(x('.mini')).opacity,
+        w: Math.round(x('.mini').getBoundingClientRect().width / x('.stage-box').getBoundingClientRect().width * 100), reply: +getComputedStyle(x('.mini-msg.reply')).opacity, t1: getComputedStyle(x('.mini-todo.t1 > span')).textDecorationLine,
+        bub: +getComputedStyle(x('.bub')).opacity, cap: x('#stage-cap').textContent, after: x('#ba-after').getAttribute('aria-pressed'), tagAfter: +getComputedStyle(x('.tag-after')).opacity }; })()`);
+      return (r.flip === "One place. Yours." && r.fin && r.mini === 1 && r.w >= 85 && r.reply === 1 && /line-through/.test(r.t1) && r.bub === 0 && /^After/.test(r.cap) && r.after === "true" && r.tagAfter === 1) || JSON.stringify(r);
+    });
+    await check("hero: the story takes 4.2 s (turn at 1.5, window at 2.4, rest at 4.2), with no wandering cursor, no second stroke", async () => {
+      await p.eval("window.__t = []; const st = document.querySelector('#stage'); const t0 = performance.now(); new MutationObserver(() => window.__t.push([st.dataset.step, Math.round(performance.now() - t0)])).observe(st, { attributes: true, attributeFilter: ['data-step'] }); document.querySelector('#replay').click()");
+      await waitFor(() => p.eval("window.__t.some(x => x[0] === '4')"), { timeout: 8000, msg: "replay never settled" });
+      const t = Object.fromEntries((await p.eval("window.__t")).map(([k, v]) => [k, v]));
+      const near = (v, want) => Math.abs(v - want) <= 350;
+      if (!(near(t["2"], 1500) && near(t["3"], 2400) && near(t["4"], 4200))) return JSON.stringify(t);
+      return (await p.eval("document.querySelectorAll('.cur, .strike .s2').length")) === 0 || "the old cursor or second stroke is still there";
+    });
+
+    await waitFor(() => p.eval(`!!(${FR}.document && ${FR}.document.querySelector('#main') && ${FR}.document.querySelector('#side a'))`), { msg: "demo app did not render" });
+    await p.eval("document.querySelector('#app').scrollIntoView()");
+
+    await check("demo: the project rail shows no stray word \"null\" and the initials sit above the star", async () => {
+      const r = await p.eval(`(() => { const rail = ${FR}.document.querySelector('#rail'); const ini = rail.querySelector('.mark-in'); return { text: rail.textContent, z: ini && getComputedStyle(ini).zIndex, kids: [...rail.childNodes].filter(n => n.nodeType === 3).length }; })()`);
+      return (!/null/.test(r.text) && r.kids === 0 && r.z === "1") || JSON.stringify(r);
+    });
+    await check("demo: opens on #general and the Chat chapter is marked", async () => {
+      const r = await p.eval(`({ hash: ${FR}.location.hash, cur: document.querySelector('.chap[aria-current=step] .ch-t')?.textContent, n: document.querySelector('#chap-n').textContent })`);
+      return (r.hash.startsWith("#/garden/c/general") && r.cur === "Chat" && r.n === "2 of 7") || JSON.stringify(r);
+    });
+    await check("demo: every write is refused with a read-only notice", async () => {
+      const r = await p.eval(`(async () => {
+        const w = ${FR}; const out = [];
+        for (const [path, body] of [["/api/channel/general", { text: "hi" }], ["/api/todo/t1/done", { done: true }], ["/api/doc", { path: "a.md", text: "x" }], ["/api/sync", {}]]) {
+          try { await w.api(path, body); out.push("accepted"); } catch (e) { out.push(/read-only demo/.test(e.message) ? "refused" : e.message); }
+        }
+        return { out, toast: w.document.querySelector('#toast').textContent };
+      })()`);
+      if (r.out.some(x => x !== "refused")) return JSON.stringify(r);
+      return /read-only demo/.test(r.toast) || "no notice: " + r.toast;
+    });
+    await check("demo: edit and create routes go back to the overview", async () => {
+      await p.eval(`${FR}.location.hash = '#/garden/newdoc'`);
+      await waitFor(() => p.eval(`${FR}.location.hash === '#/garden/home'`), { timeout: 5000, msg: "stayed on " });
+    });
+    await check("demo: search works on the exported data", async () => {
+      await p.eval(`${FR}.location.hash = '#/garden/search/seeds'`);
+      return waitFor(() => p.eval(`${FR}.document.querySelectorAll('#main .results li').length > 0`), { timeout: 5000, msg: "no search results" }).then(() => true);
+    });
+    await p.eval(`${FR}.location.hash = '#/garden/home'`);
+    await sleep(600);
+
+    const histBefore = await p.eval(`${FR}.history.length`);
+    await check("tour: Play shows stop 1 of 5, the cursor, and uses no history", async () => {
+      await p.eval("document.querySelector('#tour-start').click()");
+      await waitFor(() => p.eval("document.querySelector('#tour-count').textContent === '1 of 5' && document.querySelector('#tour-cursor').classList.contains('on')"), { msg: "stop 1 not shown" });
+      await p.eval("document.querySelector('#tour-next').click()");
+      await waitFor(() => p.eval(`document.querySelector('#tour-count').textContent === '2 of 5'`));
+      await waitFor(() => p.eval(`${FR}.location.hash === '#/garden/c/general'`), { timeout: 8000, msg: "did not reach #general" });
+      // the caption names the view only once the target is on screen
+      await waitFor(() => p.eval("/^Chat/.test(document.querySelector('#tour-cap').textContent)"), { timeout: 6000, msg: "no caption" });
+      return (await p.eval(`${FR}.history.length`)) === histBefore || "history grew";
+    });
+    await check("tour: Pause drops a transition in flight, the button says Resume; Next stays paused", async () => {
+      await p.eval("document.querySelector('#tour-next').click()");           // heading for the TODO
+      await p.eval("document.querySelector('#tour-pause').click()");
+      const at = await p.eval(`${FR}.location.hash`);
+      await sleep(3500);
+      const later = await p.eval(`${FR}.location.hash`);
+      if (later !== at) return `moved from ${at} to ${later} after Pause`;
+      if ((await p.eval("document.querySelector('#tour-pause').textContent")) !== "Resume") return "button does not say Resume";
+      await p.eval("document.querySelector('#tour-next').click()");
+      await sleep(600);
+      return (await p.eval("document.querySelector('#tour-pause').textContent")) === "Resume" || "Next resumed the tour";
+    });
+    await check("tour: touching the app clears the cursor, ring and board at once", async () => {
+      await p.eval("document.querySelector('#tour-pause').click()");   // Resume
+      await waitFor(() => p.eval("document.querySelector('#tour-cursor').classList.contains('on')"), { timeout: 6000, msg: "no cursor" });
+      await p.eval(`${FR}.document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`);
+      const r = await p.eval("({ cur: document.querySelector('#tour-cursor').classList.contains('on'), ring: document.querySelector('#tour-ring').classList.contains('on'), board: document.querySelector('#tour-board').hidden, paused: document.querySelector('#tour-pause').textContent })");
+      return (!r.cur && !r.ring && r.board && r.paused === "Resume") || JSON.stringify(r);
+    });
+    await check("tour: Escape leaves no ring, cursor or board", async () => {
+      await p.eval("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+      await sleep(1200);
+      return (await p.eval("(() => !document.querySelector('#tour-ring').classList.contains('on') && !document.querySelector('#tour-cursor').classList.contains('on') && document.querySelector('#tour-board').hidden && !document.querySelector('#tour-start').hidden)()")) || "overlay left behind";
+    });
+    await check("chapters: a chapter drives the app there, marks itself and starts no tour", async () => {
+      await p.eval("document.querySelector('.chap[data-ch=\"2\"]').click()");
+      await waitFor(() => p.eval(`${FR}.location.hash === '#/garden/todo'`), { timeout: 8000, msg: "did not reach the TODO" });
+      await waitFor(() => p.eval("/^Tasks/.test(document.querySelector('#tour-cap').textContent)"), { timeout: 6000, msg: "no caption" });
+      const r = await p.eval("({ cur: document.querySelector('.chap[data-ch=\"2\"]').getAttribute('aria-current'), n: document.querySelector('#chap-n').textContent, pauseHidden: document.querySelector('#tour-pause').hidden, startShown: !document.querySelector('#tour-start').hidden })");
+      return (r.cur === "step" && r.n === "3 of 7" && r.pauseHidden && r.startShown) || JSON.stringify(r);
+    });
+    await check("chapters: the Board chapter shows the board; touching the app clears it", async () => {
+      await p.eval("document.querySelector('.chap[data-ch=\"5\"]').click()");
+      await waitFor(() => p.eval("!document.querySelector('#tour-board').hidden && document.querySelectorAll('#tour-board .tb-sticky').length > 0"), { timeout: 10000, msg: "no board" });
+      await p.eval(`${FR}.document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`);
+      return (await p.eval("document.querySelector('#tour-board').hidden")) || "board still shown after touching the app";
+    });
+    await check("tour: five stops, under 30 s from Play to the end", async () => {
+      await p.eval("document.querySelector('#tour-start').click()");
+      const t0 = Date.now();
+      await waitFor(() => p.eval("document.querySelector('#tour-count').textContent === '5 of 5'"), { timeout: 30000, msg: "never reached stop 5" });
+      await waitFor(() => p.eval("!document.querySelector('#tour-start').hidden"), { timeout: 12000, msg: "tour did not end" });
+      const dt = Date.now() - t0;
+      return dt < 30000 || "took " + dt;
+    });
+
+    // ---- the page's own animations: each one reaches its end state once scrolled into view ----
+    const to = sel => p.eval(`(() => { document.documentElement.style.scrollBehavior = "auto"; const el = document.querySelector(${JSON.stringify(sel)}); window.scrollTo({ top: el.getBoundingClientRect().top + scrollY - 140, behavior: "instant" }); el.scrollIntoView({ block: "nearest", inline: "center", behavior: "instant" }); })()`);
+    const op = sel => p.eval(`+getComputedStyle(document.querySelector(${JSON.stringify(sel)})).opacity`);
+    const endStates = async (label, reduced) => {
+      await check(`${label}: hero ends on After, the window settles, the progress line and nav follow the scroll`, async () => {
+        await waitFor(() => p.eval("document.querySelector('#stage').dataset.step === '4'"), { timeout: 16000, msg: "hero not at After" });
+        if ((await p.eval("document.querySelector('#menu-cur').textContent")) !== "Menu") return "the menu label is not Menu at the top";
+        await to("#faq");
+        await waitFor(() => p.eval("document.querySelector('.window-wrap').classList.contains('settled')"), { timeout: 3000, msg: "window never settled" });
+        const navNow = () => p.eval("document.querySelector('.topnav [aria-current=true]')?.dataset.nav");
+        await waitFor(async () => (await navNow()) === "faq", { timeout: 3000, msg: "nav shows " + await navNow() });
+        return (await p.eval("document.querySelector('#progress').style.transform")) !== "scaleX(0)" || "progress line did not move";
+      });
+      await check(`${label}: AI is optional: the question, then the answer, and the disclosure stays visible`, async () => {
+        await to(".v-ai");
+        await waitFor(async () => (await op(".v-ai .m-q")) === 1 && (await op(".v-ai .m-a")) === 1, { timeout: 6000, msg: "question or answer not shown" });
+        const r = await p.eval("({ sent: /sends your question and what it reads/.test(document.querySelector('.ai-sent').textContent) && document.querySelector('.ai-sent').getBoundingClientRect().height > 0, more: document.querySelector('.ai-more').open, sum: document.querySelector('.ai-more summary').textContent })");
+        return (r.sent && r.more === false && r.sum === "How AI access works") || JSON.stringify(r);
+      });
+      await check(`${label}: Make it yours ends on Emerald, light; one short demo, then the visitor drives it`, async () => {
+        await to(".v-yours");
+        await waitFor(() => p.eval("(() => { const y = document.querySelector('.v-yours'); return y.classList.contains('play') && !y.classList.contains('dark') && y.dataset.preset === 'Emerald'; })()"), { timeout: 16000, msg: "did not end in the resting state" });
+        return (await op(".v-yours .y-new")) === 1 || "# seeds hidden";
+      });
+      await check(`${label}: Make it yours: a theme tab recolours the mini window, Dark is its own control, nothing takes the choice back`, async () => {
+        await to(".v-yours");
+        await p.eval("document.querySelector('.y-tab[data-p=\"Ocean\"]').click()");
+        await sleep(600);
+        const r = await p.eval(`(() => { const y = document.querySelector('.v-yours'); return { side: getComputedStyle(y.querySelector('.y-side')).backgroundColor, name: y.querySelector('.y-pname').textContent, on: y.querySelector('.y-tab[data-p="Ocean"]').getAttribute('aria-pressed'), off: y.querySelector('.y-tab[data-p="Emerald"]').getAttribute('aria-pressed') }; })()`);
+        if (r.side !== "rgb(15, 59, 87)" || r.name !== "Ocean, light" || r.on !== "true" || r.off !== "false") return JSON.stringify(r);
+        await p.eval("document.querySelector('.y-m[data-m=\"dark\"]').click()");
+        await sleep(500);
+        const d = await p.eval(`(() => { const y = document.querySelector('.v-yours'); return { dark: y.classList.contains('dark'), main: getComputedStyle(y.querySelector('.y-main')).backgroundColor, name: y.querySelector('.y-pname').textContent, side: getComputedStyle(y.querySelector('.y-side')).backgroundColor }; })()`);
+        if (!d.dark || d.main !== "rgb(18, 28, 23)" || d.name !== "Ocean, dark" || d.side !== "rgb(15, 59, 87)") return JSON.stringify(d);
+        await sleep(2500);   // no automatic show may take the choice back
+        const again = await p.eval("document.querySelector('.v-yours .y-pname').textContent");
+        await p.eval("document.querySelector('.y-tab[data-p=\"Emerald\"]').click(); document.querySelector('.y-m[data-m=\"light\"]').click()");
+        return again === "Ocean, dark" || "an automatic show overrode the click: " + again;
+      });
+      await check(`${label}: Host it yourself shows Synced, the phone allowed and refused, the badges`, async () => {
+        await to(".v-git"); await to(".v-phone"); await sleep(300); await to(".v-pc");
+        await to(".v-git"); await sleep(3500);
+        if ((await op(".g-sync-b")) < .99 || (await op(".g-sync-a")) > .01) return "Synced not shown";
+        await to(".v-phone"); await sleep(2800);
+        if ((await op(".ph-allow .no")) !== 1 || (await op(".ph-allow .ok")) !== 1) return "phone list not shown";
+        await to(".v-pc"); await sleep(2500);
+        return ((await op(".pc-out")) === 1 && (await op(".pc-badges span:last-child")) === 1) || "pc output or badges missing";
+      });
+      await check(`${label}: Copy buttons and OS tabs`, async () => {
+        await to("#steps");
+        await p.eval("document.querySelector('#tab-win').click()");
+        if ((await p.eval("getComputedStyle(document.querySelector('.os-win')).display")) === "none") return "Windows tab shows nothing";
+        await p.eval("window.__c = null; Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => { window.__c = t; } }, configurable: true })");
+        await p.eval("document.querySelector('#tab-mac').click(); document.querySelector('.os-mac .copy').click()");
+        await sleep(400);
+        if (!/Copied|Select and copy/.test(await p.eval("document.querySelector('.os-mac .copy').textContent"))) return "Copy did nothing";
+        const c = await p.eval("window.__c");
+        if (!c.startsWith("git clone https://github.com/hisham-abuella/Multaqa-app.git\ncd Multaqa-app\npython3 tools/setup.py init --name \"Our team\" --git-name \"Your Name\" --git-email \"you@example.com\"\npython3 server.py")) return "clipboard: " + JSON.stringify(c);
+        const lab = await p.eval("document.querySelector('.os-mac .copy').getAttribute('aria-label')");
+        return lab === "Copy macOS and Linux team setup commands" || "label " + lab;
+      });
+      await check(`${label}: the set-up timeline fills as you scroll past the steps`, async () => {
+        await to("#how");
+        await sleep(300);
+        const top = await p.eval("+document.querySelector('#tl-fill').style.getPropertyValue('--f')");
+        await p.eval("window.scrollTo({ top: document.querySelector('#steps').getBoundingClientRect().bottom + scrollY - innerHeight * .5, behavior: 'instant' })");
+        await sleep(300);
+        const end = await p.eval("+document.querySelector('#tl-fill').style.getPropertyValue('--f')");
+        const reached = await p.eval("document.querySelectorAll('#steps > .step.reached, #steps > .opt.reached').length");
+        return (top < .4 && end > .85 && reached >= 2) || JSON.stringify({ top, end, reached });
+      });
+      await check(`${label}: Copy AI setup guide copies the prompt and SETUP.md, the preview shows the same text, a refused clipboard shows a selectable box`, async () => {
+        await p.eval("window.__copied = null; Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => { window.__copied = t; } }, configurable: true })");
+        await to("#ai-setup");
+        const w0 = await p.eval("Math.round(document.querySelector('#copy-guide').getBoundingClientRect().width)");
+        await p.eval("document.querySelector('#copy-guide').click()");
+        await waitFor(() => p.eval("!!window.__copied"), { timeout: 4000, msg: "nothing copied" });
+        const t = await p.eval("window.__copied");
+        if (!t.startsWith("Help me install and set up Multaqa on my computer. Follow this guide step by step")) return "starts with: " + t.slice(0, 60);
+        if (!t.includes("\n# Set up Multaqa, step by step") || (t.match(/\n## /g) || []).length < 5) return "no SETUP.md headings";
+        if (!/ask me before anything that needs my accounts \(GitHub, Tailscale\) or that changes system settings\.\n\n/.test(t)) return "prompt wording";
+        await waitFor(() => p.eval("document.querySelector('#guide-status').textContent === 'Copied — paste into your coding agent'"), { timeout: 3000, msg: "no status line" });
+        if ((await p.eval("Math.round(document.querySelector('#copy-guide').getBoundingClientRect().width)")) !== w0) return "the button changed size after copying";
+        await p.eval("document.querySelector('#preview-guide').click()");
+        await waitFor(() => p.eval("!document.querySelector('#guide-preview').hidden"), { timeout: 3000, msg: "no preview" });
+        if ((await p.eval("document.querySelector('#guide-preview-text').textContent")) !== t) return "the preview is not what was copied";
+        await p.eval("Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('refused'); } }, configurable: true }); document.querySelector('#copy-guide').click()");
+        await waitFor(() => p.eval("!document.querySelector('#guide-fallback').hidden"), { timeout: 4000, msg: "no fallback box" });
+        const f = await p.eval("(() => { const ta = document.querySelector('#guide-text'); return { ro: ta.readOnly, v: ta.value.startsWith('Help me install'), sel: ta.selectionEnd - ta.selectionStart > 1000, fs: getComputedStyle(ta).fontSize }; })()");
+        await p.eval("Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => { window.__copied = t; } }, configurable: true }); document.querySelector('#guide-fallback').hidden = true");
+        return (f.ro && f.v && f.sel && f.fs === "16px") || JSON.stringify(f);
+      });
+      await check(`${label}: no console errors`, () => p.errors.length === 0 || p.errors.join(" | "));
+    };
+    await p.eval("window.scrollTo(0, 0)");
+    await endStates("1440 animations", false);
+    await p.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await p.goto(site);
+    await endStates("390 animations", false);
+    // ---- phones: layout, nav, tap sizes ----
+    const phone = async (w, h) => {
+      await p.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: true });
+      await p.goto(site);
+      await sleep(600);
+      await check(`phone ${w}: no horizontal page scroll`, async () => {
+        const r = await p.eval(`(() => { const bad = []; for (const e of document.querySelectorAll("body *")) { const b = e.getBoundingClientRect(); if (b.width && (b.right > innerWidth + 1 || b.left < -1) && !e.closest(".host-grid, .chapters, .stage-box, .topnav ul, .term-body, iframe, .code, .skip") && !e.classList.contains("skip")) bad.push(e.tagName + "." + e.className); } return { sw: document.documentElement.scrollWidth, bad: bad.slice(0, 5) }; })()`);
+        return (r.sw <= w && r.bad.length === 0) || JSON.stringify(r);
+      });
+      if (w === 390) await check("phone 390: page is under 4,900 px tall", async () => {
+        await sleep(2500);
+        const hgt = await p.eval("document.documentElement.scrollHeight");
+        return hgt < 4900 || "height " + hgt;
+      });
+      await check(`phone ${w}: the whole hero, both buttons included, fits the first screen`, async () => {
+        const r = await p.eval("(() => { const b = document.querySelector('.cta-row').getBoundingClientRect(); const ts = [...document.querySelectorAll('.cta-row .btn')].map(e => Math.round(e.getBoundingClientRect().height)); return { bottom: Math.round(b.bottom), vh: innerHeight, ts }; })()");
+        return (r.bottom <= r.vh && r.ts.every(h => h >= 48)) || JSON.stringify(r);
+      });
+      await check(`phone ${w}: the Sections menu opens, lists every section, jumps, closes, and shows where you are`, async () => {
+        const vis = sel => p.eval(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).display !== "none"`);
+        if (await vis("#menu-sheet")) return "sheet open at the start";
+        const bh = await p.eval("document.querySelector('#menu-btn').getBoundingClientRect().height");
+        if (bh < 44) return "menu button " + bh;
+        await p.eval("document.querySelector('#menu-btn').click()");
+        if (!(await vis("#menu-sheet")) || (await p.eval("document.querySelector('#menu-btn').getAttribute('aria-expanded')")) !== "true") return "did not open";
+        const n = await p.eval("[...document.querySelectorAll('#menu-sheet a')].filter(a => a.getBoundingClientRect().height >= 44 && a.getBoundingClientRect().right <= innerWidth).length");
+        if (n < 8) return "only " + n + " reachable links";
+        await p.eval("document.querySelector('#menu-sheet [data-nav=how]').click()");
+        await sleep(1200);
+        if (await vis("#menu-sheet")) return "did not close after a pick";
+        const off = await p.eval("document.querySelector('#how').getBoundingClientRect().top");
+        if (off < 40 || off > 120) return "the section heading ended at " + off + " (hidden under the nav or off screen)";
+        const cur = await p.eval("document.querySelector('#menu-cur').textContent");
+        await p.eval("document.querySelector('#menu-btn').click(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+        return (cur === "Set up" && !(await vis("#menu-sheet"))) || "label " + cur;
+      });
+      await check(`phone ${w}: buttons and links are at least 44 px tall`, async () => {
+        const r = await p.eval(`(() => { const bad = []; for (const e of document.querySelectorAll(".ba button, .menu-btn, .y-tab, .copy, .hn-btn, .chap, .tabs button, .btn, .get-opt, .guide-link, summary")) { const b = e.getBoundingClientRect(); if (b.width && b.height && b.height < 43.5 && getComputedStyle(e).visibility !== "hidden") bad.push(e.className + ":" + Math.round(b.height)); } return bad.slice(0, 8); })()`);
+        return r.length === 0 || r.join(" ");
+      });
+      await check(`phone ${w}: the demo is a preview (the page scrolls past it) until Explore app; Expand is a 44 px link; chapters all show; host cards swipe with a counter`, async () => {
+        const r = await p.eval(`(() => { const f = document.querySelector("#wbody").getBoundingClientRect().height, c = document.querySelector("#chapters"), g = document.querySelector("#host-grid"), ex = document.querySelector(".window-open").getBoundingClientRect();
+          return { f, vh: innerHeight, allChips: c.scrollWidth <= c.clientWidth + 1, pe: getComputedStyle(document.querySelector("#demo")).pointerEvents, title: document.querySelector(".window-title").textContent, expandH: Math.round(ex.height), expandTxt: document.querySelector(".window-open").textContent.trim(), cards: g.scrollWidth > g.clientWidth, chipH: Math.min(...[...c.querySelectorAll(".chap")].map(b => b.getBoundingClientRect().height)), chipF: getComputedStyle(c.querySelector(".chap")).fontSize }; })()`);
+        if (!(r.f <= r.vh * .7 && r.allChips && r.pe === "none" && r.title === "Read-only demo" && r.expandH >= 44 && r.expandTxt === "Expand ↗" && r.cards && r.chipH >= 44 && r.chipF === "14px")) return JSON.stringify(r);
+        await p.eval("document.querySelector('#explore').click()");
+        if ((await p.eval("getComputedStyle(document.querySelector('#demo')).pointerEvents")) !== "auto") return "Explore app did not enable the app";
+        await p.eval("document.querySelector('#explore').click()");
+        await to("#host-grid");
+        await p.eval("document.querySelector('#host-next').click()");
+        await sleep(900);
+        const on = await p.eval("document.querySelector('#host-count').textContent");
+        const live = await p.eval("document.querySelector('#host-live').textContent");
+        await p.eval("document.querySelector('#host-prev').click()");
+        await sleep(900);
+        return (on === "2 of 3" && /^Hosting option 2 of 3, your Git repository\./.test(live) && (await p.eval("document.querySelector('#host-count').textContent")) === "1 of 3") || on + " / " + live;
+      });
+      await check(`phone ${w}: the theme controls are 44 px with room between them`, async () => {
+        const r = await p.eval(`(() => { const bs = [...document.querySelectorAll(".y-tab, .y-m")].map(b => b.getBoundingClientRect()); return { minH: Math.round(Math.min(...bs.map(b => b.height))), over: bs.some((a, i) => bs.some((b, j) => i < j && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1)) }; })()`);
+        return (r.minH >= 44 && !r.over) || JSON.stringify(r);
+      });
+    };
+    await phone(390, 844);
+    await phone(360, 740);
+    await p.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    // reduced motion: everything shows its finished state at once
+    await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    for (const [w, h] of [[1440, 900], [390, 844]]) {
+      await p.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: w < 500 });
+      await p.goto(site);
+      await check(`reduced motion at ${w}: finished states at once`, async () => {
+        const r = await p.eval(`(() => { const q = s => document.querySelector(s); return {
+          hero: q('#stage').dataset.step, ai: true, post: +getComputedStyle(q('.v-ai .m-a')).opacity,
+          yours: q('.v-yours').classList.contains('play') && q('.y-tab[aria-pressed=true]').dataset.p === 'Emerald', git: +getComputedStyle(q('.g-sync-b')).opacity,
+          phone: +getComputedStyle(q('.ph-allow .no')).opacity, pc: +getComputedStyle(q('.pc-out')).opacity, flat: getComputedStyle(q('.window-wrap')).transform === 'none',
+          flip: q('#flip-w').textContent, mini: +getComputedStyle(q('.mini')).opacity, chaos: +getComputedStyle(q('.win')).opacity, caps: /^After/.test(q('#stage-cap').textContent), tl: q('#tl-fill').style.getPropertyValue('--f') }; })()`);
+        return (r.hero === "4" && r.ai && r.post === 1 && r.yours && r.git === 1 && r.phone === 1 && r.pc === 1 && r.flat && r.flip === "One place. Yours." && r.mini === 1 && r.chaos === 0 && r.caps && +r.tl === 1) || JSON.stringify(r);
+      });
+    }
+    await p.send("Emulation.setEmulatedMedia", { features: [] });
+  } finally {
+    for (const pr of procs) { try { process.kill(-pr.pid, "SIGKILL"); } catch { try { pr.kill("SIGKILL"); } catch { /* gone */ } } }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log(`\n${passes} passed, ${failures} failed`);
+  process.exit(failures ? 1 : 0);
+}
+main().catch(e => { console.error(e); process.exit(1); });

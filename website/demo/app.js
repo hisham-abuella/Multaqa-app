@@ -1,0 +1,2140 @@
+// Multaqa page. Plain JavaScript, no libraries.
+// Live mode: talks to server.py. Read-only mode (GitHub Pages): reads data.json, built by tools/build-site.py.
+"use strict";
+
+const $ = (s, el = document) => el.querySelector(s);
+// Live (can write) on this computer, or on its own Tailscale address from a phone; read-only anywhere else.
+// A static export (tools/build-website.py marks its index.html with <meta name="multaqa-static">) is always
+// read-only, even when previewed on 127.0.0.1. Only that mark does it: the live app has no such mark, and no
+// query string can switch it to read-only.
+const FORCED_STATIC = !!document.querySelector('meta[name="multaqa-static"]');
+const LIVE = !FORCED_STATIC && (["127.0.0.1", "localhost"].includes(location.hostname) || location.hostname.endsWith(".ts.net"));
+// Browser storage: keys start with "multaqa-". Older copies of this app used another prefix; on load the old
+// values are copied to the new keys (never over a newer value) and the old keys are removed.
+const LEGACY = null;
+function migrateStorage() {
+  if (!LEGACY) return;   // no older copies to migrate (the public build)
+  try {
+    for (const k of ["seen2", "folded", "project", "theme", "me"]) {
+      const old = LEGACY.prefix + k, cur = "multaqa-" + k, v = localStorage.getItem(old);
+      if (v === null) continue;
+      if (localStorage.getItem(cur) === null) localStorage.setItem(cur, v);
+      localStorage.removeItem(old);
+    }
+  } catch { /* storage blocked: nothing to move */ }
+}
+migrateStorage();
+let S = null;          // state of the current project: project, projects, channels, docs, links, history, board, version, git
+let P = "";            // current project slug
+let STATIC = null;     // data.json in read-only mode
+let editing = false;   // don't redraw under someone typing
+
+// ---------- small helpers ----------
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "html") el.innerHTML = v;           // only ever given md()/inline()/hl() output, which escape first
+    else if (k === "style" && typeof v === "object") for (const [p, x] of Object.entries(v)) el.style.setProperty(p, x);   // allowed by the CSP; a style="" attribute is not
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) el.append(k.nodeType ? k : String(k));
+  return el;
+}
+// An edit sends only what changed, plus the revision it started from: a teammate's change to another field is kept,
+// and an edit made on an out-of-date copy is refused instead of overwriting.
+function changedOnly(form, item) {
+  const out = { base: item.rev };
+  for (const [k, v] of Object.entries(form)) if (String(item[k] ?? "") !== String(v)) out[k] = v;
+  return out;
+}
+function toast(msg, error) {   // errors and long notes stay long enough to read; tap to close
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show"); t.classList.toggle("err", !!error || /couldn|failed|error|can't|conflict/i.test(msg));
+  t.setAttribute("role", t.classList.contains("err") ? "alert" : "status");
+  const ms = t.classList.contains("err") ? 9000 : Math.max(3800, String(msg).length * 55);
+  t.onclick = () => t.classList.remove("show");
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), ms);
+}
+const coarse = matchMedia("(pointer: coarse)");   // touch screen: Return makes a new line
+function me() { return ($("#me").value || "").trim(); }
+function needName() {
+  if (me()) return false;
+  const phone = matchMedia("(max-width: 760px)").matches;
+  if (phone) { document.body.classList.add("nav-open"); $("#menu").setAttribute("aria-expanded", "true"); }
+  toast(phone ? "Type your name in the box at the top first." : "Add your name at the top of the sidebar first.");
+  setTimeout(() => $("#me").focus(), phone ? 250 : 0);
+  return true;
+}
+const isAI = by => /claude|codex|gemini|\bai\b|gpt/i.test(by);
+const R = (view, slug = P) => `#/${slug}/${view}`;          // link inside a project
+const RQ = (q, view, slug = P) => `?${q}#/${slug}/${view}`;  // link that also jumps to an item
+
+function fileUrl(name) {
+  return LIVE ? `/api/file?p=${encodeURIComponent(P)}&name=${encodeURIComponent(name)}` : `files/${encodeURIComponent(P)}/${encodeURIComponent(name)}`;
+}
+const GLOBAL = ["/api/projects", "/api/version", "/api/sync"];
+const READ_ONLY = "This is a read-only demo: nothing can be changed here. Run Multaqa on your computer to try that.";
+async function api(path, body) {
+  if (!LIVE) {
+    if (body !== undefined) { toast(READ_ONLY); throw new Error(READ_ONLY); }   // never a fake success
+    return staticApi(path);
+  }
+  if (P && !GLOBAL.some(g => path.startsWith(g))) path += (path.includes("?") ? "&" : "?") + "p=" + encodeURIComponent(P);   // no project yet: no p
+  const opt = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" },   // the name goes in the body: headers can't carry Arabic
+    body: JSON.stringify({ by: me(), ...body }),
+  };
+  const r = await fetch(path, opt);
+  const ct = r.headers.get("Content-Type") || "";
+  const data = ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+function staticApi(path) {
+  const u = new URL(path, location.href), q = u.searchParams, p = u.pathname.replace(/^.*\/api\//, "/api/");
+  if (p === "/api/projects") return STATIC.projects;
+  if (p === "/api/home" && STATIC.home) return STATIC.home;   // older copies have no home cards: the page falls back
+  const D = STATIC.p[P] || STATIC.p[(STATIC.projects[0] || {}).slug] || { state: {}, messages: {}, docs: {}, history: {}, todo: [], calendar: [] };
+  if (p === "/api/state") return { ...D.state, projects: STATIC.projects };
+  if (p.startsWith("/api/channel/")) return D.messages[decodeURIComponent(p.split("/").pop())] || [];
+  if (p === "/api/doc") return D.docs[q.get("path")] || { text: "This doc isn't in the read-only copy." };
+  if (p === "/api/history") return { name: q.get("name"), text: D.history[q.get("name")] || "" };
+  if (p === "/api/todo") return D.todo;
+  if (p === "/api/calendar") return D.calendar;
+  if (p === "/api/file") return fetch(fileUrl(q.get("name"))).then(r => r.text());
+  if (p === "/api/search") return staticSearch(q.get("q") || "", +q.get("n") || 30, q.get("p") === "*");
+  throw new Error("This is a read-only copy.");
+}
+
+// <aging>
+// The demo's dates are relative to the day it was built (data.json says which). At load, every date and timestamp
+// moves by the days since, so the demo always looks current. Whole-string values only: "2026-12-24", "2026-12-24 10:16"
+// and message keys ("2026-12-24 10:16|Sam|1"); prose in docs is left alone.
+function shiftDates(node, days) {
+  if (!days) return node;
+  const re = /^(\d{4})-(\d{2})-(\d{2})((?: \d{2}:\d{2})?(?:\|.*)?)$/;
+  const walk = v => {
+    if (typeof v === "string") {
+      const m = re.exec(v);
+      if (!m) return v;
+      const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3] + days));
+      return d.toISOString().slice(0, 10) + m[4];
+    }
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === "object") { const o = {}; for (const k of Object.keys(v)) o[k] = walk(v[k]); return o; }
+    return v;
+  };
+  return walk(node);
+}
+function daysSince(built, today) {
+  return Math.round((Date.parse(today + "T12:00:00Z") - Date.parse(built + "T12:00:00Z")) / 864e5);
+}
+// </aging>
+
+// <search>
+// Local search over the exported data: messages, TODO, docs, calendar and the whiteboards' text (Arabic marks ignored).
+const foldText = s => String(s || "").normalize("NFKD").replace(/[\u064B-\u065F\u0670\u0640]/g, "").toLowerCase();
+function staticSearch(query, limit, all) {
+  const words = foldText(query).split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const hits = [];
+  for (const slug of all ? Object.keys(STATIC.p) : [STATIC.p[P] ? P : Object.keys(STATIC.p)[0]]) {
+    const D = STATIC.p[slug];
+    const look = (kind, where, text, at = "", extra = {}) => {
+      const t = foldText(text);
+      if (!words.every(w => t.includes(w))) return;
+      const lo = Math.max(0, t.indexOf(words[0]) - 90);
+      hits.push({ kind, where, at, project: slug, snippet: (lo ? "…" : "") + String(text).slice(lo, lo + 260).replace(/\s+/g, " "), ...extra });
+    };
+    for (const [ch, msgs] of Object.entries(D.messages)) for (const m of msgs) look("message", `#${ch} key ${m.key}`, `${m.by}: ${m.text}`, m.at, { id: m.id, channel: ch });
+    for (const t of D.todo) look("todo", t.id, [t.text, t.who, t.group, ...(t.comments || []).map(c => c.text)].join(" "));
+    for (const [path, d] of Object.entries(D.docs)) look("doc", path, d.text);
+    for (const e of D.calendar) look("event", e.id, [e.title, e.who, e.where, e.notes].join(" "), e.start);
+    const b = ((D.state.boards || [])[0] || {}).name || slug;
+    for (const line of String(D.board || "").split("\n")) if (line.trim()) look("whiteboard", `${b} line`, line.replace(/^[#>*\-\s]+/, ""));
+  }
+  hits.sort((a, b) => (b.at || "").localeCompare(a.at || ""));
+  return hits.slice(0, limit);
+}
+// </search>
+
+// ---------- Markdown (escapes everything first; only our own tags come out) ----------
+function fmt(s) {   // bold and italic on already-escaped text
+  return s.replace(/~~([^~]+)~~/g, "<del>$1</del>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>");
+}
+function inline(src) {
+  // One pass over the raw text: code, [text](url) and bare URLs are each emitted once, never re-scanned.
+  const re = /`([^`]+)`|!\[([^\]]*)\]\(file:([A-Za-z0-9._-]+)\)|\[([^\]]+)\]\(([^)\s"'<>]+)\)|(https?:\/\/[^\s<>"'`)]+)/g;
+  let out = "", last = 0, m;
+  const link = (url, text) => {
+    if (/^file:[A-Za-z0-9._-]+$/.test(url)) return `<a href="${esc(R("file/" + url.slice(5)))}" class="filelink">${text}</a>`;
+    if (!/^(https?:\/\/|#|[\w./-]+$)/.test(url) || url.startsWith("//")) return text;
+    const ext = /^https?:/.test(url);
+    return `<a href="${esc(url)}"${ext ? ' target="_blank" rel="noopener noreferrer"' : ""}>${text}</a>`;
+  };
+  while ((m = re.exec(src))) {
+    out += fmt(esc(src.slice(last, m.index)));
+    if (m[1] != null) out += `<code>${esc(m[1])}</code>`;
+    else if (m[3] != null) out += `<a href="${esc(R("file/" + m[3]))}" class="imglink"><img src="${esc(fileUrl(m[3]))}" alt="${esc(m[2])}" loading="lazy"></a>`;
+    else if (m[4] != null) out += link(m[5], fmt(esc(m[4])));
+    else out += link(m[6], esc(m[6]));
+    last = re.lastIndex;
+  }
+  return out + fmt(esc(src.slice(last)));
+}
+function md(src) {
+  const lines = String(src || "").replace(/\r/g, "").split("\n");
+  const out = []; let i = 0, start = 0;
+  out.push = html => Array.prototype.push.call(out, html.replace(/^<(\w+)/, `<$1 data-l="${start}"`));
+  while (i < lines.length) {
+    const l = lines[i]; start = i;
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push("<hr>"); i++; continue; }
+    if (/^```/.test(l)) {
+      const buf = []; i++;
+      while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
+      i++; out.push(`<pre><code>${esc(buf.join("\n"))}</code></pre>`); continue;
+    }
+    let m;
+    if ((m = l.match(/^(#{1,6})\s+(.*)/))) { out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); i++; continue; }
+    if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
+      const row = r => r.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+      const head = row(l); i += 2; const body = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) body.push(row(lines[i++]));
+      out.push("<table><tr>" + head.map(c => `<th>${inline(c)}</th>`).join("") + "</tr>" +
+        body.map(r => "<tr>" + r.map(c => `<td>${inline(c)}</td>`).join("") + "</tr>").join("") + "</table>");
+      continue;
+    }
+    if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
+      const ordered = /^\s*\d+\./.test(l), items = [];
+      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) {
+        let t = lines[i].replace(/^\s*([-*]|\d+\.)\s+/, ""); i++;
+        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*]|\d+\.)\s+/.test(lines[i])) t += " " + lines[i++].trim();
+        t = t.replace(/^\[ \]\s*/, "☐ ").replace(/^\[x\]\s*/i, "☑ ");
+        items.push(`<li>${inline(t)}</li>`);
+      }
+      out.push(ordered ? `<ol>${items.join("")}</ol>` : `<ul>${items.join("")}</ul>`); continue;
+    }
+    if (/^>\s?/.test(l)) {
+      const buf = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, ""));
+      out.push(`<blockquote>${inline(buf.join(" "))}</blockquote>`); continue;
+    }
+    if (!l.trim()) { i++; continue; }
+    const buf = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|```|>|\s*([-*]|\d+\.)\s)/.test(lines[i]) &&
+           !/^\s*([-*_])(\s*\1){2,}\s*$/.test(lines[i]) &&
+           !/^\s*\|.*\|\s*$/.test(lines[i])) buf.push(lines[i++]);
+    if (!buf.length) { buf.push(lines[i++]); }
+    out.push(`<p>${buf.map(inline).join("<br>")}</p>`);
+  }
+  // every block follows its own text: an Arabic list has its bullets on the right, an English one on the left
+  return out.map(b => {   // mostly-Arabic blocks get lang="ar" (line height, screen readers)
+    const t = b.replace(/<[^>]*>/g, ""), ar = (t.match(/[\u0600-\u06ff]/g) || []).length, la = (t.match(/[A-Za-z]/g) || []).length;
+    return ar > la ? b.replace(/^<(\w+)/, '<$1 lang="ar"') : b;
+  }).join("\n").replace(/<(p|li|ul|ol|blockquote|h[1-6]|td|th)(?=[\s>])/g, '<$1 dir="auto"');
+}
+
+
+
+// ---------- unread (per browser, per project) ----------
+const seen = JSON.parse(localStorage.getItem("multaqa-seen2") || "{}");
+const seenKey = (ch, slug = P) => slug + "/" + ch;
+function markSeen(ch, count) { seen[seenKey(ch)] = count; localStorage.setItem("multaqa-seen2", JSON.stringify(seen)); }
+function unread(c, slug = P) { return Math.max(0, (c.count || 0) - (seen[seenKey(c.name, slug)] ?? 0)); }
+
+// ---------- dates ----------
+function day(at) { return at.slice(0, 10); }
+function localISO(d = new Date()) {   // YYYY-MM-DD in the viewer's own time zone, like the timestamps
+  return new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+}
+function dayLabel(d) {
+  const t = localISO(), y = localISO(new Date(Date.now() - 864e5));
+  if (d === t) return "Today";
+  if (d === y) return "Yesterday";
+  return new Date(d + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+}
+function time(at) {
+  const [hh, mm] = at.slice(11, 16).split(":").map(Number);
+  return `${(hh % 12) || 12}:${String(mm).padStart(2, "0")} ${hh < 12 ? "AM" : "PM"}`;
+}
+function minutes(at) { return Date.parse(at.replace(" ", "T")) / 6e4; }
+const dt = d => new Date(d + "T12:00:00");
+const cap = s => s ? s[0].toUpperCase() + s.slice(1) : s;
+const shortDate = d => dt(d).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+
+// ---------- routing: #/<project>/<view> ----------
+function parseHash() {
+  const raw = decodeURIComponent(location.hash.replace(/^#\/?/, ""));
+  if (!raw) return { slug: "", view: "projects" };   // the home page: pick a project
+  if (raw.startsWith("search-all/")) return { slug: "", view: raw };
+  if (raw === "spaces") return { slug: "", view: "spaces" };
+  if (raw === "new-project") return { slug: P, view: "new-project" };
+  const i = raw.indexOf("/");
+  const slug = i < 0 ? raw : raw.slice(0, i), view = i < 0 ? "" : raw.slice(i + 1);
+  return { slug, view: view || "home" };
+}
+
+// ---------- project marks: an eight-point star, the brand's shape ----------
+function mark(project, size = "") {
+  if (project.logo) {
+    const src = LIVE ? `/api/logo?p=${encodeURIComponent(project.slug)}` : `logos/${encodeURIComponent(project.slug)}.png`;
+    return h("span", { class: "mark logo " + size, "aria-hidden": "true" }, h("img", { src, alt: "", loading: "lazy" }));
+  }
+  // the project's own "initial" (project.json, up to two characters), else the first letter of its name
+  const ini = project.initial || Array.from(project.name || project.slug || "?")[0].toUpperCase();
+  const ar = /[\u0600-\u06FF]/.test(ini);   // Arabic script gets its own font
+  return h("span", { class: "mark " + size, "aria-hidden": "true" }, h("span", { class: "mark-in" + (ar ? " ar" : "") }, ini));
+}
+
+function drawRail() {
+  const rail = $("#rail"), home = atHome();
+  rail.replaceChildren(h("a", { class: "proj home" + (home ? " on" : ""), href: "#/", title: "All projects", "aria-label": "Home: all projects",
+    "aria-current": home ? "page" : null }, h("span", { class: "mark logo", "aria-hidden": "true" }, h("img", { src: "icons/icon-192.png", alt: "" })),
+    h("span", { class: "proj-name" }, "Home")),
+  ...S.projects.map(p => h("a", {
+    class: "proj" + (p.slug === P && !home ? " on" : ""), href: R("home", p.slug), title: p.name + (p.description ? "\n" + p.description : ""),
+    "aria-label": "Project " + p.name, "aria-current": p.slug === P && !home ? "page" : null,
+  }, mark(p), h("span", { class: "proj-name" }, p.name))),
+  ...(LIVE ? [h("a", { class: "proj add write", href: "#/new-project", title: "New project", "aria-label": "New project" },
+    h("span", { class: "mark plus", "aria-hidden": "true" }, h("span", { class: "mark-in" }, "+")), h("span", { class: "proj-name" }, "New"))] : []));   // (not null: replaceChildren(null) draws the word "null")
+}
+
+const folded = JSON.parse(localStorage.getItem("multaqa-folded") || "{}");
+function drawNav() {
+  $("#ws-name").textContent = S.project.name;
+  $("#ws-desc").textContent = S.project.description || "";
+  const nav = $("#nav"); nav.replaceChildren();
+  const cur = parseHash().view;
+  const item = (view, ic, label, opts = {}) => h("a", {
+    href: opts.ext ? view : R(view), class: "item" + (cur === view ? " on" : "") + (opts.unread ? " unread" : ""),
+    target: opts.ext ? "_blank" : null, rel: opts.ext ? "noopener noreferrer" : null, title: opts.title || label,
+    "aria-current": cur === view ? "page" : null,
+  }, h("span", { class: "ic", "aria-hidden": "true" }, ic), h("span", { class: "lbl" }, label),
+    opts.badge ? h("span", { class: "badge", "aria-label": opts.badge + " unread" }, opts.badge) : null);
+  const sec = (key, title, plus) => {
+    nav.append(h("div", { class: "sec" },
+      h("button", { class: "caret", "aria-expanded": String(!folded[key]), onclick: () => { folded[key] = !folded[key]; localStorage.setItem("multaqa-folded", JSON.stringify(folded)); drawNav(); } },
+        h("span", { class: "tri", "aria-hidden": "true" }, folded[key] ? "▸" : "▾"), title), plus || null));
+    return !folded[key];
+  };
+  const plus = (title, view) => h("button", { class: "plus write", title, "aria-label": title, onclick: () => location.hash = R(view) }, "+");
+
+  nav.append(item("home", "◇", "Overview"), item("todo", "☐", "TODO"), item("cal", "▦", "Calendar"));
+  if (sec("boards", "Whiteboards", plus("New whiteboard", "new-board")))
+    for (const b of S.boards || []) nav.append(item(b.name === P ? "board" : "board/" + b.name, "✎", b.title));
+  if (sec("ch", "Channels", plus("New channel", "new-channel"))) for (const c of S.channels) {
+    const n = cur === "c/" + c.name ? 0 : unread(c);
+    nav.append(item("c/" + c.name, "#", c.name, { unread: n > 0, badge: n || null, title: c.topic }));
+  }
+  if (sec("docs", "Docs", plus("New doc", "newdoc"))) {
+    if (LIVE) nav.append(item("guide", "✦", "AI guide", { title: "CLAUDE.md: what the AI reads first in this project" }));
+    let last = null;
+    for (const d of S.docs) {
+      const folder = d.path.includes("/") ? d.path.replace(/\/[^/]+$/, "") : "";
+      if (folder !== last && folder) nav.append(h("div", { class: "folder" }, folder));
+      last = folder;
+      nav.append(item("doc/" + d.path, "▤", d.title, { title: "docs/" + d.path }));
+    }
+    if (!S.docs.length) nav.append(h("div", { class: "empty" }, "No docs yet"));
+  }
+  if (sec("files", "Files", LIVE ? h("button", { class: "plus write", title: "Upload a file", "aria-label": "Upload a file", onclick: () => pickFiles(null) }, "+") : null)) {
+    for (const f of (S.files || []).slice(0, 12)) nav.append(item("file/" + f.name, { image: "▣", pdf: "▥", html: "◫", md: "▤", text: "▤" }[f.kind] || "▤", f.name.replace(/^\d{8}-\d{4}-/, ""), { title: f.name }));
+    if ((S.files || []).length > 12) nav.append(item("files", "…", `All ${S.files.length} files`));
+    if (!(S.files || []).length) nav.append(h("div", { class: "empty" }, "No files yet"));
+  }
+  if (S.history.length && sec("hist", "Saved Claude chats"))
+    for (const n of S.history) nav.append(item("history/" + n, "✦", n.replace(/\.md$/, "").replace(/^\d{4}-\d{2}-\d{2}-/, "").replace(/-/g, " "), { title: n }));
+  if (S.links.length && sec("links", "Links")) for (const l of S.links.filter(l => /^https?:\/\//.test(l.url || ""))) nav.append(item(l.url, "↗", l.title, { ext: true, title: l.note || l.url }));
+
+  const g = S.git || {};
+  $("#gitline").textContent = LIVE ? (g.remote ? gitWords(g.branch) : "Not connected to GitHub yet") : "Read-only copy";
+  $("#gitline").title = g.branch || "";
+}
+
+function frame(title, topic, body, tools, footer) {
+  $("#main").replaceChildren(
+    h("div", { class: "head" }, h("h1", {}, title), topic ? h("div", { class: "topic", title: topic }, topic) : null,
+      tools ? h("div", { class: "tools" }, tools) : null),
+    body, ...(footer ? [footer] : []));
+}
+const scroll = (...kids) => h("div", { class: "scroll" }, ...kids);
+const page = (cls, ...kids) => h("div", { class: "page " + cls }, ...kids);
+
+// What someone is typing survives a redraw: fields are matched by their label, and only refilled if empty.
+const fieldKey = (el, k) => `${el.tagName}:${el.name || el.getAttribute("aria-label") || el.placeholder || el.id || ""}:${k}`;
+function typedFields() {
+  const out = {}, seen = {};
+  for (const el of $("#main").querySelectorAll("input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]), textarea")) {
+    const base = fieldKey(el, ""); const k = fieldKey(el, seen[base] = (seen[base] || 0) + 1);
+    if (el.value && el.value !== el.defaultValue) out[k] = el.value;
+  }
+  return out;
+}
+function refill(saved) {
+  const seen = {};
+  for (const el of $("#main").querySelectorAll("input, textarea")) {
+    const base = fieldKey(el, ""); const k = fieldKey(el, seen[base] = (seen[base] || 0) + 1);
+    if (saved[k] != null && (!el.value || el.value === el.defaultValue)) { el.value = saved[k]; el.dispatchEvent(new Event("input")); }
+  }
+}
+let shownView = "", pendingRender = false;
+const typingNow = () => { const a = document.activeElement; return !!a && a.closest?.("#main") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== "checkbox"; };
+
+function emptyState(projects) {
+  return { project: { name: "", description: "" }, projects, channels: [], files: [], docs: [], links: [], history: [], boards: [], version: "", git: {} };
+}
+// The state of the current project. With no project yet (a new, empty data folder) there is nothing to load.
+async function loadState() {
+  if (!P) {
+    const ps = await api("/api/projects");
+    if (!ps.length) return emptyState(ps);
+    P = ps[0].slug;
+  }
+  return api("/api/state");
+}
+
+async function render() {
+  if (boardHolds > 0) return;
+  const keep = location.hash === shownView ? typedFields() : {};
+  pendingRender = false;
+  await renderView();
+  shownView = location.hash;
+  if (Object.keys(keep).length) refill(keep);
+}
+
+const atHome = () => { const v = parseHash().view; return v === "projects" || v === "spaces" || v.startsWith("search-all/"); };
+async function renderView() {
+  const { slug, view } = parseHash();
+  const home = atHome();
+  if (!P && !home) { location.hash = "#/"; return; }   // no project yet: the only page is the start page
+  document.body.classList.toggle("at-home", home);
+  if (!/^board(\/|$)/.test(view) || !LIVE || home) document.body.classList.remove("board-full");   // viewBoard turns it on when a board is shown
+  $("#q").placeholder = matchMedia("(max-width: 760px)").matches ? "Search" : home ? "Search all projects" : "Search this project";
+  $("#ai-btn").hidden = home || !(S.ai && LIVE);   // the AI works inside one project
+  if (home && !LIVE && view === "spaces") { toast(READ_ONLY); location.replace(location.pathname + location.search + "#/"); return; }
+  if (home) {
+    if (document.body.classList.contains("ai-open")) toggleAI();
+    drawRail();
+    document.title = "Multaqa";
+    try { return view === "projects" ? await viewProjects() : view === "spaces" ? await viewSpaces() : await viewSearch(view.slice(11), true); }
+    catch (e) { frame("Something went wrong", "", h("p", { class: "muted pad" }, String(e.message || e))); return; }
+  }
+  if (slug && slug !== P && S.projects.some(p => p.slug === slug)) {
+    P = slug; localStorage.setItem("multaqa-project", P);
+    S = await loadState();
+  }
+  const VIEW = { home: "Overview", todo: "TODO", cal: "Calendar", files: "Files", board: "Whiteboard", guide: "AI guide", newdoc: "New doc" };
+  const vname = VIEW[view] || (view.startsWith("c/") ? "#" + view.slice(2) : view.startsWith("doc/") || view.startsWith("edit/") ? (S.docs.find(d => d.path === view.replace(/^(doc|edit)\//, ""))?.title || "Doc")
+    : view.startsWith("search/") ? "Search" : view.startsWith("board/") ? "Whiteboard" : "");
+  const unreadAll = (S.channels || []).reduce((n, c) => n + unread(c), 0);
+  document.title = (unreadAll ? `(${unreadAll}) ` : "") + [vname, S.project?.name, "Multaqa"].filter(Boolean).join(" – ");
+  if (navigator.setAppBadge) (unreadAll ? navigator.setAppBadge(unreadAll) : navigator.clearAppBadge?.())?.catch?.(() => {});   // home-screen app icon
+  if (!LIVE && /^(new-project|new-channel|new-board|newdoc|guide|edit\/)/.test(view)) {   // read-only: no create or edit pages
+    toast(READ_ONLY);
+    location.replace(location.pathname + location.search + R("home"));
+    return;
+  }
+  drawRail(); drawNav();
+  try {
+    if (view === "home") return await viewHome();
+    if (view === "new-project") return viewNewProject();
+    if (view === "new-channel") return viewNewChannel();
+    if (view.startsWith("c/")) return await viewChannel(view.slice(2));
+    if (view === "todo") return await viewTodo();
+    if (view === "cal") return await viewCal();
+    if (view === "board") return viewBoard(P);
+    if (view.startsWith("board/")) return viewBoard(view.slice(6));
+    if (view === "new-board") return viewNewBoard();
+    if (view === "newdoc") return viewEdit(null);
+    if (view === "guide") return await viewEdit("@guide");
+    if (view.startsWith("doc/")) return await viewDoc(view.slice(4));
+    if (view.startsWith("edit/")) return await viewEdit(view.slice(5));
+    if (view.startsWith("history/")) return await viewHistory(view.slice(8));
+    if (view.startsWith("file/")) return await viewFile(view.slice(5));
+    if (view === "files") return viewFiles();
+    if (view.startsWith("search/")) return await viewSearch(view.slice(7));
+    frame("Not found", "", scroll(page("", h("p", { class: "muted" }, "There's nothing at this address. Pick something in the sidebar."))));
+  } catch (e) { frame("Couldn't load this", "", scroll(page("", h("p", {}, e.message)))); }
+}
+
+// ---------- overview ----------
+async function viewHome() {
+  const [todo, evs] = await Promise.all([api("/api/todo"), api("/api/calendar")]);
+  const today = localISO();
+  const done = todo.filter(t => t.done).length, pct = todo.length ? Math.round(100 * done / todo.length) : 0;
+  const who = me().toLowerCase();
+  const open = todo.filter(t => !t.done);
+  const mine = open.filter(t => who && (t.who || "").toLowerCase().includes(who));
+  const decide = open.filter(t => t.group === "Decide");
+  const milestones = evs.filter(e => /milestone/i.test(e.title));
+  const next = milestones.find(e => (e.end || e.start) >= today) || evs.find(e => (e.end || e.start) >= today);
+  const todays = evs.filter(e => e.start <= today && (e.end || e.start) >= today && !/milestone/i.test(e.title));
+  const daysTo = d => Math.round((Date.parse(d + "T12:00:00") - Date.parse(today + "T12:00:00")) / 864e5);
+  const recent = [];
+  const lists = await Promise.all(S.channels.map(c => api("/api/channel/" + encodeURIComponent(c.name)).catch(() => [])));   // all at once
+  S.channels.forEach((c, k) => { for (const m of lists[k].slice(-4)) recent.push({ ...m, ch: c.name }); });
+  recent.sort((a, b) => b.at.localeCompare(a.at));
+
+  const hour = new Date().getHours();
+  const hello = (hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening") + (me() ? ", " + me() : "");
+  const rowLink = (href, text, extra) => h("li", {}, h("a", { href, html: inline(text) }), extra || null);
+  const panel = (cls, title, ...kids) => h("section", { class: "panel " + cls }, h("h2", {}, title), ...kids);
+
+  const meter = h("div", { class: "meter", role: "img", "aria-label": `${done} of ${todo.length} done` }, h("i"));
+  meter.firstChild.style.width = pct + "%";
+
+  const hero = h("section", { class: "hero" },
+    h("p", { class: "hello" }, hello),
+    next ? h("h2", { class: "next" }, h("span", { class: "when" }, daysTo(next.start) <= 0 ? "Today" : daysTo(next.start) === 1 ? "Tomorrow" : `In ${daysTo(next.start)} days`),
+      h("span", { html: inline(cap(next.title.replace(/^Milestone:\s*/i, ""))) }))
+      : h("h2", { class: "next" }, S.project.description || S.project.name),
+    h("div", { class: "hero-meta" }, meter, h("span", {}, `${done} of ${todo.length} items done`),
+      h("a", { href: R("todo") }, "Open the checklist")));
+
+  const grid = h("div", { class: "overview" },
+    hero,
+    panel("p-mine", me() ? "Yours to do" : "Open items",
+      (() => { const list = (me() ? mine : open).slice(0, 7);
+        return list.length ? h("ul", { class: "rows" }, list.map(t => rowLink(RQ("t=" + t.id, "todo"), t.text, t.ref ? h("span", { class: "chip ref" }, t.ref) : null)))
+          : h("p", { class: "muted" }, me() ? "Nothing open with your name on it." : "Add your name in the sidebar to see your items."); })()),
+    panel("p-decide", "Waiting on a decision", decide.length ? h("ul", { class: "rows" }, decide.map(t => rowLink(RQ("t=" + t.id, "todo"), t.text)))
+      : h("p", { class: "muted" }, "Nothing is waiting on a decision. Put “Decide” as the group of a TODO item to list it here.")),
+    panel("p-today", "On the calendar today", todays.length ? h("ul", { class: "rows" }, todays.map(e => h("li", { html: inline(e.title) })))
+      : h("p", { class: "muted" }, "Nothing scheduled today."), h("a", { class: "more", href: R("cal") }, "See the calendar")),
+    panel("p-feed", "Latest in channels", recent.length ? h("ul", { class: "feed" }, recent.slice(0, 6).map(m => h("li", {}, h("a", { href: RQ("m=" + m.id, "c/" + m.ch) },
+      h("div", { class: "feed-meta" }, h("b", {}, m.by), h("span", {}, "#" + m.ch), h("span", {}, dayLabel(day(m.at)) + ", " + time(m.at))),
+      h("div", { class: "one" }, m.text.replace(/[*`#>]/g, "").replace(/\s+/g, " ").slice(0, 160))))))
+      : h("p", { class: "muted" }, "No messages yet. Say hello in #general.")));
+  frame(S.project.name, "Overview", scroll(page("wide", grid)));
+}
+
+// ---------- home: pick a project ----------
+async function viewProjects() {
+  const cards = await api("/api/home").catch(async () => (await api("/api/projects")).map(p => ({ ...p, channels: [] })));
+  const spaces = LIVE ? await api("/api/spaces").catch(() => []) : [];
+  if (!cards.length && LIVE) return viewFirstProject();
+  const today = localISO();
+  const when = d => d === today ? "Today" : shortDate(d);
+  const name = me();
+  const card = c => {
+      const un = c.channels.reduce((n, ch) => n + unread(ch, c.slug), 0);
+      const host = c.site ? c.site.url.replace(/^https?:\/\//, "").replace(/\/$/, "") : "";
+      return h("li", { class: "home-item" }, h("a", { class: "home-card", href: R("home", c.slug) },
+        h("div", { class: "hc-head" }, mark(c, "big"),
+          h("div", {}, h("h2", {}, c.name), c.description ? h("p", { class: "hc-desc", title: c.description }, c.description) : null),
+          un ? h("span", { class: "badge", "aria-label": `${un} unread` }, un) : null),
+        h("dl", { class: "hc-facts" },
+          h("div", {}, h("dt", {}, "Open TODO"), h("dd", {}, c.open_todo ?? "–")),
+          h("div", {}, h("dt", {}, "Next up"), h("dd", {}, c.next_event ? `${when(c.next_event.start)}: ${c.next_event.title.replace(/^(Milestone|Planned):\s*/i, "")}` : "Nothing planned"))),
+        c.latest ? h("p", { class: "hc-latest" }, h("b", {}, c.latest.by), ` in #${c.latest.channel}, ${dayLabel(day(c.latest.at))}: `, h("span", {}, c.latest.text))
+          : h("p", { class: "hc-latest muted" }, "No messages yet.")),
+        c.site ? h("a", { class: "hc-site", href: c.site.url, target: "_blank", rel: "noopener noreferrer", title: `Open ${c.name}'s live site in a new tab` },
+          h("span", { "aria-hidden": "true" }, "↗"), " ", host) : null);
+  };
+  const newCard = () => LIVE ? h("li", {}, h("a", { class: "home-card new write", href: "#/new-project" },
+      h("span", { class: "mark plus big", "aria-hidden": "true" }, h("span", { class: "mark-in" }, "+")),
+      h("h2", {}, "New project"), h("p", { class: "hc-desc" }, "Its own channels, TODO, calendar, docs and whiteboard."))) : null;
+  let body;
+  if (spaces.length > 1) {   // one section per space, saying who can see it
+    body = h("div", { class: "spaces-home" }, ...spaces.map((sp, i) => {
+      const mine = cards.filter(c => (c.space || spaces[0].id) === sp.id);
+      return h("section", { class: "space-sec", "aria-label": sp.name },
+        h("div", { class: "space-head" }, h("h2", {}, sp.name), spaceWho(sp)),
+        h("ul", { class: "home-grid", role: "list" }, ...mine.map(card), i === 0 ? newCard() : null));
+    }), h("p", { class: "space-more" }, h("a", { href: "#/spaces" }, "Spaces and who can see them")));
+  } else {
+    body = h("div", {}, h("ul", { class: "home-grid", role: "list" }, ...cards.map(card), newCard()),
+      LIVE ? h("p", { class: "space-more" }, h("a", { href: "#/spaces" }, "Spaces and who can see them")) : null);
+  }
+  frame("Projects", name ? `Welcome back, ${name.split(" ")[0]}. Pick a project to open.` : "Pick a project to open.", scroll(page("wide", body)));
+}
+
+// No project yet (a new, empty data folder): say so, and make the first one right here. The name is asked
+// here too, so nothing else has to be filled in first.
+function viewFirstProject() {
+  const f = h("form", { class: "form-card first-project", onsubmit: async e => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target));
+    const who = String(data.who || "").trim();
+    if (!who) { toast("Type your name first."); return; }
+    $("#me").value = who; localStorage.setItem("multaqa-me", who);
+    delete data.who;
+    const btn = e.target.querySelector("button"); btn.disabled = true;
+    try {
+      const pr = await api("/api/projects", data);
+      P = pr.slug; localStorage.setItem("multaqa-project", P);
+      S = await loadState(); toast(`Created ${pr.name}`); location.hash = R("home", pr.slug);
+    } catch (err) { toast(err.message); btn.disabled = false; }
+  } },
+    h("label", {}, "Your name", h("input", { name: "who", required: true, maxlength: 60, value: me(), placeholder: "e.g. Amira" })),
+    h("label", {}, "Project name", h("input", { name: "name", required: true, maxlength: 60, placeholder: "e.g. Community Garden" })),
+    h("label", {}, "Short id", h("input", { name: "slug", maxlength: 40, pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "garden (letters, digits, -)" }),
+      h("small", {}, "Used in links and folder names. Leave empty to make one from the name.")),
+    h("label", {}, "What it's about", h("input", { name: "description", maxlength: 200, placeholder: "One sentence" })),
+    spacePicker(),
+    h("div", { class: "form-actions" }, h("button", { class: "btn primary", disabled: true, title: "Loading the spaces…" }, "Create project")),
+    h("p", { class: "muted" }, "A new project starts with #general and #claude-log, an empty TODO, calendar, docs and its own whiteboard."));
+  frame("No projects yet", "Create the first one to start.", scroll(page("narrow", h("div", {}, f))));
+  f.querySelector("input[name=who]").value ? f.querySelector("input[name=name]").focus() : f.querySelector("input").focus();
+  fillSpaces(f);
+}
+
+// Who can see a space: "Only on this computer", or its GitHub members (and invites still open).
+function spaceWho(sp) {
+  if (sp.local_only) return h("span", { class: "space-tag local" }, "Only on this computer");
+  const who = sp.members === null ? "Members: open GitHub to see" :
+    sp.members?.length ? "Members: " + sp.members.join(", ") : "Only you";
+  return h("span", { class: "space-tag" }, who + (sp.invited?.length ? ` · invited: ${sp.invited.join(", ")}` : ""));
+}
+
+// ---------- spaces: where projects live, and who can see them ----------
+async function viewSpaces() {
+  const spaces = await api("/api/spaces");
+  const rows = h("ul", { class: "space-list", role: "list" }, ...spaces.map(sp => h("li", { class: "space-row" },
+    h("div", { class: "space-head" }, h("h2", {}, sp.name), spaceWho(sp)),
+    h("p", { class: "muted" }, sp.projects.length ? "Projects: " + sp.projects.join(", ") : "No projects yet."),
+    sp.github ? h("p", {}, h("a", { href: sp.github + "/settings/access", target: "_blank", rel: "noopener noreferrer" }, "Manage who has access, on GitHub"),
+      " ", h("span", { class: "muted" }, "(invite or remove people there; Multaqa shows it here)")) :
+      h("p", { class: "muted" }, "Not on GitHub: nobody else gets these projects, and Sync doesn't back them up. Keep a backup (Time Machine)."))));
+  const f = h("form", { class: "form-card", onsubmit: async e => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target));
+    const btn = e.target.querySelector("button"); btn.disabled = true; btn.textContent = "Adding…";
+    try { const sp = await api("/api/spaces", data); toast(`Added ${sp.name}`); renderView(); }
+    catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = "Add space"; }
+  } },
+    h("h2", {}, "Add a space"),
+    h("fieldset", { class: "space-kinds" }, h("legend", {}, "Where it lives"),
+      ...[["github", "A new private GitHub repo", "You choose who sees it by inviting them on GitHub."],
+          ["clone", "A GitHub repo you were invited to", "Paste its address below."],
+          ["local", "Only on this computer", "Never leaves this computer; no one else sees it."]].map(([v, t, d], i) =>
+        h("label", { class: "radio" }, h("input", { type: "radio", name: "kind", value: v, checked: i === 0 || null }),
+          h("span", {}, h("b", {}, t), h("small", {}, d))))),
+    h("label", {}, "Name", h("input", { name: "name", required: true, maxlength: 60, placeholder: "e.g. Family, Private, School team" })),
+    h("label", {}, "GitHub address (only for a repo you were invited to)", h("input", { name: "url", maxlength: 200, placeholder: "github.com/someone/repo" })),
+    h("div", { class: "form-actions" }, h("button", { class: "btn primary" }, "Add space"), h("a", { class: "btn", href: "#/" }, "Back to projects")));
+  frame("Spaces", "Each space is one private repo (or a folder on this computer) with its own people. A project lives in one space.",
+    scroll(page("narrow", h("div", {}, rows, LIVE ? f : null))));
+}
+
+// ---------- new project / channel ----------
+// The space choice of a new project: hidden while there is only one space. fillSpaces(form) loads the spaces into it
+// and enables the form's submit button (the project can't be placed safely before the spaces are known).
+function spacePicker() {
+  return h("label", { class: "space-pick", hidden: true }, "Space (who can see it)", h("select", { name: "space" }),
+    h("small", {}, h("a", { href: "#/spaces" }, "Add a space"), " for a project only some people (or only you) should see."));
+}
+function fillSpaces(f) {
+  api("/api/spaces").then(sps => {
+    const sel = f.querySelector("select[name=space]");
+    for (const sp of sps) {
+      const who = sp.local_only ? "only on this computer" : sp.members?.length ? sp.members.join(", ") : sp.members === null ? "GitHub members" : "only you";
+      sel.append(h("option", { value: sp.id }, `${sp.name} (${who})`));
+    }
+    sel.closest("label").hidden = sps.length < 2;
+    const b = f.querySelector(".form-actions .btn.primary"); b.disabled = false; b.removeAttribute("title");
+  }).catch(() => toast("Couldn't load the spaces, so the project can't be placed safely. Reload the page.", true));
+}
+function viewNewProject() {
+  const f = h("form", { class: "form-card", onsubmit: async e => {
+    e.preventDefault(); if (needName()) return;
+    const data = Object.fromEntries(new FormData(e.target));
+    try { const pr = await api("/api/projects", data); S = await loadState(); toast(`Created ${pr.name}`); location.hash = R("home", pr.slug); }
+    catch (err) { toast(err.message); }
+  } },
+    h("label", {}, "Name", h("input", { name: "name", required: true, maxlength: 60, placeholder: "e.g. Community Garden" })),
+    h("label", {}, "Short id", h("input", { name: "slug", maxlength: 40, pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "garden (letters, digits, -)" }),
+      h("small", {}, "Used in links and folder names. Leave empty to make one from the name.")),
+    h("label", {}, "What it's about", h("input", { name: "description", maxlength: 200, placeholder: "One sentence" })),
+    spacePicker(),
+    h("div", { class: "form-actions" }, h("button", { class: "btn primary", disabled: true, title: "Loading the spaces…" }, "Create project"),
+      h("a", { class: "btn", href: R("home") }, "Cancel")),
+    h("p", { class: "muted" }, "A new project starts with #general and #claude-log, an empty TODO, calendar, docs and its own whiteboard."));
+  frame("New project", "", scroll(page("narrow", f)));
+  f.querySelector("input").focus();
+  fillSpaces(f);
+}
+function viewNewChannel() {
+  const f = h("form", { class: "form-card", onsubmit: async e => {
+    e.preventDefault(); if (needName()) return;
+    try { const c = await api("/api/channels", Object.fromEntries(new FormData(e.target))); S = await loadState(); location.hash = R("c/" + c.name); }
+    catch (err) { toast(err.message); }
+  } },
+    h("label", {}, "Name", h("div", { class: "prefix" }, h("span", {}, "#"), h("input", { name: "name", required: true, maxlength: 40, pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "design" }))),
+    h("label", {}, "Topic", h("input", { name: "topic", maxlength: 200, placeholder: "What this channel is for" })),
+    h("div", { class: "form-actions" }, h("button", { class: "btn primary" }, "Create channel"), h("a", { class: "btn", href: R("home") }, "Cancel")));
+  frame("New channel in " + S.project.name, "", scroll(page("narrow", f)));
+  f.querySelector("input").focus();
+}
+
+// ---------- channel ----------
+let replyTo = null, showThread = null;
+async function viewChannel(name) {
+  const c = S.channels.find(x => x.name === name);
+  if (!c) return frame("No such channel", "", scroll(page("", h("p", { class: "muted" }, "Pick a channel in the sidebar."))));
+  const msgs = await api("/api/channel/" + encodeURIComponent(name));
+  const seenBefore = seen[seenKey(name)];   // new since the last visit (none marked on a first visit)
+  markSeen(name, msgs.length); drawNav();
+  const hit = (location.search.match(/[?&]m=(\d+)/) || [])[1];
+
+  const list = scroll(h("div", { class: "intro" }, h("p", { class: "big" }, "#" + name), h("p", { class: "muted" }, c.topic)));
+  // replies sit under their top message, one level deep, in time order; a reply whose top message is gone stays in place
+  const byKey = new Map(msgs.map(m => [m.key, m]));
+  const kids = new Map();
+  for (const m of msgs) if (m.thread && byKey.has(m.thread)) (kids.get(m.thread) || kids.set(m.thread, []).get(m.thread)).push(m);
+  const order = [];
+  for (const m of msgs) if (!(m.thread && byKey.has(m.thread))) order.push(m, ...(kids.get(m.key) || []));
+  let prev = null, prevTop = null;
+  for (const m of order) {
+    const isReply = !!(m.thread && byKey.has(m.thread));
+    if (!isReply && (!prevTop || day(prevTop.at) !== day(m.at))) list.append(h("div", { class: "divider", role: "separator" }, h("span", {}, dayLabel(day(m.at)))));
+    const cont = !isReply && prev && prev === prevTop && prev.by === m.by && day(prev.at) === day(m.at) && minutes(m.at) - minutes(prev.at) < 6;
+    let text = m.text, quote = null;
+    const re = text.match(/^Re: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) - (.+?)(?: #\d+)?\n+/);
+    if (re) {
+      text = text.slice(re[0].length);
+      if (!isReply) {   // its message is gone or out of view: say what it answered
+        const orig = m.reply_to && byKey.get(m.reply_to);
+        quote = h("a", { class: "quote", href: orig ? RQ("m=" + orig.id, "c/" + name) : null },
+          h("b", {}, re[2]), " ", orig ? orig.text.replace(/\s+/g, " ").slice(0, 90) : time(re[1]));
+      }
+    }
+    const isNew = seenBefore !== undefined && m.id >= seenBefore;
+    list.append(h("article", { class: "msg" + (isReply ? " reply" : "") + (isNew ? " new" : "") + (cont ? " cont" : "") + (isAI(m.by) ? " ai" : "") + (String(m.id) === hit ? " hit" : ""),
+                               id: "m" + m.id, "data-key": m.key },
+      h("div", { class: "gutter" }, cont ? time(m.at).replace(/ [AP]M/, "") : ""),
+      h("div", { class: "body" },
+        cont ? null : h("header", { class: "meta" }, h("span", { class: "who" }, m.by), isAI(m.by) ? h("span", { class: "app" }, "AI") : null,
+          h("time", { class: "time", datetime: m.at.replace(" ", "T"), title: m.at }, isReply && day(m.at) !== day(byKey.get(m.thread).at) ? `${dayLabel(day(m.at))} ${time(m.at)}` : time(m.at))),
+        quote, h("div", { class: "md", html: md(text) }), reactionRow(name, m)),
+      h("div", { class: "actions write" },
+        h("button", { onclick: () => react(name, m, "👍"), title: "Like", "aria-label": "Like" }, "👍"),
+        h("button", { onclick: e => emojiPicker(e.currentTarget, em => react(name, m, em)), title: "Add a reaction", "aria-label": "Add a reaction" }, "☺+"),
+        isReply ? null : h("button", { onclick: () => { replyTo = m; drawComposer(); } }, "Reply"),
+        h("button", { onclick: () => navigator.clipboard?.writeText(text).then(() => toast("Copied")) }, "Copy"))));
+    prev = m;
+    if (!isReply) prevTop = m;   // day dividers and grouping follow the top messages, not the replies under them
+  }
+  if (!msgs.length) list.append(h("div", { class: "empty-art" }, h("img", { src: "icons/empty-channel.jpg", alt: "" }),
+    h("p", { class: "muted" }, "No messages yet. Start the conversation below.")));
+  const old = $("#main .scroll"), same = old && old.dataset.chan === name;
+  const wasBottom = !same || old.scrollHeight - old.scrollTop - old.clientHeight < 80, top = same ? old.scrollTop : 0;
+  list.dataset.chan = name;
+  frame("#" + name, c.topic, list, null, composerFor(name));
+  const firstNew = !same && !hit ? list.querySelector(".msg.new") : null;
+  if (hit) { showThread = null; $("#m" + hit)?.scrollIntoView({ block: "center" }); }
+  else if (!same && !showThread && firstNew && firstNew !== list.querySelector(".msg:last-of-type")) {
+    firstNew.scrollIntoView({ block: "center" });   // a new reply to an older message: show it, not just the bottom
+  }
+  else if (showThread) { const k = showThread; showThread = null;   // just replied: show the reply under its message
+    [...list.querySelectorAll(".msg")].filter(e => e.dataset.key === k || byKey.get(e.dataset.key)?.thread === k).pop()?.scrollIntoView({ block: "nearest" }); }
+  else list.scrollTop = wasBottom ? list.scrollHeight : top;   // reading older messages: stay there
+}
+
+function reactionRow(channel, m) {
+  const r = m.reactions || {};
+  const keys = Object.keys(r);
+  if (!keys.length) return null;
+  const mine = me();
+  return h("div", { class: "reacts" }, keys.map(e => h("button", {
+    type: "button", class: "react" + (r[e].includes(mine) ? " mine" : ""), disabled: !LIVE,
+    title: r[e].join(", "), "aria-label": `${e} from ${r[e].join(", ")}`, "aria-pressed": String(r[e].includes(mine)),
+    onclick: () => react(channel, m, e, !r[e].includes(mine)),
+  }, e, h("span", {}, String(r[e].length)))));
+}
+async function react(channel, m, emoji, on = true) {
+  if (needName()) return;
+  try { await api("/api/react", { channel, key: m.key, emoji, on }); editing = false; await refresh(true); }
+  catch (e) { toast(e.message); }
+}
+
+function composerFor(name) {
+  const wrap = h("div", { class: "composer write", id: "composer" });
+  wrap.dataset.channel = name;
+  drawComposer(wrap);
+  return wrap;
+}
+function drawComposer(wrap = $("#composer")) {
+  if (!wrap) return;
+  const name = wrap.dataset.channel;
+  const old = wrap.querySelector("textarea");
+  const ta = h("textarea", { rows: 1, placeholder: `Message #${name}`, "aria-label": `Message #${name}`, dir: "auto" });
+  const dk = `multaqa-msg:${P}:${name}`;   // an unsent message is kept on this device, per channel
+  ta.addEventListener("input", () => ta.value ? localStorage.setItem(dk, ta.value) : localStorage.removeItem(dk));
+  ta.value = old ? old.value : (localStorage.getItem(dk) || "");
+  const send = h("button", { class: "send", type: "button", title: "Send (Enter)", "aria-label": "Send" }, "Send");
+  const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(240, ta.scrollHeight) + "px"; send.disabled = !ta.value.trim(); };
+  const wrapSel = (a, b = a) => {
+    const s = ta.selectionStart, e = ta.selectionEnd, v = ta.value;
+    ta.value = v.slice(0, s) + a + v.slice(s, e) + b + v.slice(e);
+    ta.focus(); ta.selectionStart = s + a.length; ta.selectionEnd = e + a.length; grow();
+  };
+  const doSend = async () => {
+    if (needName()) return;
+    let text = ta.value.trim();
+    if (!text) return;
+    if (replyTo && !replyTo.key) text = `Re: ${replyTo.at} - ${replyTo.by}\n\n` + text;   // the server adds it when given reply_to
+    if (replyTo?.key) showThread = replyTo.thread || replyTo.key;
+    send.disabled = true;
+    if (doSend.busy) return; doSend.busy = true;   // a second Enter while sending doesn't post twice
+    try { await api("/api/channel/" + encodeURIComponent(name), replyTo?.key ? { text, reply_to: replyTo.key } : { text }); ta.value = ""; localStorage.removeItem(dk); replyTo = null; await refresh(true); }
+    catch (e) { toast(e.message); send.disabled = false; showThread = null; }
+    finally { doSend.busy = false; }
+  };
+  ta.addEventListener("input", grow);
+  ta.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !coarse.matches) { e.preventDefault(); doSend(); } });
+  const addIns = ins => { ta.value += (ta.value && !ta.value.endsWith("\n") ? "\n" : "") + ins; grow(); };
+  ta.addEventListener("paste", e => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); uploadAll(fs, addIns); } });
+  wrap.addEventListener("dragover", e => { e.preventDefault(); wrap.classList.add("drop"); });
+  wrap.addEventListener("dragleave", () => wrap.classList.remove("drop"));
+  wrap.addEventListener("drop", e => { e.preventDefault(); wrap.classList.remove("drop"); uploadAll([...e.dataTransfer.files], addIns); });
+  send.addEventListener("click", doSend);
+  const b = (label, title, fn) => h("button", { type: "button", title, "aria-label": title, onclick: fn }, label);
+  wrap.replaceChildren(h("div", { class: "box" },
+    replyTo ? h("div", { class: "reply-to" }, h("span", {}, "Replying to ", h("b", {}, replyTo.by)),
+      h("button", { type: "button", onclick: () => { replyTo = null; drawComposer(); }, "aria-label": "Cancel reply" }, "Cancel")) : null,
+    ta,
+    h("div", { class: "send-row" },
+      h("div", { class: "fmt" }, b("📎", "Attach a file", () => pickFiles(ins => { ta.value += (ta.value && !ta.value.endsWith("\n") ? "\n" : "") + ins; grow(); ta.focus(); })),
+        b("☺", "Emoji", e => emojiPicker(e.currentTarget, em => wrapSel(em, ""))),
+        b(h("b", {}, "B"), "Bold", () => wrapSel("**")), b(h("i", {}, "I"), "Italic", () => wrapSel("*")),
+        b(h("code", {}, "</>"), "Code", () => wrapSel("`")), b("Link", "Link", () => wrapSel("[", "](https://)")),
+        b("List", "Bulleted list", () => wrapSel("\n- ", ""))),
+      h("span", { class: "hint" }, "Shift+Enter for a new line"), send)));
+  grow();
+  if (replyTo) ta.focus();
+}
+
+// ---------- files: upload, view ----------
+async function uploadOne(file, proj) {
+  if (file.size > 15 * 1024 * 1024) throw new Error(`${file.name} is over 15 MB.`);
+  const data = await new Promise((ok, bad) => {
+    const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] || ""); r.onerror = () => bad(new Error("Couldn't read " + file.name)); r.readAsDataURL(file);
+  });
+  return api(`/api/upload?p=${encodeURIComponent(proj)}`, { name: file.name, data });   // the server reads the first p: the project the upload started in
+}
+async function uploadAll(files, onInsert) {
+  if (!files.length || needName()) return;
+  const proj = P;   // fixed now: switching projects mid-upload must not send files to the other project
+  for (const f of files) {
+    try {
+      toast("Uploading " + f.name + "…");
+      const r = await uploadOne(f, proj);
+      const label = r.name.replace(/^\d{8}-\d{4}-/, "");
+      if (onInsert) onInsert(r.kind === "image" ? `![${label}](file:${r.name})` : `[${label}](file:${r.name})`);
+      toast("Attached " + label);
+    } catch (e) { toast(e.message); }
+  }
+  S = await loadState(); drawNav();
+}
+function pickFiles(onInsert) {
+  const inp = h("input", { type: "file", multiple: true, accept: ".png,.jpg,.jpeg,.gif,.webp,.pdf,.md,.html,.htm,.txt,.csv" });
+  inp.addEventListener("change", () => uploadAll([...inp.files], onInsert || (ins => { toast("Uploaded. Link: " + ins); })));
+  inp.click();
+}
+async function viewFile(name) {
+  const f = (S.files || []).find(x => x.name === name);
+  if (!f) return frame("File not found", "", scroll(page("", h("p", { class: "muted" }, "It may have been renamed. See Files in the sidebar."))));
+  const url = fileUrl(name), label = name.replace(/^\d{8}-\d{4}-/, "");
+  const size = f.size > 1e6 ? (f.size / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(f.size / 1e3)) + " KB";
+  const tools = h("span", { class: "btn-row" },
+    h("button", { class: "btn write", onclick: () => navigator.clipboard?.writeText(f.kind === "image" ? `![${label}](file:${name})` : `[${label}](file:${name})`).then(() => toast("Copied. Paste it into a message.")) }, "Copy link for a message"),
+    h("a", { class: "btn", href: url + (f.kind === "html" && !LIVE ? ".txt" : ""), download: label }, "Download"));
+  let body;
+  if (f.kind === "image") body = scroll(page("wide", h("img", { class: "viewer-img", src: url, alt: label })));
+  else if (f.kind === "pdf") body = h("iframe", { class: "viewer-frame", src: url, title: label });
+  else if (f.kind === "html" && LIVE) body = h("iframe", { class: "viewer-frame", src: url, title: label, sandbox: "", referrerpolicy: "no-referrer" });
+  else if (f.kind === "html") {   // read-only copy: published as text, shown in a frame with every permission off
+    const fr = h("iframe", { class: "viewer-frame", title: label, sandbox: "", referrerpolicy: "no-referrer" });
+    fr.srcdoc = await (await fetch(url + ".txt")).text();
+    body = fr;
+  }
+  else {
+    const text = await (await fetch(url)).text();
+    body = scroll(page("", f.kind === "md" ? h("article", { class: "doc md", html: md(text) }) : h("pre", { class: "plain-text" }, text)));
+  }
+  frame(label, `${{ image: "Image", pdf: "PDF", html: "Web page (shown safely: no scripts)", md: "Markdown", text: "Text" }[f.kind]}, ${size}`, body, tools);
+}
+function viewFiles() {
+  const files = S.files || [];
+  frame("Files", `${files.length} in ${S.project.name}. Drop files into a message box, or use + next to Files.`,
+    scroll(page("", h("ul", { class: "results" }, files.map(f => h("li", {}, h("a", { href: R("file/" + f.name) },
+      h("div", { class: "r-meta" }, h("span", { class: "chip" }, f.kind), h("span", {}, f.name.slice(0, 8).replace(/(\d{4})(\d{2})(\d{2})/, "$1-$2-$3"))),
+      h("div", {}, f.name.replace(/^\d{8}-\d{4}-/, "")))))))));
+}
+
+// ---------- emoji ----------
+const EMOJI = ("😀 😄 😊 🙂 😉 😍 🤩 😎 🤔 😅 😂 🥲 😢 😮 😴 🙏 👍 👎 👏 🙌 💪 👀 ✅ ❌ ⚠️ ❓ ❗ 💡 🔥 ⭐ 🌙 ☀️ 🎉 🎯 🚀 📌 📎 📝 📅 📊 🔧 🐛 🧪 🔒 📱 💻 🖥️ 🎧 🎤 📖 🕌 🤲 ❤️ 💚 💛 🤝 ☕ 🍰").split(" ");
+function emojiPicker(anchor, onPick) {
+  document.querySelector(".emoji-pop")?.remove();
+  const pop = h("div", { class: "emoji-pop", role: "dialog", "aria-label": "Pick an emoji" },
+    ...EMOJI.map(e => h("button", { type: "button", "aria-label": e, onclick: () => { onPick(e); pop.remove(); } }, e)));
+  document.body.append(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth - 8)) + "px";
+  pop.style.top = (r.top - pop.offsetHeight - 6 < 8 ? r.bottom + 6 : r.top - pop.offsetHeight - 6) + "px";
+  const close = e => { if (!pop.contains(e.target) && e.target !== anchor) { pop.remove(); document.removeEventListener("pointerdown", close); } };
+  setTimeout(() => document.addEventListener("pointerdown", close), 0);
+  pop.addEventListener("keydown", e => { if (e.key === "Escape") { pop.remove(); anchor.focus(); } });
+  pop.querySelector("button").focus();
+}
+
+// ---------- TODO ----------
+let todoFilter = "open", openComments = new Set();
+async function viewTodo() {
+  const items = await api("/api/todo");
+  const who = me().toLowerCase();
+  const shown = items.filter(t => todoFilter === "all" || (todoFilter === "open" && !t.done) || (todoFilter === "done" && t.done) ||
+    (todoFilter === "mine" && !t.done && who && (t.who || "").toLowerCase().includes(who)));
+  const groups = {};
+  for (const t of shown) (groups[t.group || t.day || "Other"] ||= []).push(t);
+  const done = items.filter(t => t.done).length;
+  const hit = (location.search.match(/[?&]t=(t\d+)/) || [])[1];
+
+  const tabs = h("div", { class: "tabs", role: "group", "aria-label": "Show" },
+    ...[["open", "Open", items.length - done], ["mine", "Mine", null], ["done", "Done", done], ["all", "All", items.length]].map(([f, label, n]) =>
+      h("button", { type: "button", "aria-pressed": String(f === todoFilter), class: f === todoFilter ? "on" : "", onclick: () => { todoFilter = f; render(); } },
+        label, n != null ? h("span", { class: "n" }, n) : null)));
+
+  const addForm = h("form", { class: "quick-add write", onsubmit: async e => {
+    e.preventDefault(); if (needName()) return;
+    try { await api("/api/todo", Object.fromEntries(new FormData(e.target))); e.target.reset(); await refresh(true); } catch (err) { toast(err.message); }
+  } },
+    h("input", { name: "text", placeholder: "Add an item", required: true, "aria-label": "New item" }),
+    h("input", { name: "who", placeholder: "Who", size: 9, "aria-label": "Who" }), h("input", { name: "group", placeholder: "Group or day", size: 12, "aria-label": "Group or day" }),
+    h("button", { class: "btn primary" }, "Add item"));
+
+  const row = t => {
+    const cs = t.comments || [];
+    const open = openComments.has(t.id) || t.id === hit;
+    const input = h("input", { placeholder: "Write a comment", "aria-label": "Comment", onfocus: () => editing = true, onblur: () => editing = false });
+    const addC = async () => {
+      if (needName() || !input.value.trim()) return;
+      try { await api(`/api/todo/${encodeURIComponent(t.id)}/comment`, { text: input.value }); openComments.add(t.id); editing = false; await refresh(true); }
+      catch (e) { toast(e.message); }
+    };
+    input.addEventListener("keydown", e => { if (e.key === "Enter") addC(); });
+    const toggle = () => { openComments.has(t.id) ? openComments.delete(t.id) : openComments.add(t.id); render(); };
+    return h("li", { class: "task" + (t.done ? " done" : "") + (open ? " open" : "") + (t.id === hit ? " hit" : ""), id: t.id },
+      h("div", { class: "task-row" },
+        h("input", { type: "checkbox", class: "check", checked: t.done, disabled: !LIVE, "aria-label": "Done: " + t.text.replace(/\*/g, ""),
+          onchange: async e => {
+            if (needName()) { e.target.checked = !e.target.checked; return; }
+            try { await api(`/api/todo/${encodeURIComponent(t.id)}/done`, { done: e.target.checked }); await refresh(true); } catch (err) { toast(err.message); }
+          } }),
+        h("button", { class: "task-text", onclick: toggle, "aria-expanded": String(open) }, h("span", { html: inline(t.text) })),
+        h("span", { class: "task-meta" },
+          t.ref ? h("span", { class: "chip ref" }, t.ref) : null,
+          t.who ? h("span", { class: "who" }, t.who) : null,
+          h("button", { class: "ccount" + (cs.length ? "" : " zero"), onclick: toggle, "aria-label": `${cs.length} comments` }, cs.length ? `${cs.length} ${cs.length === 1 ? "comment" : "comments"}` : "Comment"))),
+      open ? h("div", { class: "thread" },
+        cs.map(c => h("div", { class: "comment" }, h("div", { class: "c-meta" }, h("b", {}, c.by), h("span", {}, dayLabel(day(c.at)) + ", " + time(c.at))),
+          h("div", { class: "md", html: md(c.text) }))),
+        cs.length ? null : h("p", { class: "muted" }, "No comments yet."),
+        h("div", { class: "addc write" }, input, h("button", { class: "btn", onclick: addC }, "Comment"),
+          h("button", { class: "btn", onclick: ev => editTodo(ev.currentTarget.closest(".thread"), t) }, "Edit item"))) : null);
+  };
+  const body = scroll(page("", h("div", { class: "todo-head" }, tabs,
+      h("div", { class: "meter wide", role: "img", "aria-label": `${done} of ${items.length} done` }, (() => { const i = h("i"); i.style.width = (items.length ? 100 * done / items.length : 0) + "%"; return i; })())),
+    addForm,
+    ...Object.entries(groups).map(([g, ts]) => h("section", { class: "task-group" }, h("h2", {}, g, h("span", { class: "n" }, ts.length)), h("ul", { class: "tasks" }, ts.map(row)))),
+    shown.length ? null : h("div", { class: "empty-art" }, h("img", { src: "icons/empty-todo.jpg", alt: "" }),
+      h("p", { class: "muted" }, todoFilter === "mine" ? (me() ? "Nothing open with your name on it." : "Add your name in the sidebar to see your items.") : "Nothing here yet. Add the first item above."))));
+  frame("TODO", `${done} of ${items.length} done. Click an item to read and add comments.`, body);
+  if (hit) $("#" + hit)?.scrollIntoView({ block: "center" });
+}
+
+function editTodo(box, t) {
+  editing = true;
+  const f = h("form", { class: "quick-add edit-form", onsubmit: async ev => {
+    ev.preventDefault(); if (needName()) return;
+    try { await api(`/api/todo/${encodeURIComponent(t.id)}/edit`, changedOnly(Object.fromEntries(new FormData(ev.target)), t)); editing = false; openComments.add(t.id); await refresh(true); toast("Item changed"); }
+    catch (err) { toast(err.message); }
+  } },
+    h("input", { name: "text", value: t.text, required: true, "aria-label": "Item" }),
+    h("input", { name: "who", value: t.who || "", placeholder: "Who", size: 12, "aria-label": "Who" }),
+    h("input", { name: "group", value: t.group || "", placeholder: "Group or day", size: 12, "aria-label": "Group or day" }),
+    h("input", { name: "ref", value: t.ref || "", placeholder: "Ref", size: 6, "aria-label": "Reference" }),
+    h("button", { class: "btn primary" }, "Save"), h("button", { type: "button", class: "btn", onclick: () => { editing = false; render(); } }, "Cancel"),
+    h("p", { class: "muted small" }, "The old values are kept in a comment."));
+  box.replaceChildren(f);
+  f.querySelector("[name=text]").focus();
+}
+
+// ---------- calendar (timeline) ----------
+// ---------- calendar: Month, Week and Agenda views  ----------
+const CAL = { view: localStorage.getItem("multaqa-cal-view") || "", at: null, pick: null, adding: false };
+const calPhone = () => matchMedia("(max-width: 760px)").matches;
+const calView = () => CAL.view || (calPhone() ? "month" : "month");
+const addDays = (d, n) => { const x = dt(d); x.setDate(x.getDate() + n); return localISO(x); };
+const weekStart = d => addDays(d, -((dt(d).getDay() + 6) % 7));   // weeks start on Monday
+const monthStart = d => d.slice(0, 8) + "01";
+const evLast = e => (e.end && e.end > e.start ? e.end : e.start);
+const evKind = e => /milestone/i.test(e.title) ? "ms" : e.time ? "mt" : "ad";
+const evName = e => cap(e.title.replace(/^Milestone:\s*/i, ""));
+const hm = t => { const [a, b] = (t || "0:0").split(":").map(Number); return a * 60 + (b || 0); };
+const clock = mins => new Date(2000, 0, 1, Math.floor(mins / 60), mins % 60).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+function calByDay(evs, from, to) {
+  const m = {};
+  for (const e of evs) for (let d = e.start < from ? from : e.start, n = 0; d <= evLast(e) && d <= to && n < 400; d = addDays(d, 1), n++) (m[d] ||= []).push(e);
+  for (const k in m) m[k].sort((a, b) => (a.time ? 1 : 0) - (b.time ? 1 : 0) || hm(a.time) - hm(b.time) || a.title.localeCompare(b.title));
+  return m;
+}
+
+async function viewCal() {
+  const evs = await api("/api/calendar");
+  const today = localISO();
+  CAL.at ||= today; CAL.pick ||= today;
+  const view = calView();
+  const form = h("form", { class: "quick-add write cal-add", hidden: view !== "agenda" && !CAL.adding, onsubmit: async e => {
+    e.preventDefault(); if (needName()) return;
+    try { await api("/api/calendar", Object.fromEntries(new FormData(e.target))); CAL.adding = false; e.target.reset(); await refresh(true); toast("Event added"); } catch (err) { toast(err.message); }
+  } },
+    h("label", { class: "dl" }, "From", h("input", { name: "start", type: "date", required: true, value: CAL.pick })), h("label", { class: "dl" }, "To (optional)", h("input", { name: "end", type: "date" })),
+    h("input", { name: "time", type: "time", title: "Time, for a meeting (optional)", "aria-label": "Time" }),
+    h("input", { name: "title", placeholder: "What's happening", required: true, "aria-label": "What" }), h("input", { name: "who", placeholder: "Who", size: 10, "aria-label": "Who" }),
+    h("input", { name: "where", placeholder: "Where or call link", size: 14, "aria-label": "Where" }),
+    h("button", { class: "btn primary" }, "Add event"),
+    view !== "agenda" ? h("button", { type: "button", class: "btn", onclick: () => { CAL.adding = false; form.hidden = true; } }, "Cancel") : null);
+  const newOn = d => { CAL.pick = d; CAL.adding = true; form.hidden = false; form.start.value = d; form.title.focus(); };
+
+  // event details, opened from Month or Week
+  const sheet = h("div", { class: "cal-sheet", hidden: true, onclick: e => { if (e.target === sheet) sheet.hidden = true; } });
+  const openEv = e => {
+    const when = (e.end && e.end > e.start ? `${shortDate(e.start)} – ${shortDate(e.end)}` : shortDate(e.start)) + (e.time ? `, ${clock(hm(e.time))}–${clock(hm(e.time) + (e.duration || 60))}` : "");
+    const card = h("div", { class: "cal-card " + evKind(e), role: "dialog", "aria-label": evName(e) },
+      h("div", { class: "cal-card-top" }, h("span", { class: "cal-swatch" }), h("h2", { html: inline(evName(e)) }),
+        h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => { sheet.hidden = true; } }, "✕")),
+      h("p", { class: "cal-when" }, when),
+      e.who ? h("p", {}, h("b", {}, "Who "), e.who) : null,
+      e.where ? h("p", {}, h("b", {}, "Where "), h("span", { html: inline(e.where) })) : null,
+      e.notes ? h("p", { class: "muted", html: inline(e.notes) }) : null,
+      e.changed ? h("p", { class: "muted small" }, "Changed " + e.changed) : null,
+      h("div", { class: "cal-card-actions" }, h("button", { class: "btn primary write", onclick: () => editEvent(card, e) }, "Edit")));
+    sheet.replaceChildren(card); sheet.hidden = false; card.querySelector(".icon-btn").focus();
+  };
+  const chip = (e, d) => h("button", { type: "button", class: "cal-ev " + evKind(e) + (e.start < d ? " cont" : "") + (evLast(e) > d ? " more" : ""),
+    title: evName(e) + (e.time ? " · " + clock(hm(e.time)) : ""), onclick: ev => { ev.stopPropagation(); openEv(e); } },
+    e.time && e.start === d ? h("span", { class: "t" }, clock(hm(e.time))) : null, h("span", { class: "n", html: inline(evName(e)) }));
+
+  // the bar: ‹ Today ›, the period, the views, New event
+  const step = dir => {
+    const a = CAL.at;
+    CAL.at = view === "week" ? addDays(a, 7 * dir) : (() => { const x = dt(monthStart(a)); x.setMonth(x.getMonth() + dir); return localISO(x); })();
+    CAL.pick = view === "week" ? weekStart(CAL.at) : monthStart(CAL.at);   // the chosen day follows into the period shown
+    if (CAL.at.slice(0, 7) === today.slice(0, 7) && view === "month") CAL.pick = today;
+    render();
+  };
+  const title = view === "week"
+    ? (() => { const a = dt(weekStart(CAL.at)), b = dt(addDays(weekStart(CAL.at), 6));
+        return a.getMonth() === b.getMonth() ? a.toLocaleDateString(undefined, { month: "long", year: "numeric" })
+          : `${a.toLocaleDateString(undefined, { month: "short" })} – ${b.toLocaleDateString(undefined, { month: "short", year: "numeric" })}`; })()
+    : view === "month" ? dt(CAL.at).toLocaleDateString(undefined, { month: "long", year: "numeric" }) : "Everything ahead";
+  const setView = v => { CAL.view = v; localStorage.setItem("multaqa-cal-view", v); render(); };
+  const bar = h("div", { class: "cal-bar" },
+    h("h2", { class: "cal-title" }, title),
+    view !== "agenda" ? h("div", { class: "cal-nav" },
+      h("button", { class: "icon-btn", "aria-label": view === "week" ? "Previous week" : "Previous month", onclick: () => step(-1) }, "‹"),
+      h("button", { class: "btn", onclick: () => { CAL.at = CAL.pick = today; render(); } }, "Today"),
+      h("button", { class: "icon-btn", "aria-label": view === "week" ? "Next week" : "Next month", onclick: () => step(1) }, "›")) : null,
+    h("div", { class: "seg", role: "tablist", "aria-label": "Calendar view" }, ...[["month", "Month"], ["week", "Week"], ["agenda", "Agenda"]].map(([v, l]) =>
+      h("button", { role: "tab", "aria-selected": String(v === view), class: v === view ? "on" : "", onclick: () => setView(v) }, l))),
+    view !== "agenda" ? h("button", { class: "btn primary write cal-new", onclick: () => newOn(CAL.pick || today) }, "+ New event") : null);
+
+  let grid;
+  if (view === "month") {
+    const first = weekStart(monthStart(CAL.at)), last = addDays(first, 41), m = CAL.at.slice(0, 7);
+    const by = calByDay(evs, first, last), phone = calPhone(), max = phone ? 0 : 3;
+    const cells = [];
+    for (let i = 0; i < 42; i++) {
+      const d = addDays(first, i), list = by[d] || [];
+      cells.push(h("div", { class: "cal-cell" + (d.slice(0, 7) !== m ? " out" : "") + (d === today ? " today" : "") + (d === CAL.pick ? " cal-pick" : "") + (d < today ? " past" : ""),
+        role: "gridcell", tabindex: d === CAL.pick ? "0" : "-1", "aria-label": shortDate(d) + (list.length ? `, ${list.length} event${list.length > 1 ? "s" : ""}` : ""),
+        onclick: ev => {
+          CAL.pick = d;
+          if (phone) return render();
+          document.querySelectorAll(".cal-cell.cal-pick").forEach(c => c.classList.remove("cal-pick"));
+          ev.currentTarget.classList.add("cal-pick");
+        },
+        ondblclick: () => newOn(d) },
+        h("span", { class: "cal-num" }, String(dt(d).getDate())),
+        phone ? (list.length ? h("span", { class: "cal-dots" }, ...list.slice(0, 3).map(e => h("i", { class: evKind(e) }))) : null)
+          : h("div", { class: "cal-evs" }, ...list.slice(0, max).map(e => chip(e, d)),
+            list.length > max ? h("button", { type: "button", class: "cal-more", onclick: ev => { ev.stopPropagation(); CAL.at = CAL.pick = d; setView("week"); } }, `+${list.length - max} more`) : null)));
+    }
+    const heads = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((w, i) => h("div", { class: "cal-wd" }, phone ? w[0] : dt(addDays(first, i)).toLocaleDateString(undefined, { weekday: "short" })));
+    const dayList = phone ? h("div", { class: "cal-daylist" },
+      h("h3", {}, shortDate(CAL.pick) + (CAL.pick === today ? " · Today" : "")),
+      (by[CAL.pick] || []).length ? h("div", { class: "cal-list" }, ...(by[CAL.pick] || []).map(e => chip(e, CAL.pick)))
+        : h("p", { class: "muted" }, "Nothing this day. ", h("button", { class: "linkish write", onclick: () => newOn(CAL.pick) }, "Add an event"))) : null;
+    grid = h("div", { class: "cal-month" + (phone ? " compact" : "") }, h("div", { class: "cal-grid", role: "grid", "aria-label": title }, ...heads, ...cells), dayList);
+  } else if (view === "week" && calPhone()) {   // a phone is too narrow for 7 columns: the week as a list of days
+    const first = weekStart(CAL.at), days = [...Array(7)].map((_, i) => addDays(first, i)), by = calByDay(evs, first, days[6]);
+    grid = h("div", { class: "cal-weeklist" }, ...days.map(d => h("section", { class: "cal-wl-day" + (d === today ? " today" : "") + (d < today ? " past" : "") },
+      h("h3", {}, h("span", { class: "cal-num" }, String(dt(d).getDate())), dt(d).toLocaleDateString(undefined, { weekday: "long" }), d === today ? h("span", { class: "tl-today" }, "Today") : null),
+      (by[d] || []).length ? h("div", { class: "cal-list" }, ...by[d].map(e => chip(e, d)))
+        : h("button", { class: "linkish muted write cal-wl-add", onclick: () => newOn(d) }, "Nothing planned · Add"))));
+  } else if (view === "week") {
+    const first = weekStart(CAL.at), days = [...Array(7)].map((_, i) => addDays(first, i)), by = calByDay(evs, first, days[6]);
+    const timed = days.map(d => (by[d] || []).filter(e => e.time && e.start === d));
+    const allday = days.map(d => (by[d] || []).filter(e => !(e.time && e.start === d)));
+    let h0 = 8, h1 = 20;
+    for (const col of timed) for (const e of col) { h0 = Math.min(h0, Math.floor(hm(e.time) / 60)); h1 = Math.max(h1, Math.ceil((hm(e.time) + (e.duration || 60)) / 60)); }
+    const HOUR = calPhone() ? 52 : 56, top = mins => (mins - h0 * 60) / 60 * HOUR, nowM = hm(new Date().toTimeString().slice(0, 5));
+    const col = (d, list) => {
+      // side by side when they overlap
+      const lanes = [], placed = list.map(e => { const a = hm(e.time), b = a + (e.duration || 60); let k = lanes.findIndex(end => end <= a); if (k < 0) { k = lanes.length; lanes.push(b); } else lanes[k] = b; return { e, a, b, k }; });
+      const n = Math.max(1, lanes.length);
+      return h("div", { class: "cal-col" + (d === today ? " today" : ""), ondblclick: ev => { if (ev.target.classList.contains("cal-col")) newOn(d); } },
+        ...placed.map(({ e, a, b, k }) => h("button", { type: "button", class: "cal-block " + evKind(e), onclick: () => openEv(e),
+          style: { top: `${top(a)}px`, height: `${Math.max(24, top(b) - top(a) - 2)}px`, left: `calc(${k * 100 / n}% + 2px)`, width: `calc(${100 / n}% - 4px)` } },
+          h("span", { class: "n", html: inline(evName(e)) }), h("span", { class: "t" }, `${clock(a)} – ${clock(b)}`))),
+        d === today && nowM >= h0 * 60 && nowM <= h1 * 60 ? h("div", { class: "cal-now", style: { top: `${top(nowM)}px` } }) : null);
+    };
+    grid = h("div", { class: "cal-week" },
+      h("div", { class: "cal-wkhead" }, h("div", {}), ...days.map(d => h("button", { type: "button", class: "cal-wkday" + (d === today ? " today" : ""), onclick: () => newOn(d) },
+        h("span", {}, dt(d).toLocaleDateString(undefined, { weekday: "short" })), h("b", {}, String(dt(d).getDate()))))),
+      allday.some(l => l.length) ? h("div", { class: "cal-allday" }, h("div", { class: "cal-hl" }, "all day"), ...days.map((d, i) => h("div", { class: "cal-adcell" }, ...allday[i].map(e => chip(e, d))))) : null,
+      h("div", { class: "cal-hours", style: { "--hour": `${HOUR}px` } },
+        h("div", { class: "cal-hl-col" }, ...[...Array(h1 - h0)].map((_, i) => h("div", { class: "cal-hl", style: { height: `${HOUR}px` } }, new Date(2000, 0, 1, h0 + i).toLocaleTimeString(undefined, { hour: "numeric" })))),
+        ...days.map((d, i) => col(d, timed[i]))));
+  } else {
+    const days = {};
+    for (const e of evs) (days[e.start] ||= []).push(e);
+    const keys = Object.keys(days).sort();
+    grid = keys.length ? h("ol", { class: "timeline" }, ...keys.map(d => h("li", { class: "tl" + (d === today ? " now" : "") + (d < today ? " past" : "") },
+      h("div", { class: "tl-date" }, h("span", { class: "tl-day" }, String(dt(d).getDate())),
+        h("span", { class: "tl-sub" }, dt(d).toLocaleDateString(undefined, { weekday: "short", month: "short" })), d === today ? h("span", { class: "tl-today" }, "Today") : null),
+      h("div", { class: "tl-events" }, days[d].map(e => h("div", { class: "ev" + (/milestone/i.test(e.title) ? " milestone" : "") },
+        h("div", { class: "ev-title", html: inline(evName(e)) }),
+        h("div", { class: "ev-meta" }, /milestone/i.test(e.title) ? h("span", { class: "chip ref" }, "Milestone") : null,
+          e.time ? h("span", { class: "chip" }, `${clock(hm(e.time))}, ${e.duration || 60} min`) : null,
+          e.end ? h("span", {}, "Until " + shortDate(e.end)) : null, e.who ? h("span", {}, e.who) : null,
+          e.where ? h("span", { html: inline(e.where) }) : null,
+          h("button", { class: "linkish write", onclick: ev => editEvent(ev.currentTarget.closest(".ev"), e) }, "Edit")),
+        e.notes ? h("div", { class: "muted", html: inline(e.notes) }) : null,
+        e.changed ? h("div", { class: "muted small" }, "Changed " + e.changed) : null))))))
+      : h("p", { class: "muted pad" }, "No events yet. Add the first one above.");
+  }
+  const body = scroll(page("cal-page", bar, form, grid), sheet);
+  frame("Calendar", "Get the .ics file and open it to add these dates to Google or Apple Calendar", body,
+    h("a", { class: "btn", href: LIVE ? `/api/calendar.ics?p=${encodeURIComponent(P)}` : `${P}.ics`, download: `${P}.ics` }, "Get .ics file"));
+  sheet.addEventListener("keydown", e => { if (e.key === "Escape") { e.stopPropagation(); sheet.hidden = true; } });
+  if (location.search) return;
+  requestAnimationFrame(() => {
+    if (view === "agenda") { const now = $("#main .tl.now") || [...document.querySelectorAll("#main .tl:not(.past)")][0]; now?.scrollIntoView({ block: "start" }); }
+    if (view === "week") { const hrs = $("#main .cal-hours"), sc = $("#main .scroll"); if (hrs && sc) sc.scrollTop = Math.max(0, hrs.offsetTop - 8); }
+  });
+}
+
+function editEvent(box, e) {
+  editing = true;
+  const f = h("form", { class: "quick-add edit-form", onsubmit: async ev => {
+    ev.preventDefault(); if (needName()) return;
+    const data = Object.fromEntries(new FormData(ev.target));
+    if (data.duration) data.duration = Number(data.duration);
+    try { await api(`/api/calendar/${encodeURIComponent(e.id)}/edit`, changedOnly(data, e)); editing = false; await refresh(true); toast("Event changed"); }
+    catch (err) { toast(err.message); }
+  } },
+    h("label", { class: "dl" }, "From", h("input", { name: "start", type: "date", value: e.start, required: true })),
+    h("label", { class: "dl" }, "To", h("input", { name: "end", type: "date", value: e.end || "" })),
+    h("input", { name: "time", type: "time", value: e.time || "", "aria-label": "Time" }),
+    h("input", { name: "duration", type: "number", min: 5, max: 600, step: 5, value: e.duration || "", placeholder: "min", size: 4, "aria-label": "Minutes" }),
+    h("input", { name: "title", value: e.title, required: true, "aria-label": "What" }),
+    h("input", { name: "who", value: e.who || "", placeholder: "Who", "aria-label": "Who" }),
+    h("input", { name: "where", value: e.where || "", placeholder: "Where or call link", "aria-label": "Where" }),
+    h("input", { name: "notes", value: e.notes || "", placeholder: "Notes", "aria-label": "Notes" }),
+    h("button", { class: "btn primary" }, "Save"), h("button", { type: "button", class: "btn", onclick: () => { editing = false; render(); } }, "Cancel"));
+  box.replaceChildren(f);
+  f.querySelector("[name=title]").focus();
+}
+
+// ---------- whiteboard ----------
+// The board frame says when it is ready, answers "flushed" after saving, and asks to close on Escape.
+const boardReady = new WeakSet();
+const boardWaits = new Map();
+window.addEventListener("message", e => {
+  const fr = $("#main iframe.boardframe");
+  if (!fr || e.source !== fr.contentWindow || !e.data) return;
+  const want = (() => { try { return new URL(fr.src).origin; } catch { return ""; } })();
+  if (e.origin !== want) return;
+  if (e.data.type === "multaqa:ready") boardReady.add(e.source);
+  else if (e.data.type === "multaqa:flushed") { if (e.data.ok) boardForce($(".board-exit"), false); boardWaits.get(e.data.id)?.(!!e.data.ok); boardWaits.delete(e.data.id); }
+  else if (e.data.type === "multaqa:escape") $(".board-exit")?.click();
+});
+function boardFlush(win, origin, ms = 12000) {
+  return new Promise(res => {
+    const id = Math.random().toString(36).slice(2);
+    const t = setTimeout(() => { boardWaits.delete(id); res(false); }, ms);
+    boardWaits.set(id, ok => { clearTimeout(t); res(ok); });
+    win.postMessage({ type: "multaqa:flush", id }, origin);
+  });
+}
+// Leaving the board by any other way than Close (browser Back, a link, a typed address): same handshake.
+// Returns true when the route may change; false when the board kept the person here (and said why).
+let boardHolds = 0;   // handlers waiting on a board flush; rendering waits while any is
+async function boardLeaveOk() {
+  const fr = $("#main iframe.boardframe");
+  if (!fr || fr.dataset.leaving || !fr.contentWindow || !boardReady.has(fr.contentWindow)) return true;
+  const { slug, view } = parseHash();
+  const nm = slug && slug !== P ? null : view === "board" ? P : view.startsWith("board/") ? view.slice(6) : null;
+  if (nm !== null && boardUrl(nm) === fr.getAttribute("src")) return true;   // same board: nothing is leaving
+  const btn = $(".board-exit");
+  if (btn?.dataset.force) { boardForce(btn, false); return true; }   // "Close anyway" is for the very next attempt
+  const ok = await boardFlush(fr.contentWindow, new URL(fr.src).origin);
+  if (ok) { boardForce(btn, false); return true; }
+  boardForce(btn, true);
+  toast("The whiteboard hasn't saved your last change yet. Check the connection and try again, or close anyway.", true);
+  return false;
+}
+function boardForce(btn, on) {
+  if (!btn) return;
+  if (on) { btn.dataset.force = "1"; btn.lastChild.textContent = " Close anyway"; }
+  else if (btn.dataset.force) { delete btn.dataset.force; btn.lastChild.textContent = " Close"; }
+}
+function boardUrl(name) {
+  const base = location.hostname.endsWith(".ts.net") ? S.board_base_ts : S.board_base;
+  return base ? `${base}/?b=${encodeURIComponent(name)}` : "";
+}
+function viewBoard(name) {
+  const b = (S.boards || []).find(x => x.name === name);
+  if (!b) return frame("No such whiteboard", "", scroll(page("", h("p", { class: "muted" }, "Pick a whiteboard in the sidebar."))));
+  const url = LIVE ? boardUrl(name) : "";
+  document.body.classList.toggle("board-full", !!url);   // the whiteboard takes the whole screen
+  const shown = $("#main iframe.boardframe");
+  if (url && shown && shown.getAttribute("src") === url) return;   // a refresh must not reload the board (it would drop what's being typed)
+  if (url) {
+    // Full screen: only a thin bar with a clear way out, then the board.
+    const leave = () => { const f = $("#main iframe.boardframe"); if (f) f.dataset.leaving = "1"; if (viewBoard.came) history.back(); else location.hash = R("home"); };
+    // Close: the board finishes any edit and confirms everything reached the server before it goes away.
+    const exit = async () => {
+      const btn = $(".board-exit"), fr = $("#main iframe.boardframe");
+      if (btn?.dataset.force) { boardForce(btn, false); return leave(); }
+      if (!fr?.contentWindow || !boardReady.has(fr.contentWindow)) return leave();
+      btn.disabled = true; btn.lastChild.textContent = " Saving…";
+      const ok = await boardFlush(fr.contentWindow, new URL(url).origin);
+      if (ok) return leave();
+      btn.disabled = false; boardForce(btn, true);
+      toast("The whiteboard hasn't saved your last change yet. Check the connection and try again, or close anyway.", true);
+    };
+    $("#main").replaceChildren(
+      h("div", { class: "board-bar" },
+        h("button", { type: "button", class: "board-exit", onclick: exit, title: "Close the whiteboard (Esc)" },
+          h("span", { "aria-hidden": "true" }, "✕"), document.createTextNode(" Close")),
+        h("h1", { class: "board-title" }, b.title, h("span", { class: "board-proj" }, " · " + S.project.name)),
+        h("a", { class: "board-tab", href: url, target: "_blank", rel: "noopener", title: "Open the whiteboard in its own tab" }, "Open in a new tab")),
+      h("iframe", { class: "boardframe", src: url, title: "Whiteboard: " + b.title, allow: "fullscreen" }));
+  } else {
+    frame(b.title, LIVE ? (location.hostname.endsWith(".ts.net") ? "The whiteboard isn't shared over Tailscale yet: see the README." : "The whiteboard isn't running. Start the app without --no-board.") : "Read-only copy: the boards as text",
+      scroll(page("", h("div", { class: "doc md", html: md(STATIC ? (STATIC.p[P] || {}).board || "" : "") }))));
+  }
+}
+function viewNewBoard() {
+  const f = h("form", { class: "form-card", onsubmit: async e => {
+    e.preventDefault(); if (needName()) return;
+    try { const b = await api("/api/boards", Object.fromEntries(new FormData(e.target))); S = await loadState(); location.hash = R("board/" + b.name); }
+    catch (err) { toast(err.message); }
+  } },
+    h("label", {}, "Name", h("input", { name: "title", required: true, maxlength: 60, placeholder: "e.g. Garden layout" })),
+    h("div", { class: "form-actions" }, h("button", { class: "btn primary" }, "Create whiteboard"), h("a", { class: "btn", href: R("home") }, "Cancel")));
+  frame("New whiteboard in " + S.project.name, "", scroll(page("narrow", f)));
+  f.querySelector("input").focus();
+}
+
+// ---------- docs ----------
+async function viewDoc(path) {
+  const d = await api("/api/doc?path=" + encodeURIComponent(path));
+  const tools = h("span", { class: "write btn-row" },
+    h("button", { class: "btn", onclick: () => location.hash = R("edit/" + path) }, "Edit"),
+    h("button", { class: "btn", onclick: () => moveDoc(path) }, "Move or rename"));
+  frame(S.docs.find(x => x.path === path)?.title || path, "docs/" + path,
+    scroll(page("", h("div", { class: "edit-bar", id: "movebar" }), h("article", { class: "doc md", html: md(d.text) }))), tools);
+}
+function moveDoc(path) {
+  const inp = h("input", { value: path, size: 40, "aria-label": "New path" });
+  $("#movebar").replaceChildren(h("span", {}, "New path in docs/"), inp,
+    h("button", { class: "btn primary", onclick: async () => {
+      try { await api("/api/doc/move", { from: path, to: inp.value.trim() }); S = await loadState(); location.hash = R("doc/" + inp.value.trim()); }
+      catch (e) { toast(e.message); }
+    } }, "Move"), h("button", { class: "btn", onclick: render }, "Cancel"));
+  inp.focus();
+}
+// ---------- doc editor: Markdown on one side, the page on the other ----------
+const MDTOOLS = [
+  ["H1", "Heading 1", t => line(t, "# ")], ["H2", "Heading 2", t => line(t, "## ")], ["H3", "Heading 3", t => line(t, "### ")], null,
+  ["B", "Bold (⌘B)", t => wrap(t, "**", "**", "bold")], ["I", "Italic (⌘I)", t => wrap(t, "*", "*", "italic")],
+  ["S", "Strikethrough", t => wrap(t, "~~", "~~", "text")], ["</>", "Code", t => wrap(t, "`", "`", "code")], null,
+  ["•", "Bullet list", t => line(t, "- ")], ["1.", "Numbered list", t => line(t, "1. ")], ["☐", "Checklist", t => line(t, "- [ ] ")],
+  ["❝", "Quote", t => line(t, "> ")], null,
+  ["🔗", "Link (⌘K)", t => wrap(t, "[", "](https://)", "link text")], ["▦", "Table", t => insert(t, "\n| Column | Column |\n| --- | --- |\n| | |\n")],
+  ["{ }", "Code block", t => wrap(t, "\n```\n", "\n```\n", "code")], ["—", "Divider", t => insert(t, "\n---\n")],
+];
+function insert(ta, text, selFrom, selTo) {   // keeps the browser's undo (⌘Z) working
+  ta.focus();
+  if (!document.execCommand("insertText", false, text)) ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, "end");
+  if (selFrom != null) ta.setSelectionRange(selFrom, selTo);
+  ta.dispatchEvent(new Event("input"));
+}
+function wrap(ta, a, b, placeholder) {
+  const s = ta.selectionStart, e = ta.selectionEnd, sel = ta.value.slice(s, e) || placeholder;
+  insert(ta, a + sel + b, s + a.length, s + a.length + sel.length);
+}
+function line(ta, prefix) {   // toggle a prefix on every selected line
+  const v = ta.value, s = v.lastIndexOf("\n", ta.selectionStart - 1) + 1;
+  let e = v.indexOf("\n", ta.selectionEnd); if (e < 0) e = v.length;
+  const lines = v.slice(s, e).split("\n");
+  const strip = l => l.replace(/^(#{1,6} |[-*] \[[ x]\] |[-*] |\d+\. |> )/, "");
+  const on = lines.every(l => l.startsWith(prefix));
+  const out = lines.map((l, k) => on ? l.slice(prefix.length) : (prefix === "1. " ? `${k + 1}. ` : prefix) + strip(l)).join("\n");
+  ta.setSelectionRange(s, e); insert(ta, out, s, s + out.length);
+}
+function continueList(ta, e) {   // Enter inside a list starts the next item; on an empty item it ends the list
+  const v = ta.value, s = v.lastIndexOf("\n", ta.selectionStart - 1) + 1, cur = v.slice(s, ta.selectionStart);
+  const m = cur.match(/^(\s*)([-*] \[[ x]\] |[-*] |(\d+)\. |> )/);
+  if (!m || ta.selectionStart !== ta.selectionEnd) return;
+  e.preventDefault();
+  if (cur.trim() === m[2].trim()) { ta.setSelectionRange(s, ta.selectionStart); insert(ta, ""); return; }
+  const next = m[3] ? `${+m[3] + 1}. ` : m[2].replace("[x]", "[ ]");
+  insert(ta, "\n" + m[1] + next);
+}
+const draftKey = path => `multaqa-draft:${P}:${path || "new"}`;
+
+async function viewEdit(path) {
+  const G = path === "@guide";   // the project's CLAUDE.md
+  const load = () => G ? api("/api/guide") : api("/api/doc?path=" + encodeURIComponent(path));
+  const d = path ? await load() : { text: "# New doc\n\n", mtime: null };
+  if (G && !d.text) d.text = "# " + (S.project?.name || "") + ": notes for AIs\n\n";
+  editing = true;
+  let base = d.mtime, savedText = d.text, theirs = null;
+  const pathIn = h("input", { value: path || "notes/new-doc.md", size: 30, disabled: !!path, "aria-label": "Path in docs/" });
+  const ta = h("textarea", { class: "md-src", spellcheck: "true", "aria-label": "Markdown", dir: "auto" });
+  // a draft remembers which saved version it started from, so an old draft never quietly replaces newer text
+  let draft = null, stale = false;
+  try { const raw = localStorage.getItem(draftKey(path)); draft = raw && (raw.startsWith("{") ? JSON.parse(raw) : { text: raw, base: null }); } catch { draft = null; }
+  if (draft && draft.text !== d.text) { ta.value = draft.text; stale = path && String(draft.base) !== String(d.mtime); }
+  else { draft = null; ta.value = d.text; }
+  const proj = P;
+  const preview = h("article", { class: "doc md md-preview", "aria-label": "Preview" });
+  const status = h("span", { class: "ed-status" });
+  const banner = h("div", { class: "ed-banner", hidden: true });
+  const dirty = () => ta.value !== savedText;
+  const words = () => (ta.value.match(/\S+/g) || []).length;
+  let saving = false, autoT = 0;
+  const auto = () => path && !stale && localStorage.getItem("multaqa-autosave") !== "off";
+  const showStatus = () => {
+    status.textContent = `${saving ? "Saving…" : dirty() ? (stale ? "Older draft: autosave paused" : auto() ? "Kept on this device · saving soon" : "Unsaved changes (kept on this device)") : "Saved"} · ${words()} words`;
+    status.classList.toggle("warn", dirty() && !auto() && !saving);
+  };
+  let raf = 0;
+  const upd = (e) => {
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(() => { preview.innerHTML = md(ta.value); showStatus(); });
+    if (dirty()) localStorage.setItem(draftKey(path), JSON.stringify({ text: ta.value, base })); else localStorage.removeItem(draftKey(path));
+    clearTimeout(autoT);
+    if (e && auto() && dirty()) autoT = setTimeout(() => save(true), 1500);   // only after real typing
+  };
+  ta.addEventListener("input", upd); upd();
+  if (draft) {   // the most important message in the editor: a banner, not a toast
+    banner.replaceChildren(h("span", {}, stale
+      ? "Your unsaved draft from last time is back, but someone changed this doc since. Autosave is paused: check it, then Save (⌘S) to use your draft."
+      : "Your unsaved draft from last time is back."),
+      h("button", { class: "btn", onclick: () => { ta.value = d.text; savedText = d.text; stale = false; localStorage.removeItem(draftKey(path)); banner.hidden = true; upd(); } }, "Throw the draft away"),
+      h("button", { class: "btn", onclick: () => { banner.hidden = true; } }, "Keep it"));
+    banner.hidden = false;
+  }
+
+  // scroll the preview to the block that sits at the top of the text
+  const lineH = () => parseFloat(getComputedStyle(ta).lineHeight) || 22;
+  ta.addEventListener("scroll", () => {
+    if (!grid.classList.contains("split")) return;
+    const top = Math.floor(ta.scrollTop / lineH());
+    const blocks = [...preview.querySelectorAll("[data-l]")];
+    const b = blocks.filter(x => +x.dataset.l <= top).pop();
+    if (b) preview.parentElement.scrollTop = b.offsetTop - preview.offsetTop - 8;
+  });
+
+  const save = async (quiet) => {
+    if (P !== proj || !document.body.contains(ta)) { clearTimeout(autoT); return false; }   // editor closed or project changed
+    if (quiet === true ? !dirty() || saving || !auto() : needName()) return false;
+    if (saving) return false;
+    const p = path || pathIn.value.trim(), sent = ta.value;
+    saving = true; showStatus();
+    try {
+      const r = G ? await api("/api/guide", { text: sent, base_mtime: base }) : await api("/api/doc", { path: p, text: sent, base_mtime: base });
+      base = r.mtime; stale = false;
+      if (ta.value === sent) { savedText = r.text; if (ta.value !== r.text) ta.value = r.text; localStorage.removeItem(draftKey(path)); }
+      else savedText = sent === r.text ? r.text : savedText;   // they kept typing: the rest goes in the next save
+      saving = false; banner.hidden = true; showStatus(); if (quiet !== true) toast("Saved");
+      if (dirty() && auto()) { clearTimeout(autoT); autoT = setTimeout(() => save(true), 1500); }
+      if (!path) { editing = false; S = await loadState(); location.hash = R("edit/" + p); }
+      return true;
+    } catch (e) {
+      saving = false; showStatus();
+      if (/changed this doc/.test(e.message)) { await checkRemote(true); } else toast(quiet === true ? "Autosave failed: " + e.message + " Your text is kept on this device." : e.message);
+      return false;
+    }
+  };
+  edState.flush = () => { if (editing && auto() && dirty()) { clearTimeout(autoT); save(true); } };
+  edState.save = save; edState.path = path; edState.dirty = dirty;
+  ta.addEventListener("keydown", e => {
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && e.key === "s") { e.preventDefault(); save(); }
+    else if (mod && e.key === "b") { e.preventDefault(); wrap(ta, "**", "**", "bold"); }
+    else if (mod && e.key === "i") { e.preventDefault(); wrap(ta, "*", "*", "italic"); }
+    else if (mod && e.key === "k") { e.preventDefault(); e.stopPropagation(); wrap(ta, "[", "](https://)", "link text"); }
+    else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) continueList(ta, e);
+    else if (e.key === "Tab" && /^\s*([-*]|\d+\.) /.test(ta.value.slice(ta.value.lastIndexOf("\n", ta.selectionStart - 1) + 1))) {
+      e.preventDefault(); const s0 = ta.value.lastIndexOf("\n", ta.selectionStart - 1) + 1, pos = ta.selectionStart;
+      ta.setSelectionRange(s0, s0);
+      if (e.shiftKey) { if (ta.value.startsWith("  ", s0)) { ta.setSelectionRange(s0, s0 + 2); insert(ta, ""); ta.setSelectionRange(pos - 2, pos - 2); } else ta.setSelectionRange(pos, pos); }
+      else { insert(ta, "  "); ta.setSelectionRange(pos + 2, pos + 2); }
+    }
+  });
+
+  // someone (or the AI) changed the doc while it's open
+  async function checkRemote(force) {
+    if (!path || !document.body.contains(ta)) return;
+    const r = await load().catch(() => null);
+    if (!r || r.mtime === base) return;
+    if (!dirty() && !force) {
+      const at = ta.selectionStart; ta.value = r.text; savedText = r.text; base = r.mtime; ta.setSelectionRange(at, at); upd();
+      toast("Updated with the latest changes"); flash(preview); return;
+    }
+    theirs = r; stale = true; clearTimeout(autoT); showStatus();   // no autosave until they choose
+    let peek = false;
+    const peekBtn = h("button", { class: "btn", onclick: () => {
+      peek = !peek; preview.innerHTML = md(peek ? theirs.text : ta.value); preview.classList.toggle("theirs", peek);
+      peekBtn.textContent = peek ? "Back to mine" : "See their version";
+      if (peek && grid.classList.contains("write")) setMode("split");
+    } }, "See their version");
+    banner.replaceChildren(h("span", {}, "Someone changed this doc while you were editing. Autosave is paused until you choose."), peekBtn,
+      h("button", { class: "btn", onclick: () => {
+        const mine = ta.value;
+        localStorage.setItem(`multaqa-replaced:${P}:${path}`, mine);   // your text isn't thrown away
+        navigator.clipboard?.writeText(mine).catch(() => {});
+        ta.value = theirs.text; savedText = theirs.text; base = theirs.mtime; stale = false; banner.hidden = true; upd(); flash(preview);
+        toast("Now showing their version. Your text is copied, so you can paste parts of it back.");
+      } }, "Use theirs"),
+      h("button", { class: "btn", onclick: () => {
+        base = theirs.mtime; banner.hidden = true; preview.innerHTML = md(ta.value); preview.classList.remove("theirs");
+        stale = true; showStatus();
+        toast("Keeping yours. Autosave stays paused: press Save (⌘S) to replace their version.");
+      } }, "Keep mine"));
+    banner.hidden = false;
+  }
+  edState.check = checkRemote;
+  const poll = setInterval(() => document.body.contains(ta) ? checkRemote(false) : clearInterval(poll), 4000);
+
+  const modes = ["write", "split", "preview"];
+  const grid = h("div", { class: "ed-grid split" }, h("div", { class: "ed-pane src" }, ta), h("div", { class: "ed-pane out" }, preview));
+  const setMode = m => { modes.forEach(x => grid.classList.toggle(x, x === m)); seg.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.m === m))); localStorage.setItem("multaqa-edmode", m); };
+  const seg = h("div", { class: "seg", role: "group", "aria-label": "View" },
+    ["Write", "Split", "Preview"].map((t, k) => h("button", { type: "button", "data-m": modes[k], onclick: () => setMode(modes[k]) }, t)));
+  setMode(matchMedia("(max-width: 760px)").matches && localStorage.getItem("multaqa-edmode") === "split" ? "write" : localStorage.getItem("multaqa-edmode") || "split");
+  const bar = h("div", { class: "ed-bar" },
+    h("div", { class: "ed-toolbar", role: "toolbar", "aria-label": "Formatting" },
+      MDTOOLS.map(t => t ? h("button", { type: "button", class: "tb", title: t[1], "aria-label": t[1], onmousedown: e => e.preventDefault(), onclick: () => t[2](ta) }, t[0]) : h("span", { class: "tb-sep" }))),
+    path ? h("label", { class: "autosave", title: "Save to Multaqa 1.5 s after you stop typing. Your text is always kept on this device too." },
+      h("input", { type: "checkbox", checked: auto(), onchange: e => { localStorage.setItem("multaqa-autosave", e.target.checked ? "on" : "off"); upd(); } }), "Autosave") : "",
+    seg);
+  const cancel = async () => {
+    if (dirty() && auto()) { clearTimeout(autoT); if (!(await save(true)) && dirty() && !confirmLeave()) return; }   // autosave on: save, then close
+    else if (dirty() && !confirm("Close and throw away your unsaved changes? They aren't saved anywhere.")) return;
+    clearTimeout(autoT);
+    editing = false; localStorage.removeItem(draftKey(path)); location.hash = G ? R("home") : path ? R("doc/" + path) : R("home");
+  };
+  frame(G ? "AI guide" : path ? (S.docs.find(x => x.path === path)?.title || path) : "New doc",
+    G ? "CLAUDE.md: what every AI reads first in this project. Keep it short." : path ? "docs/" + path : "Write in Markdown; the page shows beside it",
+    h("div", { class: "editor" },
+      path ? null : h("div", { class: "edit-bar" }, h("span", {}, "docs/"), pathIn, h("span", { class: "muted" }, "Use / for folders, like plan/week-1.md")),
+      bar, banner, grid),
+    h("span", { class: "btn-row" }, status, S.ai && LIVE ? h("button", { class: "btn ai-mini", onclick: () => openAI("") }, "✦ Ask AI") : null,
+      h("button", { class: "btn", onclick: cancel }, path ? "Close" : "Cancel"), h("button", { class: "btn primary", onclick: save }, "Save")));
+  ta.focus(); ta.setSelectionRange(0, 0);
+}
+const edState = {};
+document.addEventListener("visibilitychange", () => { if (document.hidden) edState.flush?.(); });
+addEventListener("pagehide", () => edState.flush?.());
+function confirmLeave() { return window.confirm("You have unsaved changes. Leave without saving?"); }
+function flash(el) { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); }
+window.addEventListener("beforeunload", e => { if (editing && edState.dirty && edState.dirty()) { e.preventDefault(); e.returnValue = ""; } });
+
+async function viewHistory(name) {
+  const d = await api("/api/history?name=" + encodeURIComponent(name));
+  frame("Chat with Claude", name.replace(/\.md$/, ""), scroll(page("", h("article", { class: "doc md", html: md(d.text) }))));
+}
+
+// ---------- search ----------
+function hl(text, q) {   // escaped text with the query marked
+  const e = esc(text), qe = esc(q);
+  if (!qe) return e;
+  return e.replace(new RegExp(qe.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), m => `<mark>${m}</mark>`);
+}
+function snippet(text, q) {
+  const i = Math.max(0, text.toLowerCase().indexOf(q.toLowerCase()));
+  const s = Math.max(0, i - 60);
+  return (s ? "…" : "") + text.slice(s, s + 220).replace(/\s+/g, " ") + (text.length > s + 220 ? "…" : "");
+}
+async function viewSearch(q, all) {
+  q = q.trim();
+  const scope = all ? "all projects" : S.project.name;
+  frame("Search", `Searching ${scope}…`, scroll(page("", h("p", { class: "muted pad" }, h("span", { class: "shimmer" }, "Searching…")))));
+  // one request: the server searches messages, TODO, docs, calendar and whiteboards (Arabic marks ignored)
+  const hits = q ? await api(`/api/search?q=${encodeURIComponent(q)}&n=60` + (all ? "&p=*" : "")).catch(() => []) : [];
+  const where = x => {
+    if (all) {   // links into the hit's own project
+      const keep = P; P = x.project;
+      try { const w = whereIn(x); return { ...w, kind: (S.projects.find(p => p.slug === x.project)?.name || x.project) + " · " + w.kind }; }
+      finally { P = keep; }
+    }
+    return whereIn(x);
+  };
+  const whereIn = x => {
+    const ch = (x.where.match(/^#([^ ]+)/) || [])[1];
+    if (x.kind === "message") return { kind: "#" + (x.channel || ch), href: x.id != null ? RQ("m=" + x.id, "c/" + (x.channel || ch)) : R("c/" + (x.channel || ch)) };
+    if (x.kind === "todo") return { kind: "TODO", href: RQ("t=" + x.where, "todo") };
+    if (x.kind === "doc") return { kind: "Doc", href: R("doc/" + x.where) };
+    if (x.kind === "event") return { kind: "Calendar", href: R("cal") };
+    const b = x.where.split(" ")[0];
+    return { kind: "Whiteboard", href: b === P ? R("board") : R("board/" + b) };
+  };
+  const found = hits.map(x => ({ ...where(x), by: x.at ? dayLabel(day(x.at)) : "", text: x.snippet }));
+  const body = scroll(page("", found.length ? h("ul", { class: "results" }, found.map(f => h("li", {}, h("a", { href: f.href },
+      h("div", { class: "r-meta" }, h("span", { class: "chip" }, f.kind), h("span", {}, f.by)), h("div", { html: hl(snippet(f.text, q), q) })))))
+    : h("p", { class: "muted pad" }, q ? `Nothing in ${scope} matches “${q}”.` : "Type in the search box at the top and press Enter.")));
+  frame("Search", `${found.length} ${found.length === 1 ? "result" : "results"} for “${q}” in ${scope}`, body);
+}
+
+// ---------- colors: presets or your own, saved in this browser ----------
+const PRESETS = [
+  { name: "Emerald", side: "#124a33", action: "#1f7a54", accent: "#c99a2e" },
+  { name: "Night", side: "#1c2230", action: "#3b6fd8", accent: "#e0a93b" },
+  { name: "Plum", side: "#3f1d3a", action: "#8a3f7f", accent: "#e8a33d" },
+  { name: "Ocean", side: "#0f3b57", action: "#1c7aa8", accent: "#f2b544" },
+  { name: "Clay", side: "#5a2e22", action: "#a44d2f", accent: "#d9a441" },
+  { name: "Slate", side: "#2f3a40", action: "#3e7c74", accent: "#c7a052" },
+  { name: "Rose", side: "#6b2737", action: "#b0405a", accent: "#e7b04c" },
+  { name: "Light", side: "#e9e4d6", action: "#1f7a54", accent: "#c99a2e" },
+];
+function lum(hex) {   // relative luminance, to keep sidebar text readable on any colour
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(v => v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+  return .2126 * r + .7152 * g + .0722 * b;
+}
+const HEX = /^#[0-9a-f]{6}$/i;
+function applyColors(c) {
+  const st = document.documentElement.style;
+  const names = ["--on-action", "--deep", "--deeper", "--emerald", "--gold", "--goldtext", "--gold-soft", "--side-ink", "--side-mute", "--side-hover"];
+  names.forEach(n => st.removeProperty(n));
+  document.body.classList.remove("light-side");
+  if (!c || !HEX.test(c.side) || !HEX.test(c.action) || !HEX.test(c.accent)) return;
+  const light = lum(c.side) > .45;
+  st.setProperty("--deep", c.side);
+  st.setProperty("--deeper", `color-mix(in srgb, ${c.side}, #000 ${light ? 8 : 28}%)`);
+  st.setProperty("--emerald", c.action);
+  st.setProperty("--on-action", lum(c.action) > .5 ? "#13201a" : "#ffffff");   // readable text on buttons in that colour
+  st.setProperty("--gold", c.accent);
+  st.setProperty("--goldtext", `color-mix(in srgb, ${c.accent}, #000 42%)`);
+  st.setProperty("--gold-soft", `color-mix(in srgb, ${c.accent} 22%, var(--paper))`);
+  if (light) {
+    document.body.classList.add("light-side");
+    st.setProperty("--side-ink", "#1d2a24"); st.setProperty("--side-mute", "#4f5d56"); st.setProperty("--side-hover", "rgba(0,0,0,.06)");
+  }
+}
+const SHAPES = [["star", "Star"], ["circle", "Circle"], ["rounded", "Rounded"], ["square", "Square"]];
+function savedShape() { const s = localStorage.getItem("multaqa-shape"); return SHAPES.some(x => x[0] === s) ? s : "star"; }
+function applyShape() { for (const [k] of SHAPES) document.body.classList.toggle("shape-" + k, savedShape() === k); }
+applyShape();
+function savedColors() {
+  try {
+    const c = JSON.parse(localStorage.getItem("multaqa-colors") || "null");
+    if (c && LEGACY && c.name === LEGACY.theme) c.name = "Emerald";   // a saved choice under the old name still selects it
+    return c;
+  } catch { return null; }
+}
+function colorMenu() {
+  const old = document.querySelector(".color-pop");
+  if (old) { old.remove(); return; }
+  const cur = savedColors() || PRESETS[0];
+  const pickers = {};
+  const set = c => { localStorage.setItem("multaqa-colors", JSON.stringify(c)); applyColors(c); for (const k in pickers) pickers[k].value = c[k];
+    pop.querySelectorAll(".swatch").forEach(b => b.classList.toggle("on", b.dataset.name === c.name)); };
+  const pick = (key, label) => {
+    const inp = h("input", { type: "color", value: cur[key], "aria-label": label });
+    inp.addEventListener("input", () => { const c = { ...(savedColors() || PRESETS[0]), [key]: inp.value, name: "Custom" }; set(c); });
+    pickers[key] = inp;
+    return h("label", { class: "pick" }, label, inp);
+  };
+  const pop = h("div", { class: "color-pop", role: "dialog", "aria-label": "Colors" },
+    h("h2", {}, "Colors"),
+    h("div", { class: "swatches" }, PRESETS.map(p => {
+      const sw = h("i"); sw.style.background = `linear-gradient(135deg, ${p.side} 0 55%, ${p.action} 55% 80%, ${p.accent} 80%)`;
+      return h("button", { type: "button", class: "swatch" + (cur.name === p.name ? " on" : ""), "data-name": p.name, onclick: () => set({ ...p }) }, sw, p.name);
+    })),
+    h("h3", {}, "Project buttons"),
+    h("div", { class: "shapes" }, SHAPES.map(([key, label]) => h("button", {
+      type: "button", class: "shape-btn" + (savedShape() === key ? " on" : ""), "data-shape": key, "aria-pressed": String(savedShape() === key),
+      onclick: e => { localStorage.setItem("multaqa-shape", key); applyShape();
+        pop.querySelectorAll(".shape-btn").forEach(b => { b.classList.toggle("on", b === e.currentTarget); b.setAttribute("aria-pressed", String(b === e.currentTarget)); }); },
+    }, h("span", { class: "mark shape-" + key }), label))),
+    h("h3", {}, "Your own"),
+    pick("side", "Sidebar and top bar"), pick("action", "Buttons and links"), pick("accent", "Highlights and badges"),
+    h("div", { class: "row-end" }, h("small", {}, "Saved in this browser only"),
+      h("button", { type: "button", class: "btn", onclick: () => { localStorage.removeItem("multaqa-colors"); localStorage.removeItem("multaqa-shape"); applyColors(null); applyShape(); pop.remove(); } }, "Reset")));
+  document.body.append(pop);
+  const close = e => { if (!pop.contains(e.target) && e.target.id !== "colors") { pop.remove(); document.removeEventListener("pointerdown", close); } };
+  setTimeout(() => document.addEventListener("pointerdown", close), 0);
+  pop.addEventListener("keydown", e => { if (e.key === "Escape") { pop.remove(); $("#colors").focus(); } });
+  pop.querySelector("button").focus();
+}
+
+// ---------- refresh ----------
+async function refresh(force) {
+  if (LIVE && !force) {
+    const v = await api("/api/version").catch(() => null);
+    if (!v || v.version === S.version) return;
+    // someone is typing (or editing a doc): update the sidebar counts now, the page when they leave the field
+    if (editing || typingNow()) { S = await loadState(); drawNav(); drawRail(); if (!editing || !parseHash().view.startsWith("edit")) pendingRender = true; return; }
+  }
+  S = await loadState();
+  await render();
+}
+
+async function init() {
+  const theme = localStorage.getItem("multaqa-theme");
+  if (theme === "dark" || (!theme && matchMedia("(prefers-color-scheme: dark)").matches)) document.documentElement.classList.add("dark");
+  applyColors(savedColors());
+  const setNav = window.setNav = open => {
+    const was = document.body.classList.contains("nav-open");
+    document.body.classList.toggle("nav-open", open); $("#menu").setAttribute("aria-expanded", String(open));
+    if (open && !was) setTimeout(() => ($("#side .on") || $("#side a, #side button"))?.focus({ preventScroll: true }), 50);
+    if (!open && was && document.activeElement?.closest("#side, #rail")) $("#menu").focus();
+  };
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    if (document.body.classList.contains("nav-open")) setNav(false);
+    else if (document.body.classList.contains("board-full")) $(".board-exit")?.click();
+  });
+  $("#menu").addEventListener("click", () => setNav(!document.body.classList.contains("nav-open")));
+  $("#scrim").addEventListener("click", () => setNav(false));
+  window.addEventListener("hashchange", () => setNav(false));
+  $("#colors").addEventListener("click", colorMenu);
+  $("#theme").addEventListener("click", () => {
+    const dark = document.documentElement.classList.toggle("dark");
+    localStorage.setItem("multaqa-theme", dark ? "dark" : "light");
+  });
+  if (!LIVE) {
+    document.body.classList.add("ro");
+    $("#mode").textContent = "Read-only";
+    $("#me").closest("label").style.display = "none";
+    $("#syncbox").style.display = "none";
+    STATIC = await (await fetch("data.json", { cache: "no-store" })).json();
+    if (STATIC.built) STATIC = shiftDates(STATIC, daysSince(STATIC.built, localISO()));
+  }
+  const projects = await api("/api/projects");
+  const fromHash = parseHash().slug;
+  P = projects.some(p => p.slug === fromHash) ? fromHash
+    : projects.some(p => p.slug === localStorage.getItem("multaqa-project")) ? localStorage.getItem("multaqa-project") : (projects[0] || { slug: "" }).slug;
+  if (fromHash && !projects.some(p => p.slug === fromHash) && !["new-project", "spaces"].includes(parseHash().view)) history.replaceState(null, "", location.pathname + location.search + "#/");   // unknown project: home
+
+  $("#me").value = localStorage.getItem("multaqa-me") || "";
+  $("#me").addEventListener("change", () => { localStorage.setItem("multaqa-me", me()); render(); });
+  $("#q").addEventListener("keydown", e => { if (e.key === "Enter") location.hash = atHome() ? "#/search-all/" + encodeURIComponent($("#q").value) : R("search/" + encodeURIComponent($("#q").value)); });
+  document.addEventListener("keydown", e => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#q").focus(); $("#q").select(); }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j" && S.ai && LIVE) { e.preventDefault(); toggleAI(); }
+  });
+  $("#ai-btn").addEventListener("click", toggleAI);
+  $("#sync").addEventListener("click", async () => {
+    const b = $("#sync"); b.disabled = true; b.textContent = "Syncing…";
+    try { const r = await api("/api/sync", {}); toast(r.message); await refresh(true); }
+    catch (e) { toast(e.message); }
+    finally { b.disabled = false; b.textContent = "Sync with GitHub"; }
+  });
+  let restoringHash = false;
+  window.addEventListener("hashchange", async e => {
+    if (restoringHash) { restoringHash = false; return; }
+    if ($("#main iframe.boardframe")) {
+      const started = location.hash;
+      boardHolds++;   // keep the board on screen (no re-render) until it has saved
+      let ok = true;
+      try { ok = await boardLeaveOk(); } finally { boardHolds--; }
+      if (location.hash !== started) return;   // the person moved on meanwhile (Back): the newer change handles it
+      if (!ok) {
+        const back = (e.oldURL || "").split("#")[1] ? "#" + e.oldURL.split("#")[1] : "#/";
+        if (location.hash !== back) { restoringHash = true; location.hash = back; }
+        return;
+      }
+    }
+    viewBoard.came = !!(e.oldURL && e.oldURL.includes("#/"));   // came from another page of Multaqa: Close goes back to it
+    edState.flush?.();   // leaving the editor by any link: send the pending autosave first
+    editing = false; replyTo = null;
+    if (location.search) history.replaceState(null, "", location.pathname + location.hash);
+    render();
+    if (document.body.classList.contains("ai-open")) drawAI();   // the AI follows the page you're on
+  });
+  S = await loadState();
+  $("#ai-btn").hidden = atHome() || !(S.ai && LIVE);
+  if (LIVE) { drawAbout(); setInterval(drawAbout, 60 * 1000); }
+  await render();
+  if (LIVE) setInterval(() => refresh(false).catch(() => {}), 4000);
+  if (LIVE) phoneGestures();
+  if (window.visualViewport) {   // the app always fills exactly the part of the screen above the phone keyboard
+    let raf = 0, lastH = 0, shift = 0;
+    const root = document.documentElement.style;
+    const apply = () => {
+      raf = 0;
+      const zoomed = visualViewport.scale > 1.01;   // pinch zoom: leave the page alone so it can be panned
+      const hgt = Math.round(zoomed ? innerHeight : visualViewport.height);
+      // iOS pushes the page up for the keyboard. Measure where the app really is and line its top up with
+      // the top of what's visible (works however Safari moved it, also for a box inside the whiteboard).
+      const want = zoomed ? 0 : visualViewport.offsetTop;
+      const next = zoomed ? 0 : Math.round(shift + want - document.body.getBoundingClientRect().top);
+      if (next !== shift) { shift = next; root.setProperty("--vvtop", shift + "px"); }
+      if (hgt !== lastH) {
+        // lists that were showing their newest line keep showing it while the keyboard slides
+        const pinned = [...document.querySelectorAll("#main .scroll, .ai-log")].filter(el => el.scrollHeight - el.scrollTop - el.clientHeight < 48);
+        root.setProperty("--vvh", hgt + "px");
+        lastH = hgt;
+        for (const el of pinned) el.scrollTop = el.scrollHeight;
+      }
+    };
+    const vv = () => { if (!raf) raf = requestAnimationFrame(apply); };
+    visualViewport.addEventListener("resize", vv);
+    visualViewport.addEventListener("scroll", vv);
+    window.addEventListener("scroll", vv, { passive: true });
+    // the keyboard slides for about a third of a second and Safari doesn't always report the end: check again
+    const settle = () => [0, 120, 320, 600].forEach(ms => setTimeout(vv, ms));
+    document.addEventListener("focusin", settle); document.addEventListener("focusout", settle);
+    apply();
+  }
+  document.addEventListener("focusout", () => setTimeout(() => { if (pendingRender && !typingNow() && !editingDoc()) render(); }, 400));
+}
+const editingDoc = () => editing && /^(edit\/|newdoc|guide)/.test(parseHash().view);
+init().catch(e => {   // e.g. the Mac is asleep, or Tailscale is off on this phone
+  $("#main").replaceChildren(h("div", { class: "page pad" },
+    h("h1", {}, "Can't reach Multaqa"),
+    h("p", {}, "The computer that runs Multaqa didn't answer. Check that it's awake and that Tailscale is on, on this device and on that computer."),
+    h("p", { class: "muted" }, String(e.message || e)),
+    h("button", { type: "button", class: "btn primary", onclick: () => location.reload() }, "Try again")));
+});
+
+// ---------- Ask AI: a side panel that runs Claude on this computer with Multaqa's tools only ----------
+const AI = { busy: false, ctl: null, pending: [] };
+const aiKey = () => `multaqa-ai:${P}`;
+function aiConv() {
+  let c; try { c = JSON.parse(localStorage.getItem(aiKey())) || { items: [] }; } catch { c = { items: [] }; }
+  if (!AI.busy) for (const it of c.items) for (const s of it.parts || it.steps || []) if ((s.k === "s" || !s.k) && (s.state || "run") === "run") s.state = "stop";
+  return c;
+}
+function aiSave(c) { c.items = c.items.slice(-40); localStorage.setItem(aiKey(), JSON.stringify(c)); }
+function aiPage() {
+  const { view } = parseHash();
+  if (view === "guide") return "the project's AI guide, CLAUDE.md (read_project_guide / update_project_guide; it is open in their editor)";
+  if (view.startsWith("edit/")) return `the doc with path "${view.slice(5)}" (give the doc tools this path; it is open in their editor)`;
+  if (view.startsWith("doc/")) return `the doc with path "${view.slice(4)}" (give the doc tools this path)`;
+  if (view.startsWith("c/")) return `the channel #${view.slice(2)}`;
+  if (view.startsWith("board/")) return `the whiteboard ${view.slice(6)}`;
+  if (view === "board") return `the main whiteboard`;
+  return { todo: "the TODO list", cal: "the calendar", files: "the files", home: "the project overview" }[view] || "";
+}
+function aiHere() {
+  const { view } = parseHash();
+  const doc = view.match(/^(?:edit|doc)\/(.+)/);
+  if (doc) return { label: (S.docs.find(x => x.path === doc[1])?.title || doc[1]), kind: "doc" };
+  if (view === "guide") return { label: "AI guide", kind: "doc" };
+  if (view.startsWith("c/")) return { label: "#" + view.slice(2), kind: "channel" };
+  if (view.startsWith("board")) return { label: "Whiteboard", kind: "board" };
+  return { label: S.project?.name || "", kind: view === "todo" ? "todo" : view === "cal" ? "cal" : "project" };
+}
+const AI_SUGGEST = {
+  doc: ["Fix spelling and grammar", "Make it shorter and clearer", "Add a short summary at the top", "Turn the next steps into a checklist"],
+  channel: ["Summarise this channel", "What was decided here?", "Draft a reply to the last message"],
+  board: ["Describe what's on this board", "Add a sticky for each open TODO item"],
+  todo: ["What's most urgent?", "What's on my plate?", "Which items have no owner?"],
+  cal: ["What's coming up this week?", "Schedule a 30-minute call tomorrow at 4"],
+  project: ["Catch me up on this project", "What's on my plate?", "What needs a decision?"],
+};
+function stepText(name, i = {}) {
+  const ch = i.channel ? " #" + i.channel : "", doc = i.path ? " docs/" + i.path : "";
+  const map = {
+    list_projects: "Looking at the projects", search: `Searching for “${i.query || ""}”`, read_project_guide: "Reading the project guide",
+    update_project_guide: "Updating the project guide (CLAUDE.md)", catch_up: "Catching up on the project", list_channels: "Looking at the channels",
+    read_channel: "Reading" + ch, post_message: "Posting in" + ch, react: `Reacting ${i.emoji || ""}`, create_channel: "Creating #" + (i.name || ""),
+    list_todo: "Looking at the TODO list", add_todo: "Adding a TODO item", edit_todo: "Changing TODO " + (i.id || ""),
+    comment_todo: "Commenting on " + (i.id || ""), set_todo_done: "Updating " + (i.id || ""),
+    list_events: "Looking at the calendar", schedule_meeting: "Scheduling " + (i.title || "a meeting"), add_event: "Adding " + (i.title || "an event"),
+    edit_event: "Changing an event", list_docs: "Looking at the docs", read_doc: "Reading" + doc, create_doc: "Writing a new doc" + doc,
+    append_to_doc: "Adding to" + doc, edit_doc: "Editing" + doc, rewrite_doc: "Rewriting" + doc,
+    list_whiteboards: "Looking at the whiteboards", read_whiteboard: "Looking at the whiteboard", create_whiteboard: "Creating a whiteboard",
+    add_to_whiteboard: "Adding to the whiteboard", edit_whiteboard_item: "Changing a whiteboard item", create_project: "Creating a project",
+    sync: "Syncing with GitHub",
+  };
+  return map[name] || name.replace(/_/g, " ");
+}
+
+function aiPanel() {
+  let el = $("#ai");
+  if (el) return el;
+  el = h("aside", { id: "ai", "aria-label": "Ask AI", tabindex: "-1" });
+  $("#body").append(el);
+  return el;
+}
+function openAI(prefill) {
+  if (!LIVE) { toast(READ_ONLY); return; }
+  if (atHome() || document.body.classList.contains("board-full")) return;   // the AI works inside a project page
+  const fresh = !$("#ai");
+  if (fresh) { drawAI(); void aiPanel().offsetWidth; }   // drawn off screen first, so it slides in instead of popping up
+  document.body.classList.add("ai-open");
+  $("#ai-btn")?.setAttribute("aria-expanded", "true");
+  if (!fresh) drawAI();
+  const inp = $("#ai-in");
+  if (!inp) return;
+  if (prefill) inp.value = prefill;
+  if (!coarse.matches) inp.focus();
+  else if (prefill) setTimeout(() => inp.focus({ preventScroll: true }), 340);   // after the slide, so the keyboard doesn't fight it
+  else $("#ai")?.focus({ preventScroll: true });
+}
+function closeAI() { document.body.classList.remove("ai-open"); $("#ai-btn")?.setAttribute("aria-expanded", "false"); $("#ai-btn")?.focus(); }
+function toggleAI() { document.body.classList.contains("ai-open") ? closeAI() : openAI(""); }
+
+// An answer is a list of parts in the order they happened: text (growing as it is written) and steps.
+const AI_WRITES = /^(post_message|react|create_channel|add_todo|edit_todo|comment_todo|set_todo_done|schedule_meeting|add_event|edit_event|create_doc|append_to_doc|edit_doc|rewrite_doc|create_whiteboard|add_to_whiteboard|edit_whiteboard_item)$/;
+const ICON = {   // small line icons, drawn here (nothing loaded from outside)
+  copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8"/></svg>',
+  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  again: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.6M20 4v4.6h-4.6M20 12a8 8 0 0 1-13.7 5.6L4 15.4M4 20v-4.6h4.6"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
+  stop: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" class="fill"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4zM13.5 6.5l4 4"/></svg>',
+  close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  down: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>',
+};
+const iconBtn = (name, label, onclick, cls = "", extra = {}) =>
+  h("button", { type: "button", class: "ai-ib " + cls, title: label, "aria-label": label, onclick, html: ICON[name], ...extra });
+const aiModel = () => localStorage.getItem("multaqa-ai-model") === "opus" ? "opus" : "sonnet";
+
+function stepLink(name, i = {}) {
+  if (i.path) return { href: R("doc/" + i.path), label: "docs/" + i.path };
+  if (i.channel) return { href: R("c/" + i.channel), label: "#" + i.channel };
+  if (/todo/.test(name)) return { href: R("todo"), label: "TODO" + (i.id ? " " + i.id : "") };
+  if (/event|meeting/.test(name)) return { href: R("cal"), label: "Calendar" };
+  if (/whiteboard/.test(name)) return { href: i.board ? R("board/" + i.board) : R("board"), label: "Whiteboard" };
+  return null;
+}
+function aiParts(it) {   // older saved answers kept steps and texts apart
+  if (it.parts) return it.parts;
+  return [...(it.steps || []).map(s => ({ k: "s", ...s })), ...(it.texts || []).map(t => ({ k: "t", text: t }))];
+}
+function aiMsg(it, live, last, prev) {
+  if (it.role === "user") return h("div", { class: "ai-u" },
+    it.images?.length ? h("div", { class: "ai-imgs" }, it.images.map(n => h("a", { href: fileUrl(n), target: "_blank", rel: "noopener", title: "Open full size" },
+      h("img", { src: fileUrl(n), alt: "Attached picture", loading: "lazy" })))) : null,
+    it.text ? h("div", { class: "ai-bubble" }, it.text) : null);
+  const parts = aiParts(it), out = [];
+  const stepLi = s => h("li", { class: "ai-step " + (s.state || "run"), title: s.state === "stop" ? "Stopped: this step may still have finished" : s.error || "" },
+    h("span", { class: "dot", "aria-hidden": "true" }),
+    s.href && s.state === "ok" && s.write ? h("a", { href: s.href }, s.text) : h("span", {}, s.text),
+    s.error ? h("small", {}, s.error) : s.state === "stop" ? h("small", {}, "stopped; may have finished") : null);
+  for (let k = 0; k < parts.length; k++) {
+    if (parts[k].k === "t") {
+      const lastPart = k === parts.length - 1;
+      out.push(h("div", { class: "md ai-text" + (live && lastPart ? " typing" : ""), html: md(parts[k].text) }));
+      continue;
+    }
+    const run = [];
+    while (k < parts.length && parts[k].k === "s") run.push(parts[k++]);
+    k--;
+    const ol = h("ol", { class: "ai-steps", "aria-label": "What the AI did" }, run.map(stepLi));
+    const bad = run.some(s => s.state !== "ok");
+    out.push(!live && run.length > 2 && !bad
+      ? h("details", { class: "ai-fold" }, h("summary", {}, `${run.length} steps: ${run.slice(0, 3).map(s => s.text).join(", ")}${run.length > 3 ? "…" : ""}`), ol)
+      : ol);
+  }
+  // what changed, with links, once the run is over
+  const changed = [], seen = new Set();
+  for (const s of parts) if (s.k === "s" && s.write && s.state === "ok" && s.href && !seen.has(s.href + s.label)) { seen.add(s.href + s.label); changed.push(s); }
+  const text = parts.filter(x => x.k === "t").map(x => x.text).join("\n\n");
+  const actions = !live && (text || it.error) ? h("div", { class: "ai-acts" },
+    text ? iconBtn("copy", "Copy", e => {
+      const b = e.currentTarget;
+      navigator.clipboard?.writeText(text).then(() => { b.innerHTML = ICON.check; b.title = "Copied"; setTimeout(() => { b.innerHTML = ICON.copy; b.title = "Copy"; }, 1500); });
+    }) : null,
+    last && prev ? iconBtn("again", it.error ? "Try again" : "Ask again", () => aiSend(prev.text, prev.images)) : null,
+    it.seconds ? h("span", { class: "ai-time", title: "Time for this answer" }, `${it.seconds} s`) : null) : null;
+  return h("div", { class: "ai-a" + (live ? " live" : "") },
+    ...out,
+    it.error ? h("p", { class: "ai-err", role: "alert" }, it.error) : null,
+    live && !parts.length ? h("p", { class: "ai-think" }, h("span", { class: "shimmer" }, "Thinking…")) : null,
+    !live && changed.length ? h("p", { class: "ai-changed" }, `Changed ${changed.length === 1 ? "1 thing" : changed.length + " things"}: `,
+      ...changed.flatMap((s, n) => [n ? ", " : "", h("a", { href: s.href }, s.label)])) : null,
+    actions);
+}
+
+function drawAI() {
+  const el = aiPanel(), c = aiConv(), here = aiHere();
+  // keep what they're typing, focus and reading position across redraws while an answer streams in
+  const old = $("#ai-in"), oldLog = el.querySelector(".ai-log");
+  const keep = old ? { v: old.value, focus: document.activeElement === old, a: old.selectionStart, b: old.selectionEnd } : null;
+  const pinned = !oldLog || oldLog.scrollHeight - oldLog.scrollTop - oldLog.clientHeight < 80;
+  const top = oldLog?.scrollTop || 0;
+  const log = h("div", { class: "ai-log", role: "log", "aria-label": "Conversation with the AI" });
+  if (!c.items.length) {
+    log.append(h("div", { class: "ai-empty" },
+      h("img", { class: "ai-art", src: "icons/ai-welcome.jpg", alt: "", "aria-hidden": "true" }),
+      h("h3", {}, "Ask about anything here"),
+      h("p", {}, "I can read and change this project with Multaqa's own tools: channels, TODO, calendar, docs and whiteboards. I'll tell you each step as I go. Nothing is ever lost: every change is kept in Git."),
+      h("div", { class: "ai-chips" }, (AI_SUGGEST[here.kind] || AI_SUGGEST.project).map(t =>
+        h("button", { type: "button", class: "ai-chip", onclick: () => openAI(t) }, t)))));
+  } else c.items.forEach((it, k) => log.append(aiMsg(it, AI.busy && k === c.items.length - 1, k === c.items.length - 1, c.items[k - 1])));
+  const inp = h("textarea", { id: "ai-in", rows: 1, placeholder: AI.busy ? "Working…" : "Ask or tell the AI what to change", "aria-label": "Message to the AI", dir: "auto",
+    title: coarse.matches ? "" : "Enter sends · Shift+Enter makes a new line" });
+  inp.addEventListener("input", () => { inp.style.height = "auto"; inp.style.height = Math.min(160, inp.scrollHeight) + "px"; });
+  if (keep) inp.value = keep.v;
+  inp.addEventListener("keydown", e => {
+    // on a phone Return is a new line (Send is the button); on a computer Enter sends
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !coarse.matches) { e.preventDefault(); aiSend(inp.value); }
+    if (e.key === "ArrowUp" && !inp.value) {   // bring back the last question
+      const lastQ = [...c.items].reverse().find(x => x.role === "user" && x.text);
+      if (lastQ) { e.preventDefault(); inp.value = lastQ.text; }
+    }
+    if (e.key === "Escape") closeAI();
+  });
+  inp.addEventListener("paste", e => { const f = [...(e.clipboardData?.files || [])].filter(x => x.type.startsWith("image/")); if (f.length) { e.preventDefault(); aiAttach(f); } });
+  const thumbs = h("div", { class: "ai-pending" }, AI.pending.map((n, k) => h("span", { class: "thumb" },
+    h("img", { src: fileUrl(n), alt: "" }), h("button", { type: "button", "aria-label": "Remove picture", onclick: () => { AI.pending.splice(k, 1); drawAI(); } }, "×"))));
+  const model = h("select", { class: "ai-model", "aria-label": "AI model", title: "Sonnet answers fast; Opus thinks harder (slower)", disabled: AI.busy,
+    onchange: e => localStorage.setItem("multaqa-ai-model", e.target.value) },
+    h("option", { value: "sonnet" }, "Sonnet · fast"), h("option", { value: "opus" }, "Opus · best"));
+  model.value = aiModel();
+  const box = h("div", { class: "ai-box" + (AI.busy ? " busy" : "") }, thumbs, inp,
+    h("div", { class: "ai-box-row" },
+      iconBtn("plus", "Attach a picture", () => {
+        const f = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp", multiple: true });
+        f.addEventListener("change", () => aiAttach([...f.files])); f.click();
+      }, "round", { disabled: AI.busy }),
+      model,
+      h("span", { class: "ai-hint" }, coarse.matches ? "" : "Enter sends · Shift+Enter new line"),
+      AI.busy ? iconBtn("stop", "Stop", () => AI.ctl?.abort(), "send stop")
+        : iconBtn("up", "Send", () => aiSend(inp.value), "send")));
+  box.addEventListener("dragover", e => { e.preventDefault(); box.classList.add("drop"); });
+  box.addEventListener("dragleave", () => box.classList.remove("drop"));
+  box.addEventListener("drop", e => { e.preventDefault(); box.classList.remove("drop"); aiAttach([...e.dataTransfer.files].filter(x => x.type.startsWith("image/"))); });
+  const latest = h("button", { type: "button", class: "ai-latest", hidden: true, "aria-label": "Go to the latest", title: "Latest", html: ICON.down,
+    onclick: () => { log.scrollTo({ top: log.scrollHeight, behavior: "smooth" }); } });
+  el.replaceChildren(
+    h("div", { class: "ai-head" },
+      h("div", { class: "ai-title" }, h("span", { class: "ai-mark", "aria-hidden": "true" }, "✦"), "Ask AI"),
+      h("span", { class: "ai-here", title: "The AI knows you're looking at this" }, here.label),
+      h("div", { class: "ai-pill" },
+        iconBtn("edit", "New chat (this one is cleared)", () => { if (c.items.length && !confirm("Start a new chat? This conversation will be cleared.")) return; localStorage.removeItem(aiKey()); AI.pending = []; drawAI(); }, "", { disabled: AI.busy }),
+        iconBtn("close", "Close", closeAI))),
+    h("div", { class: "ai-logwrap" }, log, latest),
+    ...(AI.busy ? [h("div", { class: "ai-status", role: "status" }, h("span", { class: "shimmer" }, "Working"), h("span", { id: "ai-elapsed" }, ""))] : []),
+    box, h("p", { id: "ai-sr", class: "sr-only", "aria-live": "polite" }, AI.said || ""),
+    ...(c.items.length ? [] : [h("p", { class: "ai-foot" }, "Runs Claude on the computer hosting Multaqa. What it writes is signed as Claude and kept in Git.")]));
+  log.scrollTop = pinned ? log.scrollHeight : top;
+  latest.hidden = pinned;
+  log.addEventListener("scroll", () => { latest.hidden = log.scrollHeight - log.scrollTop - log.clientHeight < 80; });
+  if (keep) { inp.dispatchEvent(new Event("input")); if (keep.focus) { inp.focus(); inp.setSelectionRange(keep.a, keep.b); } }
+}
+
+async function aiAttach(files) {
+  const imgs = files.filter(f => f.type.startsWith("image/"));
+  if (imgs.length < files.length) toast("Only pictures can go to the AI (png, jpg, gif, webp).");
+  if (!imgs.length || needName()) return;
+  const room = 4 - AI.pending.length;
+  if (imgs.length > room) toast(room ? `Up to 4 pictures per message: the first ${room} are added.` : "Up to 4 pictures per message.");
+  if (!localStorage.getItem("multaqa-ai-pics-told")) { toast("Pictures you give the AI are saved in this project's Files, so the team can see them too."); localStorage.setItem("multaqa-ai-pics-told", "1"); }
+  files = imgs;
+  const proj = P;
+  for (const f of files.slice(0, room)) {
+    if (f.size > 5e6) { toast(f.name + " is over 5 MB"); continue; }
+    try { const r = await uploadOne(f, proj); if (r.kind === "image") AI.pending.push(r.name); } catch (e) { toast(e.message); }
+  }
+  S = await loadState(); drawNav(); drawAI();
+}
+
+async function aiSend(text, again) {
+  if (!LIVE) { toast(READ_ONLY); return; }
+  text = String(text || "").trim();
+  if (again) AI.pending = [...again];
+  if (AI.busy || (!text && !AI.pending.length) || needName()) return;
+  if (editing && edState.dirty?.() && edState.save) {   // let the AI see what's in the editor
+    if (!(await edState.save())) { toast("Your doc couldn't be saved, so the message wasn't sent. Check the note above the editor.", true); return; }
+    toast("Saved your doc first, so the AI sees your latest text");
+  }
+  const key = aiKey(), proj = P, c = aiConv(), images = AI.pending.splice(0);   // this run belongs to this project
+  c.items.push({ role: "user", text, images });
+  const it = { role: "ai", parts: [] };
+  let open = null;   // the text part being written
+  c.items.push(it); aiSave(c);
+  const inBox = $("#ai-in"); if (inBox && inBox.value.trim() === text) inBox.value = "";
+  AI.busy = true; AI.ctl = new AbortController(); drawAI();
+  const lg = $("#ai .ai-log"); if (lg) lg.scrollTop = lg.scrollHeight;   // their own question: go to the bottom
+  let changed = false;
+  let rt = 0;
+  const redraw = now => {   // at most every 120 ms while words stream in
+    c.items = c.items.slice(-40); localStorage.setItem(key, JSON.stringify(c));
+    if (P !== proj) return;
+    if (now) { clearTimeout(rt); rt = 0; drawAI(); } else if (!rt) rt = setTimeout(() => { rt = 0; drawAI(); }, 120);
+  };
+  const t0 = Date.now();
+  const tick = setInterval(() => { const e = $("#ai-elapsed"); if (e) e.textContent = ` · ${Math.round((Date.now() - t0) / 1000)} s`; }, 1000);
+  try {
+    const r = await fetch(`/api/ask?p=${encodeURIComponent(proj)}`, {
+      method: "POST", signal: AI.ctl.signal, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ by: me(), message: text || "(see the picture)", images, page: aiPage(), page_path: (parseHash().view.match(/^(?:edit|doc)\/(.+)/) || [])[1] || null, session: c.session || null, model: aiModel() }),
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "The AI couldn't start.");
+    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
+    for (;;) {
+      const { value, done } = await rd.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+        let e; try { e = JSON.parse(line); } catch { continue; }
+        if (e.t === "start") c.session = e.session;
+        else if (e.t === "delta") { if (!open) { open = { k: "t", text: "" }; it.parts.push(open); } open.text += e.text; }
+        else if (e.t === "text") { if (open) { open.text = e.text; open = null; } else it.parts.push({ k: "t", text: e.text }); }
+        else if (e.t === "tool") {
+          open = null;
+          const ln = stepLink(e.name, e.input || {});
+          it.parts.push({ k: "s", id: e.id, text: stepText(e.name, e.input), state: "run", write: AI_WRITES.test(e.name), href: ln?.href, label: ln?.label });
+        }
+        else if (e.t === "tool_done") { const st = it.parts.find(x => x.k === "s" && x.id === e.id); if (st) { st.state = e.ok ? "ok" : "bad"; st.error = e.error || ""; } }
+        else if (e.t === "done") { changed = e.changed; it.seconds = e.seconds; }
+        else if (e.t === "error") it.error = e.text;
+        redraw(e.t !== "delta");
+      }
+    }
+  } catch (e) {
+    it.error = e.name === "AbortError" ? (it.parts.some(x => x.k === "t") ? "Stopped. What came so far is above." : "Stopped.")
+      : e instanceof TypeError ? "The connection dropped. If it was a change, check the page before trying again." : e.message;
+  }
+  clearInterval(tick);
+  it.parts.forEach(st => { if (st.k === "s" && st.state === "run") st.state = "stop"; });   // may have finished on the server
+  AI.busy = false; AI.ctl = null;
+  AI.said = it.error ? "The AI stopped: " + it.error : "The AI answered.";
+  redraw(true);
+  if (changed) {
+    S = await loadState(); drawNav();
+    if (editing && edState.check) edState.check(false); else if (!editing) render();
+  }
+}
+
+// ---------- version and "Update to latest" ----------
+function gitWords(branch) {   // "main...origin/main [ahead 3]" in plain words
+  const ahead = +(String(branch).match(/ahead (\d+)/) || [0, 0])[1], behind = +(String(branch).match(/behind (\d+)/) || [0, 0])[1];
+  if (!ahead && !behind) return "Up to date with GitHub";
+  return [ahead ? `${ahead} change${ahead > 1 ? "s" : ""} not on GitHub yet` : "", behind ? `${behind} new on GitHub` : ""].filter(Boolean).join(" · ") + " (Sync sends and gets them)";
+}
+async function drawAbout() {
+  const a = await api("/api/about").catch(() => null);
+  if (!a) return;
+  const el = $("#about");
+  const btn = h("button", { type: "button", class: "update" + (a.app_updates ? " has" : ""), onclick: () => updateApp(btn) },
+    a.app_updates ? `Update available (${a.app_updates})` : "Update to latest");
+  const sy = a.sync ? ` · synced ${a.sync.at}${a.sync.ok ? "" : " ⚠"}` : "";
+  el.replaceChildren(h("span", { title: `Running since ${a.started}` + (a.sync ? `\nLast automatic sync ${a.sync.at}: ${a.sync.message}` : "") }, `Multaqa ${a.date} · ${a.commit}${sy}`),
+    a.can_update ? btn : h("span", { class: "upd-note", title: "Updates are applied on the computer that runs Multaqa" }, a.app_updates ? "Update waiting" : ""));
+}
+async function updateApp(btn) {
+  if (editing && edState.dirty?.()) { toast("Save your doc first."); return; }
+  if (!confirm("Download the newest Multaqa from GitHub and restart it? Everyone using it sees a short pause.")) return;
+  btn.disabled = true; btn.textContent = "Updating…";
+  try {
+    const before = (await api("/api/about")).commit;
+    const r = await api("/api/update", {});
+    if (!r.restarting) { toast(r.ok ? "Multaqa is up to date." : r.message); btn.disabled = false; drawAbout(); return; }
+    toast("New version downloaded. Restarting…");
+    for (let i = 0; i < 40; i++) {   // wait for the restarted app, then load the new page
+      await new Promise(res => setTimeout(res, 1000));
+      const a = await fetch("/api/about", { cache: "no-store" }).then(x => x.ok ? x.json() : null).catch(() => null);
+      if (a && a.commit !== before) { location.reload(); return; }
+    }
+    toast("The app didn't come back. Start it again on the computer.");
+  } catch (e) { toast(e.message); btn.disabled = false; btn.textContent = "Update to latest"; }
+}
+
+// ---------- phone: pull down to get the latest, swipe for the menu and Ask AI ----------
+async function getLatest() {
+  await refresh(true);
+  try { const r = await api("/api/sync", {}); if (!r.ok) toast(r.message); await refresh(true); toast(r.ok ? "Up to date" : r.message); }
+  catch (e) { toast(e.message); }
+}
+function phoneGestures() {
+  const phone = () => matchMedia("(max-width: 760px)").matches && coarse.matches;
+  const ptr = h("div", { class: "ptr", "aria-hidden": "true" }, h("span", { class: "ptr-dot" }), h("span", { class: "ptr-txt" }, "Pull to get the latest"));
+  document.body.append(ptr);
+  // tap a message to show Reply / React / Copy (there is no hover on a phone)
+  document.addEventListener("click", e => {
+    if (!coarse.matches || e.target.closest("a, button, input, textarea, .actions")) return;
+    const msg = e.target.closest(".msg");
+    document.querySelectorAll(".msg.tapped").forEach(m => m !== msg && m.classList.remove("tapped"));
+    if (msg) msg.classList.toggle("tapped");
+  });
+  let x0 = 0, y0 = 0, t0 = 0, mode = "", pull = 0, scroller = null;
+  const noSwipe = el => el.closest("input, textarea, select, iframe, pre, table, .ed-toolbar, .tabs, .chips, .timeline, .ai-box, [contenteditable]");
+  document.addEventListener("touchstart", e => {
+    if (!phone() || e.touches.length !== 1) { mode = ""; return; }
+    const t = e.touches[0]; x0 = t.clientX; y0 = t.clientY; pull = 0; t0 = e.timeStamp;
+    scroller = e.target.closest("#main .scroll");
+    mode = noSwipe(e.target) ? "" : "?";
+  }, { passive: true });
+  document.addEventListener("touchmove", e => {
+    if (!mode) return;
+    const t = e.touches[0], dx = t.clientX - x0, dy = t.clientY - y0;
+    if (mode === "?") {
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+      mode = Math.abs(dx) > Math.abs(dy) * 1.5 ? "x"
+        : dy > 0 && scroller && scroller.scrollTop <= 0 && !document.body.classList.contains("nav-open") && !document.body.classList.contains("ai-open") ? "pull" : "";
+    }
+    if (mode === "x") {
+      const open = document.body.classList.contains("ai-open"), w = window.innerWidth;
+      const can = open ? dx > 0 : dx < 0 && !document.body.classList.contains("nav-open") && S.ai && LIVE && !atHome() && !document.body.classList.contains("board-full");
+      const ai = can ? (open || $("#ai") ? aiPanel() : (drawAI(), aiPanel())) : null;
+      if (ai) {
+        ai.classList.add("dragging");
+        ai.style.transform = `translate3d(${open ? Math.max(0, dx) : Math.max(0, w + dx)}px,0,0)`;
+      }
+    }
+    if (mode === "pull") {
+      ptr.classList.add("on");
+      pull = Math.min(110, Math.max(0, dy * 0.5));
+      ptr.style.transform = `translate(-50%, ${pull - 48}px)`;
+      ptr.classList.toggle("ready", pull >= 64);
+      ptr.querySelector(".ptr-txt").textContent = pull >= 64 ? "Let go to get the latest" : "Pull to get the latest";
+    }
+  }, { passive: true });
+  document.addEventListener("touchcancel", () => { const p = $("#ai"); if (p) { p.classList.remove("dragging"); p.style.transform = ""; } mode = ""; });
+  document.addEventListener("touchend", async e => {
+    const t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0;
+    const panel = $("#ai"), dragged = panel?.classList.contains("dragging");
+    if (dragged) {   // let go: finish the slide from where the finger left it
+      const open = document.body.classList.contains("ai-open"), fast = Math.abs(dx) / Math.max(1, e.timeStamp - t0) > 0.5;
+      const go = Math.abs(dx) > window.innerWidth * 0.3 || fast;
+      panel.classList.remove("dragging"); panel.style.transform = "";
+      if (open && go) closeAI(); else if (!open && go) openAI("");
+    } else if (mode === "x" && Math.abs(dx) > 70 && Math.abs(dy) < 60) {
+      const nav = document.body.classList.contains("nav-open"), ai = document.body.classList.contains("ai-open");
+      if (dx > 0) { if (ai) closeAI(); else if (!nav) setNav(true); }            // finger moves right: menu from the left
+      else { if (nav) setNav(false); else if (!ai && S.ai) openAI(""); }         // finger moves left: Ask AI from the right
+    }
+    if (mode === "pull") {
+      if (pull >= 64) {
+        ptr.classList.add("busy"); ptr.querySelector(".ptr-txt").textContent = "Getting the latest…";
+        ptr.style.transform = "translate(-50%, 16px)";
+        await getLatest();
+      }
+      ptr.classList.remove("ready", "busy", "on"); ptr.style.transform = "";
+    }
+    mode = "";
+  });
+}

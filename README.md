@@ -9,6 +9,8 @@ database, nothing to download.
 
 Repo: https://github.com/hisham-abuella/Multaqa-app
 
+A website about Multaqa, with the real app running read-only on made-up data, is in [website/](website/README.md).
+
 ## Three ways to start
 
 You need Git 2.28 or newer and Python 3.9 or newer (step 1 of [SETUP.md](SETUP.md) shows how to install them).

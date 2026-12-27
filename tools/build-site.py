@@ -45,6 +45,44 @@ def board_text(p):
     return "\n\n".join(parts) or "No whiteboards in this project yet."
 
 
+def export(projects, out):
+    """Write web/ + data.json (+ logos, files, <slug>.ics) for these projects into the folder out (replaced)."""
+    if out.exists():
+        shutil.rmtree(out)
+    shutil.copytree(hub.ROOT / "web", out)
+    data = {"projects": projects, "p": {}}
+    for info in projects:
+        p = hub.Project(info["slug"])
+        hist = {n: p.read_history(n) for n in p.history()}
+        data["p"][p.slug] = {
+            "state": {"project": info, "channels": p.channels(), "docs": p.doc_tree(), "links": p.links(),
+                      "history": sorted(hist), "boards": p.boards(), "board": "", "version": hub.version(), "git": {}},
+            "messages": {c["name"]: p.messages(c["name"]) for c in p.channels()},
+            "docs": {d["path"]: p.read_doc(d["path"]) for d in p.doc_tree()},
+            "history": hist, "todo": hub.without_logins(p.todos()), "calendar": hub.without_logins(p.events()),
+            "board": board_text(p),
+        }
+        data["p"][p.slug]["state"]["files"] = p.files()
+        if p.logo():
+            (out / "logos").mkdir(parents=True, exist_ok=True)
+            (out / "logos" / f"{p.slug}.png").write_bytes(p.logo().read_bytes())
+        # Uploads: only regular files the app accepts. HTML is published as plain text (name + ".txt"):
+        # a static host would serve it as a live page; the read-only viewer shows it in a sandboxed frame.
+        dest = out / "files" / p.slug
+        for f in p.files():
+            src, (_, kind) = p.file_path(f["name"])
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / (f["name"] + (".txt" if kind == "html" else ""))).write_bytes(src.read_bytes())
+        ics = p.dir / "calendar" / f"{p.slug}.ics"
+        if ics.exists():
+            shutil.copy(ics, out / f"{p.slug}.ics")
+    slugs = {info["slug"] for info in projects}   # the home page's cards: only the exported projects
+    data["home"] = hub.without_logins([c for c in hub.home_summary() if c["slug"] in slugs])
+    (out / "data.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    (out / ".nojekyll").write_text("")
+    return data
+
+
 def main():
     ap = argparse.ArgumentParser(description="Read-only public copy of the chosen spaces")
     ap.add_argument("--space", action="append", required=True, help="space id to export (repeat for more)")
@@ -57,37 +95,7 @@ def main():
             ap.error(f"space {sid} lives only on this computer; add --allow-local if you really mean to publish it")
         chosen[sid] = sp
     projects = [p for p in hub.projects() if p["space"] in chosen]
-    if OUT.exists():
-        shutil.rmtree(OUT)
-    shutil.copytree(hub.ROOT / "web", OUT)
-    data = {"projects": projects, "p": {}}
-    for info in projects:
-        p = hub.Project(info["slug"])
-        hist = {n: p.read_history(n) for n in p.history()}
-        data["p"][p.slug] = {
-            "state": {"project": info, "channels": p.channels(), "docs": p.doc_tree(), "links": p.links(),
-                      "history": sorted(hist), "board": "", "version": hub.version(), "git": {}},
-            "messages": {c["name"]: p.messages(c["name"]) for c in p.channels()},
-            "docs": {d["path"]: p.read_doc(d["path"]) for d in p.doc_tree()},
-            "history": hist, "todo": hub.without_logins(p.todos()), "calendar": hub.without_logins(p.events()),
-            "board": board_text(p),
-        }
-        data["p"][p.slug]["state"]["files"] = p.files()
-        if p.logo():
-            (OUT / "logos").mkdir(parents=True, exist_ok=True)
-            (OUT / "logos" / f"{p.slug}.png").write_bytes(p.logo().read_bytes())
-        # Uploads: only regular files the app accepts. HTML is published as plain text (name + ".txt"):
-        # a static host would serve it as a live page; the read-only viewer shows it in a sandboxed frame.
-        dest = OUT / "files" / p.slug
-        for f in p.files():
-            src, (_, kind) = p.file_path(f["name"])
-            dest.mkdir(parents=True, exist_ok=True)
-            (dest / (f["name"] + (".txt" if kind == "html" else ""))).write_bytes(src.read_bytes())
-        ics = p.dir / "calendar" / f"{p.slug}.ics"
-        if ics.exists():
-            shutil.copy(ics, OUT / f"{p.slug}.ics")
-    (OUT / "data.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    (OUT / ".nojekyll").write_text("")
+    export(projects, OUT)
     print(f"built {OUT.relative_to(hub.ROOT)}/ ({(OUT / 'data.json').stat().st_size // 1024} KB of data)")
 
 

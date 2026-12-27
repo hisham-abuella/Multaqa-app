@@ -4,7 +4,7 @@
     python3 tests/run_all.py            # everything (about 2 minutes)
     python3 tests/run_all.py backend ui # only the named suites
 
-Suites: hub, local_only, lock, setup, demo, strip_private, mcp_encoding, spaces_file, spaces, backend (Python unittest files), then ui (tests/test_ui.mjs, needs Node and
+Suites: hub, local_only, lock, setup, demo, strip_private, mcp_encoding, spaces_file, spaces, backend, website (Python unittest files), then website_tour (tests/test_website_tour.mjs) and ui (tests/test_ui.mjs), both need Node and
 Google Chrome; skipped, and said so, when either is missing).
 
 Exit code 0 only when every suite that ran passed. Each suite uses its own temp folders and free 127.0.0.1
@@ -32,6 +32,8 @@ SUITES = [
     ("spaces_file", [sys.executable, str(HERE / "test_spaces_file.py")]),
     ("spaces", [sys.executable, str(HERE / "test_spaces.py")]),
     ("backend", [sys.executable, str(HERE / "test_backend.py")]),
+    ("website", [sys.executable, str(HERE / "test_website.py")]),
+    ("website_tour", ["node", str(HERE / "test_website_tour.mjs")]),
     ("ui", ["node", str(HERE / "test_ui.mjs")]),
 ]
 
@@ -46,7 +48,7 @@ def main(argv):
     for name, cmd in SUITES:
         if wanted and name not in wanted:
             continue
-        if name == "ui":
+        if name in ("ui", "website_tour"):
             node = shutil.which("node")
             if not node:
                 results.append((name, "SKIP", 0, "Node.js not found"))

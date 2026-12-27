@@ -1,2 +1,4 @@
 # the app code: line endings only (the data repo has its own merge rules)
 * text=auto eol=lf
+# calendar files keep the CRLF line endings the iCalendar format asks for
+*.ics -text

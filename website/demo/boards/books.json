@@ -1,0 +1,49 @@
+{
+ "title": "Main board",
+ "elements": [
+  {
+   "id": "title",
+   "type": "text",
+   "x": 0,
+   "y": -160,
+   "w": 700,
+   "h": 60,
+   "fontSize": 40,
+   "text": "Next book: vote with a 👍",
+   "by": "Sam"
+  },
+  {
+   "id": "k1",
+   "type": "sticky",
+   "x": 0,
+   "y": -60,
+   "w": 190,
+   "h": 170,
+   "color": "yellow",
+   "text": "A summer on a small island (220 pages)",
+   "by": "Amira"
+  },
+  {
+   "id": "k2",
+   "type": "sticky",
+   "x": 220,
+   "y": -60,
+   "w": 190,
+   "h": 170,
+   "color": "yellow",
+   "text": "Letters from a harbour town (180 pages)",
+   "by": "Amira"
+  },
+  {
+   "id": "k3",
+   "type": "sticky",
+   "x": 440,
+   "y": -60,
+   "w": 190,
+   "h": 170,
+   "color": "yellow",
+   "text": "The ferryman's daughter (260 pages)",
+   "by": "Amira"
+  }
+ ]
+}

@@ -4,7 +4,11 @@
 
 const $ = (s, el = document) => el.querySelector(s);
 // Live (can write) on this computer, or on its own Tailscale address from a phone; read-only anywhere else.
-const LIVE = ["127.0.0.1", "localhost"].includes(location.hostname) || location.hostname.endsWith(".ts.net");
+// A static export (tools/build-website.py marks its index.html with <meta name="multaqa-static">) is always
+// read-only, even when previewed on 127.0.0.1. Only that mark does it: the live app has no such mark, and no
+// query string can switch it to read-only.
+const FORCED_STATIC = !!document.querySelector('meta[name="multaqa-static"]');
+const LIVE = !FORCED_STATIC && (["127.0.0.1", "localhost"].includes(location.hostname) || location.hostname.endsWith(".ts.net"));
 // Browser storage: keys start with "multaqa-". Older copies of this app used another prefix; on load the old
 // values are copied to the new keys (never over a newer value) and the old keys are removed.
 const LEGACY = null;
@@ -73,8 +77,12 @@ function fileUrl(name) {
   return LIVE ? `/api/file?p=${encodeURIComponent(P)}&name=${encodeURIComponent(name)}` : `files/${encodeURIComponent(P)}/${encodeURIComponent(name)}`;
 }
 const GLOBAL = ["/api/projects", "/api/version", "/api/sync"];
+const READ_ONLY = "This is a read-only demo: nothing can be changed here. Run Multaqa on your computer to try that.";
 async function api(path, body) {
-  if (!LIVE) return staticApi(path);
+  if (!LIVE) {
+    if (body !== undefined) { toast(READ_ONLY); throw new Error(READ_ONLY); }   // never a fake success
+    return staticApi(path);
+  }
   if (P && !GLOBAL.some(g => path.startsWith(g))) path += (path.includes("?") ? "&" : "?") + "p=" + encodeURIComponent(P);   // no project yet: no p
   const opt = body === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" },   // the name goes in the body: headers can't carry Arabic
@@ -89,6 +97,7 @@ async function api(path, body) {
 function staticApi(path) {
   const u = new URL(path, location.href), q = u.searchParams, p = u.pathname.replace(/^.*\/api\//, "/api/");
   if (p === "/api/projects") return STATIC.projects;
+  if (p === "/api/home" && STATIC.home) return STATIC.home;   // older copies have no home cards: the page falls back
   const D = STATIC.p[P] || STATIC.p[(STATIC.projects[0] || {}).slug] || { state: {}, messages: {}, docs: {}, history: {}, todo: [], calendar: [] };
   if (p === "/api/state") return { ...D.state, projects: STATIC.projects };
   if (p.startsWith("/api/channel/")) return D.messages[decodeURIComponent(p.split("/").pop())] || [];
@@ -97,8 +106,61 @@ function staticApi(path) {
   if (p === "/api/todo") return D.todo;
   if (p === "/api/calendar") return D.calendar;
   if (p === "/api/file") return fetch(fileUrl(q.get("name"))).then(r => r.text());
+  if (p === "/api/search") return staticSearch(q.get("q") || "", +q.get("n") || 30, q.get("p") === "*");
   throw new Error("This is a read-only copy.");
 }
+
+// <aging>
+// The demo's dates are relative to the day it was built (data.json says which). At load, every date and timestamp
+// moves by the days since, so the demo always looks current. Whole-string values only: "2026-12-24", "2026-12-24 10:16"
+// and message keys ("2026-12-24 10:16|Sam|1"); prose in docs is left alone.
+function shiftDates(node, days) {
+  if (!days) return node;
+  const re = /^(\d{4})-(\d{2})-(\d{2})((?: \d{2}:\d{2})?(?:\|.*)?)$/;
+  const walk = v => {
+    if (typeof v === "string") {
+      const m = re.exec(v);
+      if (!m) return v;
+      const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3] + days));
+      return d.toISOString().slice(0, 10) + m[4];
+    }
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === "object") { const o = {}; for (const k of Object.keys(v)) o[k] = walk(v[k]); return o; }
+    return v;
+  };
+  return walk(node);
+}
+function daysSince(built, today) {
+  return Math.round((Date.parse(today + "T12:00:00Z") - Date.parse(built + "T12:00:00Z")) / 864e5);
+}
+// </aging>
+
+// <search>
+// Local search over the exported data: messages, TODO, docs, calendar and the whiteboards' text (Arabic marks ignored).
+const foldText = s => String(s || "").normalize("NFKD").replace(/[\u064B-\u065F\u0670\u0640]/g, "").toLowerCase();
+function staticSearch(query, limit, all) {
+  const words = foldText(query).split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const hits = [];
+  for (const slug of all ? Object.keys(STATIC.p) : [STATIC.p[P] ? P : Object.keys(STATIC.p)[0]]) {
+    const D = STATIC.p[slug];
+    const look = (kind, where, text, at = "", extra = {}) => {
+      const t = foldText(text);
+      if (!words.every(w => t.includes(w))) return;
+      const lo = Math.max(0, t.indexOf(words[0]) - 90);
+      hits.push({ kind, where, at, project: slug, snippet: (lo ? "…" : "") + String(text).slice(lo, lo + 260).replace(/\s+/g, " "), ...extra });
+    };
+    for (const [ch, msgs] of Object.entries(D.messages)) for (const m of msgs) look("message", `#${ch} key ${m.key}`, `${m.by}: ${m.text}`, m.at, { id: m.id, channel: ch });
+    for (const t of D.todo) look("todo", t.id, [t.text, t.who, t.group, ...(t.comments || []).map(c => c.text)].join(" "));
+    for (const [path, d] of Object.entries(D.docs)) look("doc", path, d.text);
+    for (const e of D.calendar) look("event", e.id, [e.title, e.who, e.where, e.notes].join(" "), e.start);
+    const b = ((D.state.boards || [])[0] || {}).name || slug;
+    for (const line of String(D.board || "").split("\n")) if (line.trim()) look("whiteboard", `${b} line`, line.replace(/^[#>*\-\s]+/, ""));
+  }
+  hits.sort((a, b) => (b.at || "").localeCompare(a.at || ""));
+  return hits.slice(0, limit);
+}
+// </search>
 
 // ---------- Markdown (escapes everything first; only our own tags come out) ----------
 function fmt(s) {   // bold and italic on already-escaped text
@@ -237,8 +299,8 @@ function drawRail() {
     class: "proj" + (p.slug === P && !home ? " on" : ""), href: R("home", p.slug), title: p.name + (p.description ? "\n" + p.description : ""),
     "aria-label": "Project " + p.name, "aria-current": p.slug === P && !home ? "page" : null,
   }, mark(p), h("span", { class: "proj-name" }, p.name))),
-  LIVE ? h("a", { class: "proj add write", href: "#/new-project", title: "New project", "aria-label": "New project" },
-    h("span", { class: "mark plus", "aria-hidden": "true" }, h("span", { class: "mark-in" }, "+")), h("span", { class: "proj-name" }, "New")) : null);
+  ...(LIVE ? [h("a", { class: "proj add write", href: "#/new-project", title: "New project", "aria-label": "New project" },
+    h("span", { class: "mark plus", "aria-hidden": "true" }, h("span", { class: "mark-in" }, "+")), h("span", { class: "proj-name" }, "New"))] : []));   // (not null: replaceChildren(null) draws the word "null")
 }
 
 const folded = JSON.parse(localStorage.getItem("multaqa-folded") || "{}");
@@ -351,8 +413,9 @@ async function renderView() {
   if (!P && !home) { location.hash = "#/"; return; }   // no project yet: the only page is the start page
   document.body.classList.toggle("at-home", home);
   if (!/^board(\/|$)/.test(view) || !LIVE || home) document.body.classList.remove("board-full");   // viewBoard turns it on when a board is shown
-  $("#q").placeholder = home ? "Search all projects" : "Search this project";
+  $("#q").placeholder = matchMedia("(max-width: 760px)").matches ? "Search" : home ? "Search all projects" : "Search this project";
   $("#ai-btn").hidden = home || !(S.ai && LIVE);   // the AI works inside one project
+  if (home && !LIVE && view === "spaces") { toast(READ_ONLY); location.replace(location.pathname + location.search + "#/"); return; }
   if (home) {
     if (document.body.classList.contains("ai-open")) toggleAI();
     drawRail();
@@ -370,6 +433,11 @@ async function renderView() {
   const unreadAll = (S.channels || []).reduce((n, c) => n + unread(c), 0);
   document.title = (unreadAll ? `(${unreadAll}) ` : "") + [vname, S.project?.name, "Multaqa"].filter(Boolean).join(" – ");
   if (navigator.setAppBadge) (unreadAll ? navigator.setAppBadge(unreadAll) : navigator.clearAppBadge?.())?.catch?.(() => {});   // home-screen app icon
+  if (!LIVE && /^(new-project|new-channel|new-board|newdoc|guide|edit\/)/.test(view)) {   // read-only: no create or edit pages
+    toast(READ_ONLY);
+    location.replace(location.pathname + location.search + R("home"));
+    return;
+  }
   drawRail(); drawNav();
   try {
     if (view === "home") return await viewHome();
@@ -1564,6 +1632,7 @@ async function init() {
     $("#me").closest("label").style.display = "none";
     $("#syncbox").style.display = "none";
     STATIC = await (await fetch("data.json", { cache: "no-store" })).json();
+    if (STATIC.built) STATIC = shiftDates(STATIC, daysSince(STATIC.built, localISO()));
   }
   const projects = await api("/api/projects");
   const fromHash = parseHash().slug;
@@ -1715,6 +1784,7 @@ function aiPanel() {
   return el;
 }
 function openAI(prefill) {
+  if (!LIVE) { toast(READ_ONLY); return; }
   if (atHome() || document.body.classList.contains("board-full")) return;   // the AI works inside a project page
   const fresh = !$("#ai");
   if (fresh) { drawAI(); void aiPanel().offsetWidth; }   // drawn off screen first, so it slides in instead of popping up
@@ -1890,6 +1960,7 @@ async function aiAttach(files) {
 }
 
 async function aiSend(text, again) {
+  if (!LIVE) { toast(READ_ONLY); return; }
   text = String(text || "").trim();
   if (again) AI.pending = [...again];
   if (AI.busy || (!text && !AI.pending.length) || needName()) return;

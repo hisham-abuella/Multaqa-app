@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="multaqa-static" content="read-only demo">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="icons/icon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0d3826" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1f16" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Multaqa">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Multaqa</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; frame-src 'self' http://127.0.0.1:* https://*.ts.net:*; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="preload" href="fonts/nunito-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header id="top">
+  <button id="menu" class="icon-btn" type="button" aria-label="Projects and channels" aria-expanded="false" aria-controls="side">☰</button>
+  <a class="brandline" href="#/" title="All projects">Multaqa</a>
+  <div class="search" role="search">
+    <input id="q" type="search" placeholder="Search this project" aria-label="Search messages, TODO and docs in this project" autocomplete="off">
+    <kbd>⌘K</kbd>
+  </div>
+  <div class="top-right">
+    <button id="ai-btn" class="ai-btn" type="button" aria-expanded="false" aria-controls="ai" hidden title="Ask AI (⌘J)"><span aria-hidden="true">✦</span> Ask AI</button>
+    <button id="colors" class="icon-btn" type="button" aria-label="Choose colors" aria-haspopup="dialog" title="Colors">🎨</button>
+    <button id="theme" class="icon-btn" type="button" aria-label="Switch between light and dark">◐</button>
+  </div>
+</header>
+<div id="body">
+  <nav id="rail" aria-label="Projects"></nav>
+  <aside id="side" aria-label="Project">
+    <div class="ws">
+      <div class="ws-name"><span id="ws-name">…</span> <span id="mode" class="mode"></span></div>
+      <div id="ws-desc" class="ws-desc"></div>
+      <label class="me"><span class="me-dot" aria-hidden="true"></span><input id="me" placeholder="Add your name" maxlength="60" aria-label="Your name, shown on what you post"></label>
+    </div>
+    <div id="nav"></div>
+    <div class="sync" id="syncbox">
+      <button id="sync" type="button">Sync with GitHub</button>
+      <div id="gitline"></div>
+      <div id="about" class="about"></div>
+    </div>
+  </aside>
+  <div id="scrim"></div>
+  <main id="main" tabindex="-1"><p class="muted pad">Loading…</p></main>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>
