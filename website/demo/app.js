@@ -1228,10 +1228,179 @@ function viewBoard(name) {
         h("h1", { class: "board-title" }, b.title, h("span", { class: "board-proj" }, " · " + S.project.name)),
         h("a", { class: "board-tab", href: url, target: "_blank", rel: "noopener", title: "Open the whiteboard in its own tab" }, "Open in a new tab")),
       h("iframe", { class: "boardframe", src: url, title: "Whiteboard: " + b.title, allow: "fullscreen" }));
+  } else if (!LIVE && STATIC) {
+    staticBoard(b);   // the read-only copy has no whiteboard server: draw the board from boards/<name>.json
   } else {
     frame(b.title, LIVE ? (location.hostname.endsWith(".ts.net") ? "The whiteboard isn't shared over Tailscale yet: see the README." : "The whiteboard isn't running. Start the app without --no-board.") : "Read-only copy: the boards as text",
       scroll(page("", h("div", { class: "doc md", html: md(STATIC ? (STATIC.p[P] || {}).board || "" : "") }))));
   }
+}
+// Read-only copy only: the board drawn from its JSON as plain DOM + SVG, with drag to pan, wheel / pinch / buttons to
+// zoom and Fit. Nothing is editable. When the JSON is missing it falls back to the board as text.
+const SB_PAL = { // name: [fill, line] (the same colours as the whiteboard)
+  ink: ["#ffffff", "#1e1e1e"], yellow: ["#fff3a3", "#b08800"], orange: ["#ffd8a8", "#e8590c"], pink: ["#ffc9de", "#d6336c"],
+  green: ["#c3f0c8", "#2f9e44"], blue: ["#c5e3ff", "#1971c2"], purple: ["#e0d4ff", "#7048e8"], gray: ["#e9ecef", "#868e96"],
+};
+function sbRich(el, text) {   // **bold** and `code` only; everything else stays plain text
+  for (const part of String(text || "").split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) el.append(h("b", {}, part.slice(2, -2)));
+    else if (part.startsWith("`") && part.endsWith("`") && part.length > 2) el.append(h("code", {}, part.slice(1, -1)));
+    else if (part) el.append(part);
+  }
+}
+function staticBoard(b) {
+  const asText = () => frame(b.title, "Read-only copy: the boards as text",
+    scroll(page("", h("div", { class: "doc md", html: md((STATIC.p[P] || {}).board || "") }))));
+  const view = h("div", { class: "sb-view", tabindex: "0", role: "group", "aria-label": "Whiteboard " + b.title + ", drawn read-only. Drag to move, scroll or pinch to zoom, plus and minus keys zoom, 0 fits." },
+    h("p", { class: "sb-load muted" }, "Drawing the board…"));
+  const pane = h("div", { class: "sb" }, view);
+  frame(b.title, "Read-only demo", pane);
+  const url = "boards/" + encodeURIComponent(b.name) + ".json";
+  fetch(url, { cache: "no-store" }).then(r => r.ok ? r.json() : Promise.reject(new Error(r.status))).then(data => {
+    if (!view.isConnected) return;   // the person went elsewhere meanwhile
+    const els = (data.elements || []).filter(e => e && typeof e.x === "number");
+    if (!els.length) throw new Error("empty");
+    drawStaticBoard(pane, view, b, els);
+  }).catch(() => { if (view.isConnected) asText(); });
+}
+function drawStaticBoard(pane, view, b, els) {
+  const NS = "http://www.w3.org/2000/svg";
+  const world = h("div", { class: "sb-world" });
+  const lines = document.createElementNS(NS, "svg");
+  lines.setAttribute("class", "sb-lines");
+  lines.innerHTML = '<defs><marker id="sb-head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="sb-head" d="M0 0 L10 5 L0 10 z"/></marker></defs>';
+  const byId = new Map(els.map(e => [e.id, e]));
+  const nodes = new Map();
+  const order = { frame: 0, rect: 1, ellipse: 1, diamond: 1, text: 2, sticky: 3 };
+  const fill = c => (SB_PAL[c] || SB_PAL.ink)[0], line = c => (SB_PAL[c] || SB_PAL.ink)[1];
+  world.append(lines);
+  view.replaceChildren(world);   // attached first: the boxes are measured below
+  for (const e of [...els].sort((a, c) => (order[a.type] ?? 4) - (order[c.type] ?? 4))) {
+    if (e.type === "arrow" || e.type === "pen") continue;
+    const c = e.color || (e.type === "sticky" ? "yellow" : e.type === "frame" ? "none" : "ink");
+    const d = h("div", { class: "sb-el sb-" + e.type + (e.color ? " " + e.color : "") });
+    d.style.left = e.x + "px"; d.style.top = e.y + "px"; d.style.width = (e.w || 200) + "px";
+    if (e.type !== "text") d.style.minHeight = (e.h || 100) + "px";
+    if (e.type === "frame") {
+      d.style.height = (e.h || 400) + "px";
+      if (c !== "none") d.style.background = fill(c) + "66";
+      d.append(h("div", { class: "sb-ftitle" }, e.text || ""));
+    } else {
+      if (e.type === "sticky" || e.type === "rect" || e.type === "ellipse") d.style.background = fill(c);
+      if (e.type === "text" && c !== "ink") d.style.color = line(c);
+      if (e.type === "sticky") d.style.setProperty("--rot", (((e.id || "").split("").reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 997, 7) / 997 - .5) * 2.4).toFixed(2) + "deg");
+      const t = h("div", { class: "sb-txt" });
+      t.style.fontSize = (e.fontSize || (e.type === "text" ? 20 : 16)) + "px";
+      if (e.align) t.style.textAlign = e.align;
+      sbRich(t, e.text);
+      d.append(t);
+    }
+    world.append(d); nodes.set(e.id, d);
+  }
+  const rect = e => { const n = nodes.get(e.id); return n ? { x: e.x, y: e.y, w: n.offsetWidth, h: n.offsetHeight } : null; };
+  const edge = (r, from, to) => {   // where the line from the box's centre toward `to` leaves the box
+    const cx = r.x + r.w / 2, cy = r.y + r.h / 2, dx = to.x - cx, dy = to.y - cy;
+    if (!dx && !dy) return { x: cx, y: cy };
+    const t = Math.min(dx ? r.w / 2 / Math.abs(dx) : Infinity, dy ? r.h / 2 / Math.abs(dy) : Infinity);
+    return { x: cx + dx * t, y: cy + dy * t };
+  };
+  const center = r => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
+  for (const e of els) {
+    if (e.type === "arrow") {
+      const fe = byId.get(e.from), te = byId.get(e.to), fr = fe && rect(fe), tr = te && rect(te);
+      let a = fr ? center(fr) : { x: e.x, y: e.y }, z = tr ? center(tr) : { x: e.x2 ?? e.x, y: e.y2 ?? e.y };
+      const a2 = fr ? edge(fr, a, z) : a, z2 = tr ? edge(tr, z, a) : z;
+      const ln = document.createElementNS(NS, "line");
+      for (const [k, v] of Object.entries({ x1: a2.x, y1: a2.y, x2: z2.x, y2: z2.y, "marker-end": "url(#sb-head)" })) ln.setAttribute(k, v);
+      ln.setAttribute("class", "sb-arrow"); lines.append(ln);
+    } else if (e.type === "pen" && Array.isArray(e.points) && e.points.length > 1) {
+      const p = document.createElementNS(NS, "polyline");
+      p.setAttribute("points", e.points.map(q => (e.x + q[0]) + "," + (e.y + q[1])).join(" "));
+      p.setAttribute("class", "sb-pen"); lines.append(p);
+    }
+  }
+  // the board's extent, in board units (frame titles sit above their frames)
+  const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+  for (const e of els) {
+    const r = nodes.has(e.id) ? rect(e) : { x: Math.min(e.x, e.x2 ?? e.x), y: Math.min(e.y, e.y2 ?? e.y), w: Math.abs((e.x2 ?? e.x) - e.x), h: Math.abs((e.y2 ?? e.y) - e.y) };
+    box.x0 = Math.min(box.x0, r.x); box.y0 = Math.min(box.y0, r.y - (e.type === "frame" ? 34 : 0));
+    box.x1 = Math.max(box.x1, r.x + r.w); box.y1 = Math.max(box.y1, r.y + r.h);
+  }
+  const bw = Math.max(1, box.x1 - box.x0), bh = Math.max(1, box.y1 - box.y0);
+  lines.setAttribute("width", "1"); lines.setAttribute("height", "1");   // the SVG overflows (visible) in board units
+  const label = h("span", { class: "sb-zoom", "aria-live": "polite" }, "100%");
+  let vw = 0, vh = 0, k = 1, tx = 0, ty = 0;
+  const MIN = .1, MAX = 3;
+  const apply = () => {
+    world.style.transform = `translate(${tx.toFixed(1)}px, ${ty.toFixed(1)}px) scale(${k.toFixed(4)})`;
+    label.textContent = Math.round(k * 100) + "%";
+    view.dataset.zoom = k.toFixed(3);
+  };
+  const zoomAt = (nk, px, py) => {   // keep the board point under (px, py) where it is
+    nk = Math.min(MAX, Math.max(MIN, nk));
+    tx = px - (px - tx) * (nk / k); ty = py - (py - ty) * (nk / k); k = nk; apply();
+  };
+  const size = () => { vw = view.clientWidth; vh = view.clientHeight; };
+  const fit = () => {
+    size(); const m = vw < 640 ? 14 : 40;
+    k = Math.min((vw - m * 2) / bw, (vh - m * 2) / bh, 1.25);
+    tx = (vw - bw * k) / 2 - box.x0 * k; ty = (vh - bh * k) / 2 - box.y0 * k; apply();
+  };
+  const start = () => {   // on a phone the whole board is too small to read: begin at a readable size, top left
+    fit();
+    if (vw < 640 && k < .75) { k = .75; tx = 14 - box.x0 * k; ty = (vh - bh * k) / 2 - box.y0 * k; apply(); }
+  };
+  const btn = (t, name, fn) => h("button", { type: "button", class: "sb-btn", "aria-label": name, title: name, onclick: fn }, t);
+  const ctl = h("div", { class: "sb-ctl", role: "group", "aria-label": "Zoom" },
+    btn("−", "Zoom out", () => { size(); zoomAt(k / 1.25, vw / 2, vh / 2); }), label,
+    btn("+", "Zoom in", () => { size(); zoomAt(k * 1.25, vw / 2, vh / 2); }),
+    h("button", { type: "button", class: "sb-btn sb-fit", onclick: fit, title: "Fit the whole board" }, "Fit"));
+  const hint = h("p", { class: "sb-hint" }, "Read-only demo. Drag to move, scroll or pinch to zoom.");
+  view.append(ctl, hint);
+  // as text, for screen readers and anyone who prefers it: every note in reading order
+  const flat = els.filter(e => e.text && e.type !== "arrow").sort((a, c) => (a.y - c.y) || (a.x - c.x));
+  pane.append(h("details", { class: "sb-astext" }, h("summary", {}, "Board as text"),
+    h("ul", {}, flat.map(e => { const li = h("li", {}); if (e.type === "frame") li.append(h("b", {}, e.text)); else sbRich(li, e.text); return li; }))));
+  // pan and pinch, with pointer events
+  const ptrs = new Map();
+  let pinch = null;
+  view.addEventListener("pointerdown", e => {
+    if (e.target.closest(".sb-ctl, .sb-hint")) return;
+    try { view.setPointerCapture?.(e.pointerId); } catch { /* a pointer that is already gone */ } ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (ptrs.size === 2) { const [p, q] = [...ptrs.values()]; pinch = { d: Math.hypot(p.x - q.x, p.y - q.y) || 1, k }; }
+    view.classList.add("panning");
+  });
+  view.addEventListener("pointermove", e => {
+    const p = ptrs.get(e.pointerId); if (!p) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
+    if (ptrs.size >= 2 && pinch) {
+      const [a, c] = [...ptrs.values()], r = view.getBoundingClientRect();
+      zoomAt(pinch.k * (Math.hypot(a.x - c.x, a.y - c.y) / pinch.d), (a.x + c.x) / 2 - r.left, (a.y + c.y) / 2 - r.top);
+    } else { tx += dx; ty += dy; apply(); }
+  });
+  const up = e => { ptrs.delete(e.pointerId); pinch = null; if (!ptrs.size) view.classList.remove("panning"); };
+  view.addEventListener("pointerup", up); view.addEventListener("pointercancel", up);
+  view.addEventListener("wheel", e => {
+    e.preventDefault(); const r = view.getBoundingClientRect();
+    if (e.ctrlKey || Math.abs(e.deltaY) >= Math.abs(e.deltaX)) zoomAt(k * Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .0015)), e.clientX - r.left, e.clientY - r.top);
+    else { tx -= e.deltaX; apply(); }
+  }, { passive: false });
+  view.addEventListener("keydown", e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    size(); const step = 60, key = e.key;
+    if (key === "+" || key === "=") zoomAt(k * 1.25, vw / 2, vh / 2);
+    else if (key === "-" || key === "_") zoomAt(k / 1.25, vw / 2, vh / 2);
+    else if (key === "0") fit();
+    else if (key === "ArrowLeft") { tx += step; apply(); } else if (key === "ArrowRight") { tx -= step; apply(); }
+    else if (key === "ArrowUp") { ty += step; apply(); } else if (key === "ArrowDown") { ty -= step; apply(); }
+    else return;
+    e.preventDefault();
+  });
+  if ("ResizeObserver" in window) {   // keep the board centred when the window changes size (before the person has moved it)
+    let first = true, touched = false;
+    view.addEventListener("pointerdown", () => { touched = true; }, { once: true });
+    new ResizeObserver(() => { if (first) { first = false; start(); } else if (!touched) start(); }).observe(view);
+  } else start();
 }
 function viewNewBoard() {
   const f = h("form", { class: "form-card", onsubmit: async e => {

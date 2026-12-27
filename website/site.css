@@ -99,7 +99,11 @@ h3 { font-size: 1.3rem; }
 .hero h1 { font-size: clamp(2.7rem, 5vw, 4.5rem); letter-spacing: -.04em; line-height: 1; color: #fff; }
 .lede { font-size: clamp(1.05rem, 1.5vw, 1.2rem); color: var(--on-night); max-width: 46ch; margin: 22px 0 24px; }
 .cta-row { display: flex; flex-wrap: wrap; gap: 12px; }
-.fine { margin-top: 18px; color: var(--on-night-mute); font-size: .92rem; max-width: 52ch; }
+.hero-demo { margin: 16px 0 0; }
+.hero-demo a { color: var(--on-night); font-weight: 800; text-underline-offset: 4px; display: inline-flex; align-items: center; min-height: 44px; }
+.hero-demo a:hover { color: #fff; }
+.full-demo { display: none; margin: 0; }
+.fine { margin-top: 6px; color: var(--on-night-mute); font-size: .92rem; max-width: 52ch; }
 
 /* the stage, the page's one orchestrated moment: 4.2 s. Its base state is the end state (After): without script, or with
    reduced motion, that is what shows. data-step: 0 empty, 1 the clutter (0-1.5 s), 2 the turn (1.5-2.4 s), 3 the window
@@ -262,7 +266,7 @@ h3 { font-size: 1.3rem; }
 .window { border-radius: 12px; overflow: hidden; background: var(--night); box-shadow: 0 20px 48px -20px rgba(13, 56, 38, .28); border: 1px solid #0a2b1d; }
 .window-bar { height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; color: var(--on-night-mute); font-size: .88rem; border-bottom: 1px solid rgba(255,255,255,.08); }
 .window-title { flex: 1; }
-.window-open { color: var(--on-night); font-size: .9rem; min-height: 44px; display: inline-flex; align-items: center; padding: 0 8px; }
+.window-open { color: var(--on-night); text-decoration: underline; text-underline-offset: 3px; font-size: .9rem; min-height: 44px; display: inline-flex; align-items: center; padding: 0 8px; }
 .window-body { position: relative; height: clamp(480px, calc(100svh - 150px), 720px); }
 .window-body iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--paper); }
 .tour-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
@@ -279,17 +283,6 @@ h3 { font-size: 1.3rem; }
 .tour-ring.on path { animation: draw .6s var(--ease) forwards; }
 .tour-fail { position: absolute; inset: 44px 0 0; z-index: 3; display: grid; place-content: center; justify-items: center; gap: 12px; background: rgba(13, 56, 38, .92); color: #fff; text-align: center; }
 .tour-fail p { margin: 0; font-weight: 800; }
-.tour-board { position: absolute; z-index: 0; background: var(--paper); border-left: 1px solid var(--line); overflow: hidden; }
-.tour-board .tb-head { padding: 14px 20px; border-bottom: 1px solid var(--line); font-weight: 800; display: flex; justify-content: space-between; gap: 10px; background: var(--card); font-size: 15px; }
-.tour-board .tb-head span { color: var(--mute); font-weight: 600; font-size: 13px; }
-.tour-board .tb-canvas { position: absolute; left: 0; right: 0; top: 50px; bottom: 34px; background: radial-gradient(circle, #e2dac4 1px, transparent 1.2px) 0 0 / 22px 22px; }
-.tb-el { position: absolute; font-size: 13px; line-height: 1.3; color: var(--ink); overflow: hidden; }
-.tb-sticky { padding: 10px; border-radius: 4px; box-shadow: 0 6px 14px -8px rgba(0,0,0,.4); }
-.tb-sticky.green { background: #cfe9d6; } .tb-sticky.yellow { background: #fbe9a6; } .tb-sticky.pink { background: #f6cfd8; } .tb-sticky.blue { background: #cfe1f6; }
-.tb-frame { border: 2px dashed #9aa79f; border-radius: 6px; overflow: visible; }
-.tb-frame > span { position: absolute; top: -22px; left: 0; font-weight: 800; color: var(--mute); }
-.tb-text { font-weight: 800; letter-spacing: -.02em; }
-.tb-note { position: absolute; left: 0; right: 0; bottom: 0; padding: 7px 20px; font-size: 13px; color: var(--mute); background: var(--card); border-top: 1px solid var(--line); }
 .tour-bar { margin-top: 14px; padding: 10px 2px 0; border-top: 2px solid var(--emerald); }
 .tour-cap { margin: 0; min-height: 1.65em; }
 
@@ -584,6 +577,10 @@ details p { color: #2b3832; padding-bottom: 6px; max-width: 58ch; margin: 0 0 10
   .window-body iframe { pointer-events: none; }   /* a preview: the page scrolls past it until "Explore app" */
   .window-wrap.exploring iframe { pointer-events: auto; }
   .explore { display: inline-flex; }
+  .full-demo { display: block; }
+  .full-demo .btn { width: 100%; }
+  .hero-demo { margin-top: 2px; }
+  .hero-demo a { min-height: 40px; }
   .vig { padding: 16px; }
   .how, .faq { padding: 18px 0; }
   .host { padding: 24px 0 18px; }

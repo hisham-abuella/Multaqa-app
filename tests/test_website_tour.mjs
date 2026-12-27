@@ -151,13 +151,13 @@ async function main() {
       await p.eval("document.querySelector('#tour-pause').click()");   // Resume
       await waitFor(() => p.eval("document.querySelector('#tour-cursor').classList.contains('on')"), { timeout: 6000, msg: "no cursor" });
       await p.eval(`${FR}.document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`);
-      const r = await p.eval("({ cur: document.querySelector('#tour-cursor').classList.contains('on'), ring: document.querySelector('#tour-ring').classList.contains('on'), board: document.querySelector('#tour-board').hidden, paused: document.querySelector('#tour-pause').textContent })");
-      return (!r.cur && !r.ring && r.board && r.paused === "Resume") || JSON.stringify(r);
+      const r = await p.eval("({ cur: document.querySelector('#tour-cursor').classList.contains('on'), ring: document.querySelector('#tour-ring').classList.contains('on'), paused: document.querySelector('#tour-pause').textContent })");
+      return (!r.cur && !r.ring && r.paused === "Resume") || JSON.stringify(r);
     });
     await check("tour: Escape leaves no ring, cursor or board", async () => {
       await p.eval("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
       await sleep(1200);
-      return (await p.eval("(() => !document.querySelector('#tour-ring').classList.contains('on') && !document.querySelector('#tour-cursor').classList.contains('on') && document.querySelector('#tour-board').hidden && !document.querySelector('#tour-start').hidden)()")) || "overlay left behind";
+      return (await p.eval("(() => !document.querySelector('#tour-ring').classList.contains('on') && !document.querySelector('#tour-cursor').classList.contains('on') && !document.querySelector('#tour-start').hidden)()")) || "overlay left behind";
     });
     await check("chapters: a chapter drives the app there, marks itself and starts no tour", async () => {
       await p.eval("document.querySelector('.chap[data-ch=\"2\"]').click()");
@@ -168,9 +168,10 @@ async function main() {
     });
     await check("chapters: the Board chapter shows the board; touching the app clears it", async () => {
       await p.eval("document.querySelector('.chap[data-ch=\"5\"]').click()");
-      await waitFor(() => p.eval("!document.querySelector('#tour-board').hidden && document.querySelectorAll('#tour-board .tb-sticky').length > 0"), { timeout: 10000, msg: "no board" });
+      await waitFor(() => p.eval(`${FR}.document.querySelectorAll('#main .sb-sticky').length === 5`), { timeout: 10000, msg: "the app did not draw the board" });
+      await waitFor(() => p.eval("document.querySelector('#tour-ring').classList.contains('on')"), { timeout: 6000, msg: "no ring on the open question" });
       await p.eval(`${FR}.document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`);
-      return (await p.eval("document.querySelector('#tour-board').hidden")) || "board still shown after touching the app";
+      return (await p.eval("!document.querySelector('#tour-ring').classList.contains('on') && !document.querySelector('#tour-board')")) || "ring still shown after touching the app, or an old board overlay is back";
     });
     await check("tour: five stops, under 30 s from Play to the end", async () => {
       await p.eval("document.querySelector('#tour-start').click()");
@@ -275,6 +276,59 @@ async function main() {
       });
       await check(`${label}: no console errors`, () => p.errors.length === 0 || p.errors.join(" | "));
     };
+    // ---- the full demo links ----
+    await check("full demo: links in the hero, the window's title bar, under the chapters and in Set up, all new-tab and pointing at demo/", async () => {
+      const r = await p.eval(`[...document.querySelectorAll('a[href="demo/"]')].map(a => ({ where: a.closest('.hero') ? 'hero' : a.closest('.window-bar') ? 'bar' : a.closest('.tour-side') ? 'chapters' : a.closest('.other-paths') ? 'paths' : '?', t: a.target, rel: a.rel, txt: a.textContent.trim() }))`);
+      const got = r.map(x => x.where).sort().join();
+      return (got === "bar,chapters,hero,paths" && r.every(x => x.t === "_blank" && /noopener/.test(x.rel) && /full demo/i.test(x.txt))) || JSON.stringify(r);
+    });
+    // ---- the demo on its own: the board is drawn ----
+    const standalone = async (w, h, label) => {
+      await p.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: w < 500 });
+      for (const [slug, want] of [["garden", { stickies: 5, texts: ["Elm Street garden", "Beds", "Bed 1:", "Who waters in August?", "Rain barrel or a tap from the hall?"] }], ["books", { stickies: 3, texts: [] }]]) {
+        await p.goto(`${site}demo/#/${slug}/board`);
+        await check(`${label}: the ${slug} board is drawn (frames, stickies, texts from boards/${slug}.json), not a text dump`, async () => {
+          const json = await (await fetch(`${site}demo/boards/${slug}.json`)).json();
+          await waitFor(() => p.eval("!!document.querySelector('#main .sb-world')"), { timeout: 8000, msg: "no drawn board" });
+          const r = await p.eval(`(() => { const m = document.querySelector('#main'); return { st: m.querySelectorAll('.sb-sticky').length, fr: m.querySelectorAll('.sb-frame').length, arrows: m.querySelectorAll('.sb-arrow').length, view: m.querySelector('.sb-view').textContent, md: !!m.querySelector('.doc.md') }; })()`);
+          const sticky = json.elements.filter(e => e.type === "sticky").length, frames = json.elements.filter(e => e.type === "frame").length, arrows = json.elements.filter(e => e.type === "arrow").length;
+          const missing = json.elements.filter(e => e.text && e.type !== "arrow").map(e => e.text.replace(/\*\*/g, "")).filter(t => !r.view.includes(t.replace(/\s+/g, " ").trim()) && !r.view.replace(/\s+/g, " ").includes(t.replace(/\s+/g, " ").trim()));
+          return (r.st === sticky && r.st === want.stickies && r.fr === frames && r.arrows === arrows && !r.md && missing.length === 0) || JSON.stringify({ r, sticky, frames, arrows, missing });
+        });
+      }
+      await p.goto(`${site}demo/#/garden/board`);
+      await waitFor(() => p.eval("!!document.querySelector('#main .sb-world')"), { timeout: 8000, msg: "no drawn board" });
+      await check(`${label}: the whole board is reachable and readable, the text version is there, and the board stays inside the page`, async () => {
+        const r = await p.eval(`(() => { const v = document.querySelector('.sb-view').getBoundingClientRect(), t = document.querySelector('.sb-astext'), z = +document.querySelector('.sb-view').dataset.zoom; const st = [...document.querySelectorAll('.sb-sticky')].map(e => e.getBoundingClientRect()); return { z, vOk: v.width > 0 && v.height > 150 && v.right <= innerWidth + 1, text: !!t && /Board as text/.test(t.textContent) && t.textContent.includes("Who waters in August?"), fs: parseFloat(getComputedStyle(document.querySelector('.sb-sticky .sb-txt')).fontSize) * z, sw: document.documentElement.scrollWidth, st: st.length }; })()`);
+        return (r.vOk && r.text && r.fs >= 9 && r.sw <= w + 1) || JSON.stringify(r);
+      });
+      await check(`${label}: the buttons zoom out, zoom in and fit; a drag pans`, async () => {
+        const g = () => p.eval("({ z: +document.querySelector('.sb-view').dataset.zoom, t: document.querySelector('.sb-world').style.transform, label: document.querySelector('.sb-zoom').textContent })");
+        const bh = await p.eval("Math.min(...[...document.querySelectorAll('.sb-btn')].map(b => b.getBoundingClientRect().height))");
+        if (w < 500 && bh < 44) return "buttons are " + bh + " px";
+        await p.eval("document.querySelector('.sb-fit').click()");
+        const f = await g();
+        await p.eval("document.querySelector('[aria-label=\"Zoom in\"]').click()");
+        const zin = await g();
+        await p.eval("document.querySelector('[aria-label=\"Zoom out\"]').click(); document.querySelector('[aria-label=\"Zoom out\"]').click()");
+        const zout = await g();
+        if (!(zin.z > f.z && zout.z < zin.z && zout.z < f.z && Math.abs(parseInt(zout.label) - zout.z * 100) <= 1)) return JSON.stringify({ f, zin, zout });
+        await p.eval("document.querySelector('.sb-fit').click()");
+        const before = await g();
+        await p.eval(`(() => { const v = document.querySelector('.sb-view'), r = v.getBoundingClientRect(); const o = (t, x, y) => v.dispatchEvent(new PointerEvent(t, { bubbles: true, pointerId: 7, clientX: x, clientY: y })); o('pointerdown', r.left + 100, r.top + 100); o('pointermove', r.left + 160, r.top + 130); o('pointerup', r.left + 160, r.top + 130); })()`);
+        const after = await g();
+        await p.eval("document.querySelector('.sb-view').dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -200, clientX: 300, clientY: 300 }))");
+        const wheel = await g();
+        return (before.t !== after.t && wheel.z > after.z) || JSON.stringify({ before, after, wheel });
+      });
+      await check(`${label}: no console errors`, () => p.errors.length === 0 || p.errors.join(" | "));
+      p.errors.length = 0;
+    };
+    await standalone(1440, 900, "demo 1440");
+    await standalone(390, 844, "demo phone 390");
+    await standalone(360, 740, "demo phone 360");
+    await p.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await p.goto(site);
     await p.eval("window.scrollTo(0, 0)");
     await endStates("1440 animations", false);
     await p.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
@@ -289,10 +343,10 @@ async function main() {
         const r = await p.eval(`(() => { const bad = []; for (const e of document.querySelectorAll("body *")) { const b = e.getBoundingClientRect(); if (b.width && (b.right > innerWidth + 1 || b.left < -1) && !e.closest(".host-grid, .chapters, .stage-box, .topnav ul, .term-body, iframe, .code, .skip") && !e.classList.contains("skip")) bad.push(e.tagName + "." + e.className); } return { sw: document.documentElement.scrollWidth, bad: bad.slice(0, 5) }; })()`);
         return (r.sw <= w && r.bad.length === 0) || JSON.stringify(r);
       });
-      if (w === 390) await check("phone 390: page is under 4,900 px tall", async () => {
+      if (w === 390) await check("phone 390: page is under 5,000 px tall", async () => {
         await sleep(2500);
         const hgt = await p.eval("document.documentElement.scrollHeight");
-        return hgt < 4900 || "height " + hgt;
+        return hgt < 5000 || "height " + hgt;
       });
       await check(`phone ${w}: the whole hero, both buttons included, fits the first screen`, async () => {
         const r = await p.eval("(() => { const b = document.querySelector('.cta-row').getBoundingClientRect(); const ts = [...document.querySelectorAll('.cta-row .btn')].map(e => Math.round(e.getBoundingClientRect().height)); return { bottom: Math.round(b.bottom), vh: innerHeight, ts }; })()");
@@ -320,10 +374,10 @@ async function main() {
         const r = await p.eval(`(() => { const bad = []; for (const e of document.querySelectorAll(".ba button, .menu-btn, .y-tab, .copy, .hn-btn, .chap, .tabs button, .btn, .get-opt, .guide-link, summary")) { const b = e.getBoundingClientRect(); if (b.width && b.height && b.height < 43.5 && getComputedStyle(e).visibility !== "hidden") bad.push(e.className + ":" + Math.round(b.height)); } return bad.slice(0, 8); })()`);
         return r.length === 0 || r.join(" ");
       });
-      await check(`phone ${w}: the demo is a preview (the page scrolls past it) until Explore app; Expand is a 44 px link; chapters all show; host cards swipe with a counter`, async () => {
+      await check(`phone ${w}: the demo is a preview (the page scrolls past it) until Explore app; the full-demo link is 44 px; chapters all show; host cards swipe with a counter`, async () => {
         const r = await p.eval(`(() => { const f = document.querySelector("#wbody").getBoundingClientRect().height, c = document.querySelector("#chapters"), g = document.querySelector("#host-grid"), ex = document.querySelector(".window-open").getBoundingClientRect();
           return { f, vh: innerHeight, allChips: c.scrollWidth <= c.clientWidth + 1, pe: getComputedStyle(document.querySelector("#demo")).pointerEvents, title: document.querySelector(".window-title").textContent, expandH: Math.round(ex.height), expandTxt: document.querySelector(".window-open").textContent.trim(), cards: g.scrollWidth > g.clientWidth, chipH: Math.min(...[...c.querySelectorAll(".chap")].map(b => b.getBoundingClientRect().height)), chipF: getComputedStyle(c.querySelector(".chap")).fontSize }; })()`);
-        if (!(r.f <= r.vh * .7 && r.allChips && r.pe === "none" && r.title === "Read-only demo" && r.expandH >= 44 && r.expandTxt === "Expand ↗" && r.cards && r.chipH >= 44 && r.chipF === "14px")) return JSON.stringify(r);
+        if (!(r.f <= r.vh * .7 && r.allChips && r.pe === "none" && r.title === "Read-only demo" && r.expandH >= 44 && /^Open the full demo ↗/.test(r.expandTxt) && r.cards && r.chipH >= 44 && r.chipF === "14px")) return JSON.stringify(r);
         await p.eval("document.querySelector('#explore').click()");
         if ((await p.eval("getComputedStyle(document.querySelector('#demo')).pointerEvents")) !== "auto") return "Explore app did not enable the app";
         await p.eval("document.querySelector('#explore').click()");

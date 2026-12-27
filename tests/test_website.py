@@ -161,6 +161,29 @@ class StaticMode(unittest.TestCase):
         css = (ROOT / "web" / "app.css").read_text(encoding="utf-8")
         self.assertRegex(css, r"\.mark-in \{[^}]*z-index: 1")   # the rotated square must not cover the initials
 
+    def test_live_mode_keeps_the_embedded_board(self):
+        """Only the read-only copy draws the board from boards/<name>.json; live mode still embeds the whiteboard server."""
+        vb = block(self.APP, "function viewBoard(name) {", "\n}\n")
+        self.assertIn("const url = LIVE ? boardUrl(name) : \"\";", vb)
+        self.assertIn('h("iframe", { class: "boardframe", src: url', vb)
+        self.assertIn("} else if (!LIVE && STATIC) {", vb)
+        self.assertLess(vb.index("if (url) {"), vb.index("} else if (!LIVE && STATIC) {"))   # the embedded board is tried first
+        self.assertIn("The whiteboard isn't running. Start the app without --no-board.", vb)   # live fallback unchanged
+        self.assertNotIn("staticBoard", block(self.APP, "function boardUrl(name) {", "\n}\n"))
+        # the drawing code never writes: no fetch method other than GET, no api() call
+        draw = block(self.APP, "function staticBoard(b) {", "\n}\nfunction viewNewBoard")
+        self.assertNotIn("api(", draw)
+        self.assertNotIn("method:", draw)
+        self.assertNotIn(".innerHTML = ", draw.replace("lines.innerHTML", ""))   # board text goes in as text nodes
+
+    def test_full_demo_links(self):
+        page = (SITE / "index.html").read_text(encoding="utf-8")
+        links = re.findall(r'<a [^>]*href="demo/"[^>]*>', page)
+        self.assertEqual(len(links), 4, links)   # hero, window title bar, under the chapters, Other paths
+        for a in links:
+            self.assertIn('target="_blank"', a)
+            self.assertIn('rel="noopener"', a)
+
     def test_no_query_override(self):
         self.assertNotIn("URLSearchParams(location.search).has", self.APP)
         line = next(l for l in self.APP.splitlines() if l.startswith("const LIVE"))
