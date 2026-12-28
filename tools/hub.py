@@ -7,11 +7,13 @@ Standard library only.
 import contextlib
 import datetime
 import hashlib
+import heapq
 import json
 import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,9 @@ except ImportError:   # loaded by path from another folder
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import multaqa_lock
+
+import multaqa_files as files
+import multaqa_ics
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent   # the app (code only)
 
@@ -81,7 +86,7 @@ class Space:
         self.boards_dir = self.path / "boards"
 
     def git(self, *args):
-        return subprocess.run(["git", "-C", str(self.path), *args], capture_output=True, text=True, timeout=60)
+        return git(*args, data=self.path)
 
     def remote(self):
         r = self.git("remote", "get-url", "origin")
@@ -255,6 +260,7 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 BOARD_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")   # also fits the whiteboard's own name rule
 DOC_RE = re.compile(rf"^(?:{PART}/){{0,3}}{PART}\.md$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+MAX_SEARCH = 100
 MAX_TEXT = 200_000
 MAX_FILE = 15 * 1024 * 1024
 FILE_TYPES = {  # extension -> (content type, kind). No SVG: it can carry scripts.
@@ -267,6 +273,10 @@ FILE_TYPES = {  # extension -> (content type, kind). No SVG: it can carry script
 FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
 DEFAULT_CHANNELS = {"general": "Decisions, plans and links. Everyone.",
                     "claude-log": "Each AI session posts what it did, what it pushed and what it left open."}
+
+
+class GitError(RuntimeError):
+    """Git did not finish. Never interpret this as an empty diff, missing remote or empty tree."""
 
 
 class CommitError(RuntimeError):
@@ -305,38 +315,17 @@ def contained(root, p):
     return p
 
 
-def atomic_write(path, data):
-    """Write the whole file at once: a temp file in the same folder, fsync, then rename over the old one,
-    so a reader sees the old or the new content, never half of it."""
-    path = pathlib.Path(path)
-    if isinstance(data, str):
-        data = data.encode("utf-8")
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix="." + path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, str(path))
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    try:   # make the rename itself durable
-        dfd = os.open(str(path.parent), os.O_RDONLY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
-    except OSError:
-        pass
+def atomic_write(path, data, limit=files.MAX_SYNC_TEXT):
+    files.atomic_write(path, data, limit)
+    invalidate_version()
+
+
+def json_bytes(obj, compact=False):
+    return ((json.dumps(obj) if compact else json.dumps(obj, indent=2, ensure_ascii=False)) + "\n").encode("utf-8")
 
 
 def write_json(path, obj, compact=False):
-    atomic_write(path, (json.dumps(obj) if compact else json.dumps(obj, indent=2, ensure_ascii=False)) + "\n")
+    atomic_write(path, json_bytes(obj, compact))
 
 
 def git_rule_name(path):
@@ -393,14 +382,20 @@ STALE = "Someone changed this item since you opened it. Reload it, then make you
 
 
 def clean_name(by):
-    by = " ".join(str(by or "").split())[:60]
+    by = one_line(by, 60, "Name")
     if not by:
         raise ValueError("say who is posting")
     return by.replace("#", "")
 
 
-def one_line(v, n):
-    s = " ".join(str(v or "").split())[:n]
+def limited(text, n, field):
+    if len(text) > n:
+        raise ValueError(f"{field} can have up to {n:,} characters. Shorten it and try again.")
+    return text
+
+
+def one_line(v, n, field="Text"):
+    s = limited(" ".join(str(v or "").split()), n, field)
     return s.encode("utf-8", "ignore").decode("utf-8")   # drops lone surrogates (\ud800 in JSON), which can't be sent
 
 
@@ -460,7 +455,8 @@ def board_file(name, space=None):
 
 def create_project(name, slug=None, description="", space=None):
     name = one_line(name, 60)
-    slug = slug or re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40].strip("-")
+    description = one_line(description, 200, "Description")
+    slug = slug or _name_id(name, "project")
     if not name or not SLUG_RE.match(slug or ""):
         raise ValueError("project needs a name (and a short id: a-z, 0-9, -)")
     # Secondary whiteboards are <slug>--<name>.json: a slug with "--" (or ending in "-") could take
@@ -478,12 +474,12 @@ def create_project(name, slug=None, description="", space=None):
     for ch, topic in DEFAULT_CHANNELS.items():
         (d / "channels" / ch).mkdir(parents=True)
         atomic_write(d / "channels" / ch / "README.md", f"# #{ch}\n\n{topic}\n")
-    write_json(d / "project.json", {"name": name, "description": one_line(description, 200)})
+    write_json(d / "project.json", {"name": name, "description": description})
     atomic_write(d / "links.json", "[]\n")
     atomic_write(d / "todo" / "todo.json", "[]\n")
     atomic_write(d / "calendar" / "events.json", "[]\n")
-    atomic_write(d / "docs" / "README.md", f"# {name}\n\n{one_line(description, 200)}\n")
-    atomic_write(d / "CLAUDE.md", GUIDE_TEMPLATE.format(name=name, slug=slug, description=one_line(description, 200)))
+    atomic_write(d / "docs" / "README.md", f"# {name}\n\n{description}\n")
+    atomic_write(d / "CLAUDE.md", GUIDE_TEMPLATE.format(name=name, slug=slug, description=description))
     contained(sp.path, sp.boards_dir).mkdir(parents=True, exist_ok=True)
     board = board_file(slug, sp)
     if not board.exists():   # the main whiteboard, so it opens right away
@@ -536,7 +532,7 @@ class Project:
             return None
 
     # ---- info ----
-    def info(self):
+    def info(self, *, local_only=None):
         meta = {}
         f = self._try(self.dir / "project.json")
         if f and f.is_file() and f.stat().st_size <= 100_000:   # synced data: checked, never trusted
@@ -549,11 +545,12 @@ class Project:
         name, desc, order = meta.get("name"), meta.get("description"), meta.get("order")
         initial = meta.get("initial")   # optional: up to two characters shown in the project's icon
         initial = one_line(initial, 2) if isinstance(initial, str) and 0 < len(initial.strip()) <= 2 else ""
-        return {"slug": self.slug, "initial": initial, "name": one_line(name, 60) if isinstance(name, str) and name.strip() else self.slug,
-                "description": one_line(desc, 200) if isinstance(desc, str) else "",
+        return {"slug": self.slug, "initial": initial, "name": one_line(name[:60], 60) if isinstance(name, str) and name.strip() else self.slug,
+                "description": one_line(desc[:200], 200) if isinstance(desc, str) else "",
                 "order": order if isinstance(order, int) and not isinstance(order, bool) and 0 <= order < 10000 else 99,
                 "logo": self.logo() is not None,
-                "space": self.space.id, "space_name": self.space.name, "local_only": not self.space.remote()}
+                "space": self.space.id, "space_name": self.space.name,
+                "local_only": not self.space.remote() if local_only is None else local_only}
 
     def logo(self):
         """The project's logo.png (a plain PNG file, not a link), or None."""
@@ -589,7 +586,7 @@ class Project:
         return out
 
     def add_board(self, title):
-        title = " ".join(str(title or "").split())[:60]
+        title = one_line(title, 60, "Board name")
         part = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[: max(1, 38 - len(self.slug))].strip("-")
         if not title or not part:
             raise ValueError("Give the board a name.")
@@ -600,27 +597,41 @@ class Project:
             raise ValueError("That name is too long; try a shorter one.")
         contained(self.data, self.space.boards_dir).mkdir(parents=True, exist_ok=True)
         bf = board_file(name, self.space)
-        write_json(bf, {"version": 0, "elements": []}, compact=True)
         tf = self.path(self.dir / "boards.json")
         titles = read_json(tf, {})
         titles[name] = title
-        write_json(tf, titles)
+        body = json_bytes(titles)
+        files.check_size(tf, len(body))
+        write_json(bf, {"version": 0, "elements": []}, compact=True)
+        atomic_write(tf, body)
         return {"name": name, "title": title, "paths": [bf, tf]}
 
     # ---- channels ----
-    def channels(self):
-        out = []
+    def _channel_dirs(self):
         d = self._try(self.channels_dir)
         if not d or not d.is_dir():
-            return out
-        for d in sorted(p for p in d.iterdir() if not p.is_symlink() and p.is_dir() and re.fullmatch(PART, p.name)):
+            return []
+        return sorted(p for p in d.iterdir() if not p.is_symlink() and p.is_dir() and re.fullmatch(PART, p.name))
+
+    def channel_warning(self, month):
+        if month and month.is_file() and month.stat().st_size >= files.MAX_SYNC_TEXT * 0.9:
+            return "This month’s file is nearly full. Start another channel soon."
+        return ""
+
+    def channels(self):
+        out = []
+        for d in self._channel_dirs():
             readme = self._try(d / "README.md")
             topic = ""
             if readme and readme.is_file():
                 lines = [l.strip() for l in readme.read_text(encoding="utf-8").splitlines()]
                 topic = next((l for l in lines if l and not l.startswith("#")), "")
             msgs = self.messages(d.name)
-            out.append({"name": d.name, "topic": topic, "count": len(msgs), "last": msgs[-1]["at"] if msgs else ""})
+            channel = {"name": d.name, "topic": topic, "count": len(msgs), "last": msgs[-1]["at"] if msgs else ""}
+            warning = self.channel_warning(self._try(d / time.strftime("%Y-%m.md")))
+            if warning:
+                channel["warning"] = warning
+            out.append(channel)
         return out
 
     def channel_dir(self, name):
@@ -638,8 +649,9 @@ class Project:
         d = self.path(self.channels_dir / name)
         if d.exists():
             raise ValueError(f"#{name} already exists")
+        topic = one_line(topic, 200, "Topic")
         d.mkdir(parents=True)
-        atomic_write(d / "README.md", f"# #{name}\n\n{one_line(topic, 200) or 'No topic yet.'}\n")
+        atomic_write(d / "README.md", f"# #{name}\n\n{topic or 'No topic yet.'}\n")
         return d
 
     def messages(self, name):
@@ -719,7 +731,10 @@ class Project:
     def _append(self, f, text):
         """Add to an append-only file, written whole (atomic_write), so readers never see half a message."""
         old = f.read_bytes() if f.exists() else b""
-        atomic_write(f, old + text.encode("utf-8"))
+        data = old + text.encode("utf-8")
+        if len(data) > files.MAX_SYNC_TEXT:
+            raise ValueError(f"{f.name} has reached its {files.MAX_SYNC_TEXT:,}-byte limit. Use another channel.")
+        atomic_write(f, data)
 
     def post(self, name, by, text, now=None, login="", reply_to=None):
         """Append a message. reply_to: the key of the message it answers (from messages()); login: the
@@ -768,11 +783,10 @@ class Project:
             st = os.fstat(f.fileno())
             return f.read().decode("utf-8"), st.st_mtime_ns
 
-    def doc_tree(self):
-        out = []
+    def _docs(self):
         top = self._try(self.docs_dir)
         if not top or not top.is_dir():
-            return out
+            return
         found = []
         for d, dirs, files in os.walk(str(top), followlinks=False):
             dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x))]
@@ -780,9 +794,14 @@ class Project:
         for p in sorted(found):
             rel = p.relative_to(self.docs_dir).as_posix()
             if DOC_RE.match(rel) and self._try(p) and p.is_file():
-                text, mtime = self._read_with_rev(p)
-                title = next((line[2:].strip() for line in text.splitlines() if line.startswith("# ")), "")
-                out.append({"path": rel, "title": title or p.stem, "mtime": mtime})
+                yield rel, p
+
+    def doc_tree(self):
+        out = []
+        for rel, p in self._docs():
+            text, mtime = self._read_with_rev(p)
+            title = next((line[2:].strip() for line in text.splitlines() if line.startswith("# ")), "")
+            out.append({"path": rel, "title": title or p.stem, "mtime": mtime})
         return out
 
     def read_doc(self, rel):
@@ -818,7 +837,9 @@ class Project:
             raise ValueError(f"{dst} already exists")
         b.parent.mkdir(parents=True, exist_ok=True)
         self.path(b)
+        files.check_size(b, a.stat().st_size)
         os.replace(str(a), str(b))
+        invalidate_version()
         root = self.docs_dir
         for d in [a.parent, *a.parent.parents]:  # drop folders the move left empty
             if d == root or root not in d.parents or d.is_symlink() or any(d.iterdir()):
@@ -862,22 +883,23 @@ class Project:
 
     def save_file(self, name, data):
         """Store an upload under a safe, unique name: YYYYMMDD-HHMM-<cleaned name>."""
-        base = re.sub(r"\.{2,}", ".", re.sub(r"[^A-Za-z0-9._-]+", "-", str(name or ""))).strip("-.") or "file"
-        ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
+        stem, _, ext = str(name or "").rpartition(".")
+        ext = ext.lower() if stem.strip("-.") else ""
+        stem = re.sub(r"\.{2,}", ".", re.sub(r"[^A-Za-z0-9._-]+", "-", stem)).strip("-.")
         if ext not in FILE_TYPES:
             raise ValueError("Attach images (png, jpg, gif, webp), PDF, Markdown, HTML or text files.")
         if not data:
             raise ValueError("The file is empty.")
         if len(data) > MAX_FILE:
             raise ValueError("Files can be up to 15 MB.")
-        stem = base[: -(len(ext) + 1)][:80] or "file"
+        stem = stem[:80].rstrip(".") or "file"
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M")
         fname, n = f"{stamp}-{stem}.{ext}", 2
         d = self._safe_files_dir()
         while (d / fname).exists() or (d / fname).is_symlink():
             fname, n = f"{stamp}-{stem}-{n}.{ext}", n + 1
         d.mkdir(parents=True, exist_ok=True)
-        atomic_write(self.path(d / fname), data)
+        atomic_write(self.path(d / fname), data, files.MAX_SYNC_FILE)
         return {"name": fname, "size": len(data), "kind": FILE_TYPES[ext][1]}
 
     # ---- history ----
@@ -896,11 +918,17 @@ class Project:
     def events(self):
         return read_json(self.path(self.cal), [])
 
-    def _event_fields(self, e):
+    def _event_fields(self, e, old=None):
         """Validate an event (or a meeting: a single day with a time). Returns the fields without an id."""
         if not isinstance(e, dict):
             raise ValueError("event must be an object")
-        title = one_line(e.get("title"), 200)
+        def field(k, n):
+            v = e.get(k)
+            if old and isinstance(v, str) and len(v) > n and v == old.get(k):
+                return v   # allow an unrelated edit without shortening a legacy field
+            return one_line(v, n, k.title())
+
+        title = field("title", 200)
         start, end = str(e.get("start", "")), str(e.get("end") or e.get("start", ""))
         if not title or not DATE_RE.match(start) or not DATE_RE.match(end):
             raise ValueError("An event needs a title and dates as YYYY-MM-DD.")
@@ -922,7 +950,7 @@ class Project:
                 raise ValueError("duration: minutes, 5 to 600")
             ev["duration"] = int(d)
         for k, n in (("who", 120), ("where", 300), ("notes", 2000)):
-            v = one_line(e.get(k), n)
+            v = field(k, n)
             if v:
                 ev[k] = v
         return ev
@@ -930,7 +958,27 @@ class Project:
     def _save_events(self, evs):
         evs.sort(key=lambda x: (x["start"], x.get("time", ""), x.get("end", x["start"]), x["id"]))
         self.path(self.cal.parent).mkdir(parents=True, exist_ok=True)
-        write_json(self.path(self.cal), evs)
+        # Build and size-check both candidates before replacing either file.
+        src = self.path(self.cal)
+        dest = self.path(self.cal.with_name(f"{self.slug}.ics"))
+        meta = read_json(self.path(self.dir / "project.json"), {})
+        meta = meta if isinstance(meta, dict) else {}
+        body = json_bytes(evs)
+        files.check_size(src, len(body))
+        try:
+            export = multaqa_ics.render(evs, self.slug, meta.get("name") or self.slug, multaqa_ics.uid_suffix(meta))
+        except (ValueError, OverflowError, KeyError, TypeError, AttributeError) as e:
+            raise ValueError(f"Could not build the calendar. Nothing was saved. {e}") from e
+        old = dest.read_bytes() if dest.exists() else None
+        atomic_write(dest, export)
+        try:
+            atomic_write(src, body)
+        except OSError:
+            if old is None:
+                dest.unlink()
+            else:
+                atomic_write(dest, old)
+            raise
 
     def add_event(self, e, login=""):
         fields = self._event_fields(e)
@@ -959,7 +1007,7 @@ class Project:
         merged = {**old, **{k: v for k, v in changes.items() if k in EVENT_FIELDS}}
         if "start" in changes and "end" not in changes and old.get("end", old["start"]) == old["start"]:
             merged.pop("end", None)
-        fields = self._event_fields(merged)
+        fields = self._event_fields(merged, old)
         changed = sorted(k for k in (set(fields) | set(old)) - {"id", "changed", "login", "changed_login"}
                          if fields.get(k) != old.get(k))
         new = {"id": eid, **fields}
@@ -996,14 +1044,14 @@ class Project:
 
     def add_todo(self, t, by, login=""):
         by = clean_name(by)
-        text = one_line((t or {}).get("text"), 300)
+        text = one_line((t or {}).get("text"), 300, "Item")
         if not text:
             raise ValueError("A TODO item needs text.")
         items = self.todos()
         n = max([int(x["id"][1:]) for x in items if re.fullmatch(r"t\d+", x["id"])] or [0]) + 1
         item = {"id": f"t{n}", "text": text, "done": False}
         for k in ("who", "day", "ref", "group"):
-            v = one_line(t.get(k), 120)
+            v = one_line(t.get(k), 120, k.title())
             if v:
                 item[k] = v
         if clean_login(login):
@@ -1037,7 +1085,7 @@ class Project:
         for k in TODO_FIELDS:
             if k not in changes:
                 continue
-            v = one_line(changes.get(k), 300 if k == "text" else 120)
+            v = one_line(changes.get(k), 300 if k == "text" else 120, k.title())
             if k == "text" and not v:
                 raise ValueError("A TODO item needs text.")
             if v != t.get(k, ""):
@@ -1087,28 +1135,45 @@ class Project:
     def search(self, query, limit=30):
         """Every place in the project where all the words of `query` appear (Arabic marks ignored)."""
         words = [w for w in fold(query).split() if w]
-        if not words:
+        limit = min(limit, MAX_SEARCH)
+        if not words or limit <= 0:
             return []
         hits = []
+        order = 0
 
         def look(kind, where, text, at=""):
+            nonlocal order
+            # Later ties lose, just like a stable descending sort. Skip folding unrankable rows.
+            if len(hits) == limit and at <= hits[0][0]:
+                return
             t = fold(text)
             if all(w in t for w in words):
                 i = t.find(words[0])
                 lo = max(0, i - 90)
                 snip = " ".join(str(text)[lo:lo + 260].split())   # fold keeps length for Latin text; close enough for Arabic
-                hits.append({"kind": kind, "where": where, "at": at, "snippet": ("…" if lo else "") + snip})
-        for c in self.channels():
-            for m in self.messages(c["name"]):
-                look("message", f"#{c['name']} key {m['key']}", f"{m['by']}: {m['text']}", m["at"])
+                hit = {"kind": kind, "where": where, "at": at, "snippet": ("…" if lo else "") + snip}
+                order += 1
+                heapq.heappush(hits, (at, -order, hit))
+                if len(hits) > limit:
+                    heapq.heappop(hits)
+        for d in self._channel_dirs():
+            for m in self.messages(d.name):
+                look("message", f"#{d.name} key {m['key']}", f"{m['by']}: {m['text']}", m["at"])
         for t in self.todos():
+            if len(hits) == limit:
+                break
             look("todo", t["id"], " ".join([t.get("text", ""), t.get("who", ""), t.get("group", "")] +
                                            [c.get("text", "") for c in t.get("comments", [])]))
-        for d in self.doc_tree():
-            look("doc", d["path"], self.read_doc(d["path"])["text"])
+        if len(hits) < limit:
+            for rel, p in self._docs():
+                look("doc", rel, self._read_with_rev(p)[0])
+                if len(hits) == limit:
+                    break
         for e in self.events():
             look("event", e["id"], " ".join(str(e.get(k, "")) for k in ("title", "who", "where", "notes")), e["start"])
         for b in self.boards():
+            if len(hits) == limit:
+                break
             try:
                 f = board_file(b["name"], self.space)
             except ValueError:
@@ -1119,10 +1184,11 @@ class Project:
                 except (ValueError, AttributeError):
                     continue
                 for el in els:
+                    if len(hits) == limit:
+                        break
                     if el.get("text"):
                         look("whiteboard", f"{b['name']} item {el.get('id')}", el["text"])
-        hits.sort(key=lambda x: x["at"], reverse=True)
-        return hits[:limit]
+        return [hit for _, _, hit in sorted(hits, reverse=True)]
 
     def digest(self, per_channel=5):
         info = self.info()
@@ -1170,7 +1236,7 @@ def now_str():
 
 
 def _comment(by, text, login=""):
-    text = text.replace("\r", "").strip()[:5000]
+    text = limited(text.replace("\r", "").strip(), 5000, "Comment")
     if not text:
         raise ValueError("empty comment")
     c = {"at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), "by": clean_name(by), "text": text}
@@ -1229,7 +1295,36 @@ def home_summary():
 
 def git(*args, data=None):
     """Git in a data repo (content: every save is a commit there); the first space unless data is given."""
-    return subprocess.run(["git", "-C", str(data or DATA), *args], capture_output=True, text=True, timeout=60)
+    cmd = ["git", "-C", str(data or DATA), *args]
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    try:
+        # run(timeout=...) kills Git outright, stranding lockfiles and child processes. Give Git and
+        # its helpers a chance to clean up together, then reap them before releasing our write lock.
+        with subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, start_new_session=os.name == "posix") as proc:
+            try:
+                out, err = proc.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                if os.name == "posix":
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGTERM)
+                else:
+                    proc.terminate()
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    if os.name == "posix":
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(proc.pid, signal.SIGKILL)
+                    else:
+                        proc.kill()
+                    proc.wait()
+                raise
+            return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        raise GitError(f"git {args[0]} timed out. Check Git on this computer and try Sync again.") from None
+    except OSError as e:
+        raise GitError(f"Could not run git {args[0]}: {e}") from e
 
 
 DATA_TOP = ("README.md", ".gitignore", ".gitattributes")
@@ -1281,7 +1376,7 @@ def data_tree_problem(ref="HEAD", data=None):
 
 def app_git(*args):
     """Git in the app's own repo (code; changed only by Update to latest)."""
-    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, timeout=60)
+    return git(*args, data=ROOT)
 
 
 def commit(paths, message, login=""):
@@ -1366,14 +1461,34 @@ def _commit_rels(rels, message, data=None):
     return True
 
 
+_version_lock = threading.Lock()
+_version_cache = None
+
+
+def invalidate_version():
+    global _version_cache
+    with _version_lock:
+        _version_cache = None
+
+
 def version():
-    """A cheap fingerprint of all content, so the page knows when to refresh."""
-    h = 0
-    for p in (q for sp in spaces() if sp.projects_dir.is_dir() for q in sp.projects_dir.rglob("*")):
-        if p.is_file():
-            st = p.stat()
-            h ^= hash((p.as_posix(), st.st_mtime_ns, st.st_size))
-    return str(h & 0xFFFFFFFFFFFF)
+    """Share a scan across simultaneous polls. External edits expire after one second."""
+    global _version_cache
+    with _version_lock:
+        roots = tuple(sp.projects_dir for sp in spaces())
+        if _version_cache and _version_cache[0] == roots and time.monotonic() < _version_cache[1]:
+            return _version_cache[2]
+        h = 0
+        for root in roots:
+            for p in root.rglob("*"):
+                try:
+                    if p.is_file():
+                        st = p.stat()
+                        h ^= hash((p.as_posix(), st.st_mtime_ns, st.st_size))
+                except FileNotFoundError:   # atomic save or move during the scan
+                    continue
+        _version_cache = roots, time.monotonic() + 1, str(h & 0xFFFFFFFFFFFF)
+        return _version_cache[2]
 
 
 # ---- space members (from GitHub) and adding spaces ----
@@ -1433,10 +1548,15 @@ def _register_space(sid, path, name, owner=""):
     return sp
 
 
-def _space_id(name):
+def _name_id(name, prefix):
     sid = re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")[:40].strip("-")
     if not sid and any(c.isalnum() for c in name):   # e.g. an Arabic name, with no ASCII letters for the folder
-        sid = "space-" + hashlib.sha256(name.encode()).hexdigest()[:10]
+        sid = prefix + "-" + hashlib.sha256(name.encode()).hexdigest()[:10]
+    return sid
+
+
+def _space_id(name):
+    sid = _name_id(name, "space")
     if not SPACE_ID_RE.match(sid or ""):
         raise ValueError("Give the space a name (letters or digits).")
     return sid

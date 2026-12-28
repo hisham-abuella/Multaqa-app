@@ -1046,6 +1046,42 @@ async function runPass(label, cdp, opts, stack) {
       await waitMainContains(p, tok);
     });
 
+    await check(`${label}: saved without a commit clears only the posted draft`, async () => {
+      await p.evalJS(`(() => {
+        const real = window.fetch;
+        window.fetch = async (url, options) => {
+          if (!String(url).includes("/api/channel/") || !options?.body) return real(url, options);
+          window.fetch = real;
+          const result = await (await real(url, options)).json();
+          return Response.json({saved:true, committed:false, result, error:"Git failed"}, {status:500});
+        };
+        const ta = document.querySelector("#composer textarea");
+        ta.value = "posted-once"; ta.dispatchEvent(new Event("input"));
+        document.querySelector("#composer .send").click();
+      })()`);
+      await waitMainContains(p, "posted-once");
+      assert(await p.evalJS(`document.querySelector("#composer textarea").value === "" &&
+        !localStorage.getItem("multaqa-msg:alpha:general") && !document.querySelector("#save-warning").hidden`),
+        "partial save was hidden or left a duplicate ready to send");
+      await p.evalJS('document.querySelector("#save-warning button").click()');
+    });
+
+    await check(`${label}: failed Sync keeps details even without error words`, async () => {
+      await p.evalJS(`(async () => {
+        const real = window.fetch;
+        window.fetch = (u, o) => String(u).includes("/api/sync") ?
+          Promise.resolve(Response.json({ok:false, message:"Check access"})) : real(u, o);
+        try { await syncNow(); } finally { window.fetch = real; }
+        document.querySelector("#sync-result summary").click();
+      })()`);
+      assert(await p.evalJS(`document.querySelector("#sync-result").open &&
+        document.querySelector("#sync-result summary").textContent.includes("Sync failed") &&
+        document.querySelector("#sync-result div").textContent.includes("Check access") &&
+        document.querySelector("#toast").classList.contains("err")`), "no persistent failure details");
+      await p.evalJS('document.querySelector("#sync-result summary").click()');
+      await clearToast(p);
+    });
+
     await check(`${label}: typing and formatting during a send keep the next draft`, async () => {
       const sent = `delayed-${stamp}`;
       await p.evalJS(`(() => {
@@ -1189,6 +1225,15 @@ async function runPass(label, cdp, opts, stack) {
       assert(r.status === 200 && (await r.text()).includes(`Hello from the upload test ${stamp}`), `served file: ${r.status}`);
     });
 
+    await check(`${label}: Arabic attachment keeps its label and extension`, async () => {
+      await p.evalJS(`(async () => {
+        const file = new File(["text"], "الخطة.pdf", {type:"application/pdf"});
+        await uploadAll([file], link => { window.arabicLink = link; });
+      })()`);
+      const link = await p.evalJS("window.arabicLink");
+      assert(/^\[الخطة\.pdf\]\(file:[A-Za-z0-9_-]+\.pdf\)$/.test(link), q(link));
+    });
+
     await check(`${label}: Files lists the upload and the viewer shows it`, async () => {
       assert(uploaded, "no upload to look at");
       const st = (await getJson(appBase, "/api/state?p=alpha")).json;
@@ -1223,6 +1268,29 @@ async function runPass(label, cdp, opts, stack) {
     await go(p, "#/alpha/todo", `document.querySelectorAll(".task").length >= 2`);
     const todoTitle = `UI_TODO_${stamp}`;
     let todoId = "";
+
+    await check(`${label}: TODO keeps pasted text past the limit and reverts a refused tick`, async () => {
+      assert(await p.evalJS(`(() => {
+        const field = document.querySelector(".quick-add [name=text]");
+        field.value = "😀".repeat(301); field.dispatchEvent(new Event("input"));
+        const ok = !field.checkValidity() && [...field.value].length === 301 &&
+          document.querySelector(".quick-add .text-limit").textContent.includes("301/300");
+        field.value = ""; field.dispatchEvent(new Event("input"));
+        return ok;
+      })()`), "pasted TODO was clipped or counted incorrectly");
+      await p.evalJS(`(() => {
+        const real = window.fetch;
+        window.fetch = (url, options) => {
+          if (!String(url).includes("/done")) return real(url, options);
+          window.fetch = real;
+          return Promise.resolve(Response.json({error:"Tick refused"}, {status:400}));
+        };
+        document.querySelector(".task .check").click();
+      })()`);
+      await waitToast(p, /Tick refused/);
+      assert(await p.evalJS('!document.querySelector(".task .check").checked'), "tick stayed on");
+      await clearToast(p);
+    });
 
     await check(`${label}: TODO add item`, async () => {
       await p.evalJS(`(() => {
@@ -1541,6 +1609,16 @@ async function runPass(label, cdp, opts, stack) {
         await p.evalJS(`document.querySelector("#scrim").click()`);
         await waitFor(() => p.evalJS(`!document.body.classList.contains("nav-open")`));
       });
+      await check(`${label}: a swipe survives a redraw while the finger is down`, async () => {
+        // the background refresh can replace the touched element: its later touch events no longer bubble to the page
+        await p.evalJS(`document.addEventListener("touchstart", e => { const v = e.target.closest("#main .scroll"); window.__gone = !!v; v?.replaceWith(v.cloneNode(true)); }, { once: true })`);
+        let followed = false;
+        await p.touchSwipe(360, 400, 305, 400, { steps: 5, durationMs: 360, onMid: async () => { followed = await p.evalJS(`!!document.querySelector("#ai.dragging")`); } });
+        const after = await p.evalJS(`({ gone: window.__gone, open: document.body.classList.contains("ai-open"), dragging: !!document.querySelector("#ai.dragging") })`);
+        assert(after.gone, "the test did not replace the touched element");
+        assert(followed, "the panel stopped following the finger after the redraw");
+        assert(!after.open && !after.dragging, `did not spring back: ${q(after)}`);
+      });
       await check(`${label}: short swipe left springs back`, async () => {
         let sawDragging = false;
         await p.touchSwipe(360, 400, 305, 400, { steps: 5, durationMs: 360, onMid: async () => { sawDragging = await p.evalJS(`!!document.querySelector("#ai.dragging")`); } });
@@ -1582,6 +1660,18 @@ async function runPass(label, cdp, opts, stack) {
         const small = await p.boardEval(`[...document.querySelectorAll("#toolbar button, #corner button, #selbar button")].filter(b => { const r = b.getBoundingClientRect(); return r.width > 0 && (r.width < 39.5 || r.height < 39.5); }).map(b => (b.id || b.title || b.className) + "(" + Math.round(b.getBoundingClientRect().width) + "x" + Math.round(b.getBoundingClientRect().height) + ")")`);
         assert(small.length === 0, `whiteboard buttons under 40x40: ${small.join(", ")}`);
       }
+      await closeBoard(p);
+    });
+
+    await check(`${label}: whiteboard keeps long text editable`, async () => {
+      const id = `limit-${label}`;
+      await boardOps(stack, [{ op: "add", element: sticky(id, "short") }]);
+      await openBoard(c, id);
+      await editNote(c, id, "س".repeat(4001));
+      assert(await p.boardEval(`editing?.value.length === 4001 && document.querySelector(".edit-limit.over").textContent.includes("4001/4000")`),
+        "editor lost the text or failed to show its limit");
+      assert((await noteTextOnServer(stack, id)) === "short", "saved a clipped note");
+      await p.boardEval("cancelEdit()");
       await closeBoard(p);
     });
 

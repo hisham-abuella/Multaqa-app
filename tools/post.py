@@ -35,14 +35,22 @@ def main():
     ap.add_argument("--commit", action="store_true", help="commit the message to Git")
     ap.add_argument("text", nargs="?", help="message; read from stdin when left out")
     a = ap.parse_intermixed_args()   # options may come before, between or after the channel and the text
-    project = pick_project(a.project)
+    text = a.text if a.text is not None else sys.stdin.read()
+    saved = False
     try:
-        f = hub.Project(project).post(a.channel, a.by, a.text if a.text is not None else sys.stdin.read())
-    except ValueError as e:
-        sys.exit(str(e))
-    if a.commit:
-        hub.commit([f], f"{project}/{a.channel}: message from {hub.clean_name(a.by)}")
-    print(f"posted to {f.relative_to(hub.space_of(f).path).as_posix()}")
+        project = pick_project(a.project)
+        pr = hub.Project(project)
+        with hub.data_lock(data=pr.data):
+            f = pr.post(a.channel, a.by, text)
+            saved = True
+            warning = pr.channel_warning(f)
+            if a.commit:
+                hub.commit([f], f"{project}/{a.channel}: message from {hub.clean_name(a.by)}")
+    except (ValueError, hub.GitError, hub.CommitError, OSError) as e:
+        sys.exit(("Posted, but Git failed. Don't post again. " if saved else "") + str(e))
+    print(f"posted to {f.relative_to(pr.data).as_posix()}")
+    if warning:
+        print(warning, file=sys.stderr)
 
 
 if __name__ == "__main__":

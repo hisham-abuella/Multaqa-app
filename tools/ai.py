@@ -98,7 +98,10 @@ def run(message, who, project, slug, page, context, session, base_url, write, im
     if not exe:
         write({"t": "error", "text": "Claude Code isn't installed on the computer running Multaqa."})
         return
-    message = str(message or "").strip()[:MAX_MSG]
+    message = str(message or "").strip()
+    if len(message) > MAX_MSG:
+        write({"t": "error", "text": f"Use up to {MAX_MSG:,} characters."})
+        return
     if not message:
         write({"t": "error", "text": "Type a message first."})
         return
@@ -108,9 +111,12 @@ def run(message, who, project, slug, page, context, session, base_url, write, im
     try:
         work = work_dir()
         name = f"Claude (for {who})"[:60]
+        import hub
         try:   # the projects of this project's space only: nothing in it can pull another space's data in
-            import hub
             only = ",".join(hub.Project(slug).space.info()["projects"]) or slug
+        except hub.GitError as e:
+            write({"t": "error", "text": str(e)})
+            return
         except Exception:
             only = slug
         mcp = json.dumps({"mcpServers": {"multaqa": {   # given inline: no config file anyone could swap

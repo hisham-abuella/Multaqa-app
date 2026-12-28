@@ -16,7 +16,7 @@
 <title>Multaqa</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; frame-src 'self' http://127.0.0.1:* https://*.ts.net:*; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <link rel="preload" href="fonts/nunito-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="app.css?v=67ba0a1a9d">
+<link rel="stylesheet" href="app.css?v=29a2bbf0cb">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -39,19 +39,24 @@
     <div class="ws">
       <div class="ws-name"><span id="ws-name">…</span> <span id="mode" class="mode"></span></div>
       <div id="ws-desc" class="ws-desc"></div>
-      <label class="me"><span class="me-dot" aria-hidden="true"></span><input id="me" placeholder="Add your name" maxlength="60" aria-label="Your name, shown on what you post"></label>
+      <label class="me"><span class="me-dot" aria-hidden="true"></span><input id="me" placeholder="Add your name" dir="auto" aria-label="Your name, shown on what you post"></label>
     </div>
     <div id="nav"></div>
     <div class="sync" id="syncbox">
       <button id="sync" type="button">Sync with GitHub</button>
       <div id="gitline"></div>
+      <details id="sync-result" hidden>
+        <summary aria-live="polite"></summary>
+        <div></div>
+      </details>
       <div id="about" class="about"></div>
     </div>
   </aside>
   <div id="scrim"></div>
   <main id="main" tabindex="-1"><p class="muted pad">Loading…</p></main>
 </div>
+<div id="save-warning" role="alert" hidden><span></span><button type="button">Dismiss</button></div>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="app.js?v=93066069d0"></script>
+<script src="app.js?v=619735930c"></script>
 </body>
 </html>

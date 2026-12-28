@@ -12,6 +12,7 @@ import base64
 import contextlib
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -188,15 +189,16 @@ class Handler(BaseHTTPRequestHandler):
                 seen = {x["slug"] for x in self.projects()}
                 self.send(200, [c for c in hub.home_summary() if c["slug"] in seen])
             elif p == "/api/search" and q.get("p") == "*":
-                lim = int(q["n"]) if q.get("n", "").isdigit() else 30
+                lim = search_limit(q)
                 out = []
                 for x in self.projects():   # one unreadable project is skipped, the rest are still searched
                     try:
                         out += [dict(h, project=x["slug"]) for h in hub.Project(x["slug"]).search(q.get("q", ""), lim)]
+                        out.sort(key=lambda h: h["at"], reverse=True)
+                        del out[lim:]
                     except (ValueError, OSError):
                         continue
-                out.sort(key=lambda x: x["at"], reverse=True)
-                self.send(200, out[:lim])
+                self.send(200, out)
             elif p == "/api/version":
                 self.send(200, {"version": hub.version()})
             elif p == "/api/digest.md":
@@ -207,12 +209,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, hub.digest(slug, n), "text/markdown; charset=utf-8")
             elif p == "/api/about":
                 out = dict(about(), can_update=not self.server.via_ts)
-                if self.server.via_ts:   # the last auto-sync, only for spaces this login may open
-                    parts = [x for x in _about.get("sync_parts", []) if self.visible(hub.get_space(x[0]))] \
-                        if all(_space_ok(x[0]) for x in _about.get("sync_parts", [])) else []
-                    last = _about.get("sync") or {}
-                    out["sync"] = {"at": last.get("at", ""), "ok": all(x[1] for x in parts),
-                                   "message": "\n".join(x[2] for x in parts)[:300]} if parts else None
+                # Keep "sync" as the automatic result for older clients. Also expose manual attempts.
+                visible = [sp for sp in hub.spaces() if self.visible(sp)]
+                out["sync"] = sync_summary(visible, _last_auto, self.server.via_ts) or out["sync"]
+                out["last_sync"] = sync_summary(visible, _last_sync, self.server.via_ts)
                 self.send(200, out)
             else:
                 pr = self.project(q)
@@ -224,7 +224,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "board_base_ts": self.server.board_base_ts, "tailscale": self.server.ts_name,
                                     "ai": not self.server.no_ai and bool(ai.claude_path()),
                                     "version": hub.version(),
-                                    "git": git_status()})
+                                    "git": git_status(pr.space)})
                 elif p.startswith("/api/channel/"):
                     self.send(200, pr.messages(p.rsplit("/", 1)[1]))
                 elif p == "/api/doc":
@@ -240,7 +240,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send(200, f.read_bytes() if f.is_file() and not f.is_symlink() else b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n",
                               "text/calendar; charset=utf-8")
                 elif p == "/api/search":
-                    lim = int(q["n"]) if q.get("n", "").isdigit() else 30
+                    lim = search_limit(q)
                     self.send(200, pr.search(q.get("q", ""), lim))
                 elif p == "/api/guide":
                     self.send(200, pr.guide_doc())
@@ -260,6 +260,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send(200, f.read_bytes(), ctype, csp=csp or "frame-ancestors 'self'", frame="SAMEORIGIN")
                 else:
                     self.send(404, {"error": "not found"})
+        except hub.GitError as e:
+            self.send(503, {"error": str(e)})
         except ValueError as e:
             self.send(400, {"error": str(e)})
 
@@ -292,6 +294,8 @@ class Handler(BaseHTTPRequestHandler):
             ai.run(b.get("message"), who, f"{pr.info()['name']} (id {pr.slug})", pr.slug, page, ai_context(pr, b.get("page_path")),
                    b.get("session"),
                    f"http://127.0.0.1:{self.server.app_port}", write, images, model=b.get("model"))
+        except hub.GitError as e:
+            write({"t": "error", "text": str(e)})
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -331,7 +335,7 @@ class Handler(BaseHTTPRequestHandler):
                         with _boards_rules["lock"]:
                             restart_boards(self.server)
                     info = self.space_info(sp)
-                except (OSError, subprocess.SubprocessError) as e:
+                except (OSError, subprocess.SubprocessError, hub.GitError) as e:
                     made = " Created the private GitHub repo." if b.get("kind") == "github" else ""
                     self.send(500, {"error": f"Added {sp.name}.{made} Reload Spaces and check the whiteboard. {e}"})
                     return
@@ -339,7 +343,23 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with LOCK, hub.all_data_locks():   # the whole read-change-save: no Sync from another process slips in
                 who, login = hub.clean_name(self.by(b)), self.login()
-                commit = lambda paths, msg: hub.commit(paths, msg, login)
+                failure = None
+
+                def commit(paths, msg):
+                    nonlocal failure
+                    try:
+                        hub.commit(paths, msg, login)
+                    except (hub.CommitError, hub.GitError, OSError) as e:
+                        failure = str(e)
+
+                def saved(result):
+                    if failure is None:
+                        self.send(200, result)
+                    else:
+                        self.send(500, {"saved": True, "committed": False, "result": result,
+                                        "error": f"Saved to the files, but not committed to Git ({failure}). "
+                                                 "Don't submit again. Check Git on the computer, then Sync."})
+
                 if p == "/api/projects":
                     sid = b.get("space") or None
                     if self.server.via_ts:   # from a phone: only into a space this login may open, named explicitly
@@ -353,9 +373,12 @@ class Handler(BaseHTTPRequestHandler):
                         import secrets       # which ids exist in spaces this login can't see
                         base = (slug or hub.re.sub(r"[^a-z0-9]+", "-", hub.one_line(b.get("name"), 60).lower()).strip("-"))[:33].strip("-")
                         slug = f"{base or 'project'}-{secrets.token_hex(3)}"
-                    pr = hub.create_project(b.get("name"), slug, b.get("description", ""), sid)
+                    # Resolve Git status before writing. A timeout here must not invite a duplicate creation.
+                    space = hub.get_space(sid) if sid else hub.spaces()[0]
+                    local_only = not space.remote()
+                    pr = hub.create_project(b.get("name"), slug, b.get("description", ""), space.id)
                     commit([pr.dir, pr.board], f"projects: add {pr.slug} ({who})")
-                    self.send(200, pr.info())
+                    saved(pr.info(local_only=local_only))
                     return
                 pr = self.project(q)
                 tag = pr.slug
@@ -363,27 +386,24 @@ class Handler(BaseHTTPRequestHandler):
                     tid = p.split("/")[3]
                     out = pr.update_todo(tid, b, who, login)   # only the fields sent change; "base" guards stale forms
                     commit([pr.todo], f"{tag}/todo: {tid} edited ({who})")
-                    self.send(200, dict(hub.without_logins(out), rev=hub.todo_rev(out)))
+                    saved(dict(hub.without_logins(out), rev=hub.todo_rev(out)))
                     return
                 if p.startswith("/api/calendar/") and p.endswith("/edit"):
                     eid = p.split("/")[3]
                     out = pr.update_event(eid, b, who, login)
-                    ics_error = make_ics(pr.slug)
                     commit([pr.cal.parent], f"{tag}/calendar: {eid} changed ({who})")
-                    if ics_error:
-                        raise IcsError(ics_error)
-                    self.send(200, dict(hub.without_logins(out), rev=hub.event_rev(out)))
+                    saved(dict(hub.without_logins(out), rev=hub.event_rev(out)))
                     return
                 if p == "/api/react":
                     name = str(b.get("channel", ""))
                     f, out = pr.react(name, str(b.get("key", "")), b.get("emoji", ""), who, b.get("on", True) is not False)
                     commit([f], f"{tag}/{name}: reaction from {who}")
-                    self.send(200, out)
+                    saved(out)
                     return
                 if p == "/api/boards":
                     out = pr.add_board(b.get("title"))
                     commit(out.pop("paths"), f"{tag}: new whiteboard {out['name']} ({who})")
-                    self.send(200, out)
+                    saved(out)
                     return
                 if p.startswith("/api/channel/"):
                     name = p.rsplit("/", 1)[1]
@@ -424,20 +444,15 @@ class Handler(BaseHTTPRequestHandler):
                     commit([pr.todo], f"{tag}/todo: {'done' if b.get('done', True) else 'reopen'} {tid} ({who})")
                 elif p == "/api/calendar":
                     out = pr.add_event(b, login)
-                    ics_error = make_ics(pr.slug)
                     commit([pr.cal.parent], f"{tag}/calendar: add {out['id']} ({who})")
-                    if ics_error:
-                        raise IcsError(ics_error)
                 else:
                     self.send(404, {"error": "not found"})
                     return
-            self.send(200, hub.without_logins(out))
-        except IcsError as e:
-            self.send(500, {"error": f"Saved and committed, but the calendar file (.ics) wasn't rebuilt: {e}"})
+            saved(hub.without_logins(out))
         except hub.LockBusy as e:
             self.send(503, {"error": f"Nothing was saved: {e}"})
-        except hub.CommitError as e:
-            self.send(500, {"error": f"Saved to the files, but not committed to Git ({e}). Ask Claude to look at git status."})
+        except (hub.GitError, OSError) as e:
+            self.send(503, {"error": str(e)})
         except (ValueError, KeyError) as e:
             self.send(400, {"error": str(e)})
 
@@ -484,6 +499,13 @@ def app_commit():
 
 
 def _check_remote():
+    try:
+        _fetch_app_status()
+    except hub.GitError as e:
+        print(e, file=sys.stderr, flush=True)
+
+
+def _fetch_app_status():
     import time
     _about["checked"] = time.time()
     if hub.app_git("remote").stdout.strip() and hub.app_git("fetch", "-q").returncode == 0:
@@ -491,12 +513,27 @@ def _check_remote():
         _about["behind"] = int(r.stdout.strip() or 0) if r.returncode == 0 else 0
 
 
-def _space_ok(sid):
-    try:
-        hub.get_space(sid)
-        return True
-    except (ValueError, KeyError):
-        return False
+_last_sync = {}   # only looked up for current, visible (space id, folder) pairs
+
+
+_last_auto = {}
+_last_checkpoint = {}
+_last_push = {}
+
+
+def sync_summary(visible, results, plain):
+    parts = []
+    for sp in visible:
+        last = results.get((sp.id, sp.path))
+        if last:
+            parts.append((sp, last))
+    if parts:
+        latest = max(r["time"] for _, r in parts)
+        return {"at": time.strftime("%H:%M", time.localtime(latest)), "ok": all(r["ok"] for _, r in parts),
+                "message": "\n".join(f"{sp.name}: {_say(r, plain)}" for sp, r in parts),
+                "spaces": [{"name": sp.name, "ok": r["ok"], "message": _say(r, plain),
+                            "checkpoint": _last_checkpoint.get((sp.id, sp.path)), "push": _last_push.get((sp.id, sp.path))}
+                           for sp, r in parts]}
 
 
 def about():
@@ -561,26 +598,17 @@ def restart_process():
     os.execv(sys.executable, argv)
 
 
-class IcsError(RuntimeError):
-    pass
+def search_limit(q):
+    n = q.get("n", "")
+    return min(int(n.lstrip("0")[:6] or 0), hub.MAX_SEARCH) if n.isdecimal() else 30
 
 
-def make_ics(slug=None):
-    """Rebuild the calendar file of one project (every project without a slug). Returns "" when it worked,
-    else what went wrong (the caller commits first, then reports it)."""
-    try:
-        r = subprocess.run([sys.executable, str(hub.ROOT / "tools" / "make-ics.py"), *([slug] if slug else [])],
-                           capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError) as e:
-        return str(e)
-    return "" if r.returncode == 0 else ((r.stderr or r.stdout).strip()[-300:] or f"exit code {r.returncode}")
-
-
-def git_status():
-    r = hub.git("status", "-sb")
-    first = (r.stdout.splitlines() or [""])[0]
-    has_remote = bool(hub.git("remote").stdout.strip())
-    return {"branch": first.replace("## ", ""), "remote": has_remote}
+def git_status(sp):
+    r = sp.git("status", "-sb")
+    lines = r.stdout.splitlines()
+    remote = sp.git("remote")
+    return {"branch": (lines or [""])[0].replace("## ", ""), "remote": bool(remote.stdout.strip()),
+            "dirty": len(lines) > 1, "unavailable": bool(r.returncode or remote.returncode)}
 
 
 def _say(r, plain):
@@ -631,65 +659,125 @@ def push_problem(sp):
     return push_target(sp)[1]
 
 
+def git_dir(run):
+    r = run("rev-parse", "--absolute-git-dir")   # also works when .git is a worktree pointer
+    if r.returncode or not r.stdout.strip():
+        raise hub.GitError("Cannot find the Git folder. Check the repo on this computer.")
+    return Path(r.stdout.strip())
+
+
+def unfinished(run, folder):
+    if any((folder / n).exists() for n in ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD",
+                                           "REVERT_HEAD", "sequencer")):
+        return True
+    r = run("ls-files", "--unmerged")
+    if r.returncode:
+        raise hub.GitError("Could not check for Git conflicts. Check git status on this computer.")
+    return bool(r.stdout)
+
+
+def rebase(run, folder, sha, data=True):
+    """Only clean up a rebase started here. An operation begun during fetch belongs to somebody else."""
+    head = run("rev-parse", "--verify", "HEAD")
+    stash = run("rev-parse", "--verify", "-q", "refs/stash")
+    if head.returncode or stash.returncode not in (0, 1) or unfinished(run, folder):
+        return "A Git operation is in progress. Check git status on this computer."
+    try:
+        r = run("rebase", *(["--autostash"] if data else []), sha)
+        failure = (r.stdout + r.stderr)[-1500:] if r.returncode else ""
+    except hub.GitError as e:
+        failure = str(e)
+        r = None
+    aborted = False
+    if r is None or r.returncode:
+        # Git may refuse because another rebase already owns the directory. Never abort it.
+        for name in ("rebase-merge", "rebase-apply"):
+            state = folder / name
+            if not state.exists():
+                continue
+            ours = ("already a rebase-" not in failure and (state / "onto").is_file()
+                    and (state / "orig-head").is_file() and (state / "onto").read_text().strip() == sha
+                    and (state / "orig-head").read_text().strip() == head.stdout.strip())
+            if not ours or run("rebase", "--abort").returncode:
+                return "A rebase needs attention. Check git status on this computer.\n" + failure
+            aborted = True
+            break
+    after = run("rev-parse", "--verify", "-q", "refs/stash")
+    if unfinished(run, folder) or after.returncode not in (0, 1) or after.stdout != stash.stdout:
+        return ("Git could not restore all local edits. Check git status and git stash list on the computer. "
+                "Resolve conflicts and keep the stash until your edits are safe.")
+    if r is None or r.returncode:
+        if not data or r is None or not aborted:
+            return "Rebase failed. Check git status on this computer.\n" + failure
+        return ("Pull stopped on a conflict. Sync canceled its rebase. In the data folder, run git pull --rebase. "
+                "Resolve each conflict, "
+                "run git add FILE, then git rebase --continue. When finished, Sync again.\n" + failure)
+    return ""
+
+
+def checkpoint(sp, folder):
+    if unfinished(sp.git, folder):
+        raise hub.GitError("A conflict from the last Sync isn't finished. Check git status in the data folder. "
+                           "Finish the Git operation before trying Sync again.")
+    present = [m for m in MANAGED if (sp.path / m).exists()]
+    if present:
+        hub.commit_rels(present, "sync: changes made outside the web app", sp.path)
+    _last_checkpoint[sp.id, sp.path] = time.strftime("%Y-%m-%d %H:%M")
+
+
 def sync_space(sp):
-    """See _sync. Fetch first (no file lock: it doesn't touch the files), then commit and rebase under the lock
-    the whiteboard server takes too, so no board save lands in the middle of them; push after."""
-    if not sp.git("remote").stdout.strip():
-        try:
-            with hub.data_lock(data=sp.path):
-                present = [m for m in MANAGED if (sp.path / m).exists()]
-                if present:
-                    hub.commit_rels(present, "save: changes made outside the web app", sp.path)
-        except hub.CommitError as e:
-            return {"ok": False, "message": str(e)}
+    """Checkpoint even offline. Fetch and push outside the file lock, with fixed push inputs."""
+    try:
+        result = _sync_space(sp)
+    except (hub.CommitError, hub.GitError, OSError) as e:
+        result = {"ok": False, "message": str(e)}
+    _last_sync[sp.id, sp.path] = dict(result, time=time.time())
+    return result
+
+
+def _sync_space(sp):
+    with hub.data_lock(data=sp.path):
+        folder = git_dir(sp.git)
+        checkpoint(sp, folder)
+    remote = sp.git("remote")
+    if remote.returncode:
+        return {"ok": False, "message": "Could not check the Git remote. Check Git on this computer."}
+    if not remote.stdout.strip():
         return {"ok": True, "message": "Saved on this computer (this space isn't on GitHub)."}
     if sp.git("fetch", "-q").returncode:
-        return {"ok": False, "message": "Couldn't reach GitHub."}
-    try:
-        with hub.data_lock(data=sp.path):
-            r = _sync(sp)
-    except hub.CommitError as e:
-        return {"ok": False, "message": str(e)}
-    if r.get("push"):
-        r.pop("push")
-        up = sp.git("rev-parse", "--abbrev-ref", "@{u}").stdout.strip()   # e.g. origin/main
-        ahead = sp.git("rev-list", "--count", "@{u}..HEAD").stdout.strip()
-        if ahead == "0":
-            return r   # nothing to send
-        url, problem = push_target(sp)   # checked every time, right before the push
-        if problem or not up.startswith("origin/"):
-            return {"ok": False, "message": "Pulled, but NOT pushed: " + (problem or "this space doesn't track origin.")}
-        branch = up.split("/", 1)[1]
-        p = sp.git("push", "--", url, f"HEAD:refs/heads/{branch}")   # to the checked address only, not Git's push settings
-        if p.returncode == 0:
-            sp.git("update-ref", f"refs/remotes/{up}", "HEAD")
-        if p.returncode:
-            return {"ok": False, "message": "Push failed:\n" + (p.stdout + p.stderr)[-1500:]}
+        return {"ok": False, "message": "Couldn't reach GitHub. Check the connection and sign-in, then Sync again."}
+    with hub.data_lock(data=sp.path):
+        checkpoint(sp, folder)   # a board save or a manual Git operation may have landed during fetch
+        r = _sync(sp, folder)
+    if not r.get("push"):
+        return r
+    up, sha, head = r.pop("push")
+    url, problem = push_target(sp)   # checked every time, right before the push
+    if problem or not up.startswith("origin/"):
+        return {"ok": False, "message": "Pulled, but NOT pushed: " + (problem or "this space doesn't track origin.")}
+    branch = up.split("/", 1)[1]
+    p = sp.git("push", "--", url, f"{head}:refs/heads/{branch}")
+    if p.returncode:
+        return {"ok": False, "message": "Push failed. Check access and Sync again.\n" + (p.stdout + p.stderr)[-1500:]}
+    _last_push[sp.id, sp.path] = time.strftime("%Y-%m-%d %H:%M")
+    if sp.git("update-ref", f"refs/remotes/{up}", head, sha).returncode:
+        return {"ok": False, "message": "Pushed, but the tracking branch changed. Sync again to check it."}
     return r
 
 
-def _sync(sp):
-    """The team's data: commit anything left, pull with rebase, push. Only the data repo (no code lives
-    there, so a phone may sync too); new app code comes only with Update to latest. Conflicts stop here
-    for a person or Claude. content_only is kept for callers; the data repo is content only by design."""
-    gitdir = sp.path / ".git"
-    if (gitdir / "rebase-merge").exists() or (gitdir / "rebase-apply").exists() or (gitdir / "MERGE_HEAD").exists() \
-            or sp.git("diff", "--name-only", "--diff-filter=U").stdout.strip():
-        return {"ok": False, "message": "A conflict from the last Sync isn't finished. Ask Claude to fix it "
-                "(git status in the data folder shows the files), then Sync again."}
-    try:   # only the app's own content; anything else is left for a person
-        present = [m for m in MANAGED if (sp.path / m).exists()]
-        if present:
-            hub.commit_rels(present, "sync: changes made outside the web app", sp.path)
-    except hub.CommitError as e:
-        return {"ok": False, "message": f"Couldn't commit the changes before syncing: {e}"}
-    other = [l[3:] for l in sp.git("status", "--porcelain").stdout.splitlines()]
-    if not sp.git("remote").stdout.strip():
-        return {"ok": False, "message": "No remote yet: everything is committed locally."}
+def _sync(sp, folder):
+    status = sp.git("status", "--porcelain")
+    if status.returncode:
+        return {"ok": False, "message": "Could not check the working folder. Check git status on this computer."}
+    other = [l[3:] for l in status.stdout.splitlines()]
+    upstream = sp.git("rev-parse", "--abbrev-ref", "@{u}")
     # Fail closed on what GitHub brings: one fetch, a fixed SHA, and every changed entry must be a plain file
     # under projects/ or boards/ (or the repo's own README/.gitignore/.gitattributes). A link or submodule
     # pushed by anyone could otherwise make a later save write outside the data folder.
-    up = sp.git("rev-parse", "--verify", "@{u}^{commit}")
+    tracking = upstream.stdout.strip()
+    if upstream.returncode or not tracking:
+        return {"ok": False, "message": "No tracking branch. Check the Git remote on this computer."}
+    up = sp.git("rev-parse", "--verify", f"refs/remotes/{tracking}^{{commit}}")
     sha = up.stdout.strip()
     if up.returncode or not re.fullmatch(r"[0-9a-f]{40,64}", sha) or sp.git("merge-base", "HEAD", sha).returncode:
         return {"ok": False, "message": "Couldn't compare with GitHub; ask Claude to look at the data folder."}
@@ -703,13 +791,25 @@ def _sync(sp):
         return {"ok": False, "private": True, "plain": "Not synced: this space needs a look on the computer that runs Multaqa.",
                 "message": f"Not synced: GitHub has something that isn't plain team data ({bad}). "
                 "Ask Claude to look at the Multaqa-data repo."}
-    r = sp.git("rebase", "--autostash", sha)
-    if r.returncode:
-        sp.git("rebase", "--abort")
-        return {"ok": False, "message": "Pull stopped on a conflict. Ask Claude to fix it "
-                "(git status in the data folder shows the files), then Sync again.\n" + (r.stdout + r.stderr)[-1500:]}
+    try:
+        error = rebase(sp.git, folder, sha)
+    finally:
+        hub.invalidate_version()
+    if error:
+        return {"ok": False, "message": error}
+    current = sp.git("rev-parse", "--verify", "HEAD")
+    head = current.stdout.strip()
+    if current.returncode or not re.fullmatch(r"[0-9a-f]{40,64}", head):
+        return {"ok": False, "message": "Could not check the commit to push."}
     note = ("\nNot synced (commit these yourself if they belong): " + ", ".join(other[:10])) if other else ""
-    return {"ok": True, "push": True, "message": "Up to date with GitHub." + note}
+    result = {"ok": True, "message": "Up to date with GitHub." + note}
+    if head != sha:
+        # Two legal append-only files can merge into one oversized file.
+        bad = data_change_problem(f"{sha}..{head}", sp)
+        if bad:
+            return {"ok": False, "message": f"Not pushed. Check the merged file on this computer ({bad})."}
+        result["push"] = (tracking, sha, head)
+    return result
 
 
 DATA_TOP = hub.DATA_TOP
@@ -741,60 +841,47 @@ def data_change_problem(rng, sp=None):
             return path + " (Git rule files are not synced; change them by hand if really needed)"
         if status != "D":   # sizes are checked before anything is checked out or read
             size = hub.git("cat-file", "-s", new_blob, data=sp.path if sp else None).stdout.strip()
-            limit = MAX_SYNC_FILE if "/files/" in path else MAX_SYNC_BOARD if path.startswith("boards/") else MAX_SYNC_TEXT
+            limit = hub.files.sync_limit(path)
             if not size.isdigit() or int(size) > limit:
                 return f"{path} is too big ({int(size) // 1_000_000 if size.isdigit() else '?'} MB; the limit is {limit // 1_000_000} MB)"
     return ""
 
 
-MAX_SYNC_FILE, MAX_SYNC_BOARD, MAX_SYNC_TEXT = 25_000_000, 10_000_000, 3_000_000
-
-
 def update_app():
     """Get the newest app code (the app repo only; it holds no data)."""
-    if not hub.app_git("remote").stdout.strip():
-        return {"ok": False, "message": "The app folder isn't connected to GitHub."}
-    if hub.app_git("status", "--porcelain", "--untracked-files=no").stdout.strip():
-        return {"ok": False, "message": "The app folder has local code changes; commit or undo them first."}
-    r = hub.app_git("pull", "--rebase", "--quiet")
-    if r.returncode:
-        hub.app_git("rebase", "--abort")
-        return {"ok": False, "message": "Couldn't get the new version:\n" + (r.stdout + r.stderr)[-1500:]}
+    try:
+        run = hub.app_git
+        if not run("remote").stdout.strip():
+            return {"ok": False, "message": "The app folder isn't connected to GitHub."}
+        folder = git_dir(run)
+        status = run("status", "--porcelain", "--untracked-files=no")
+        if status.returncode or status.stdout.strip() or unfinished(run, folder):
+            return {"ok": False, "message": "The app folder has local code changes; commit or undo them first."}
+        # Separate the network operation so a fetch timeout can never abort an unrelated rebase.
+        if run("fetch", "-q").returncode:
+            return {"ok": False, "message": "Couldn't fetch the app. Check the connection and sign-in."}
+        up = run("rev-parse", "--verify", "@{u}^{commit}")
+        if up.returncode or not re.fullmatch(r"[0-9a-f]{40,64}", up.stdout.strip()):
+            return {"ok": False, "message": "Check the app's Git tracking branch on this computer."}
+        error = rebase(run, folder, up.stdout.strip(), data=False)
+        if error:
+            return {"ok": False, "message": error}
+    except (hub.GitError, OSError) as e:
+        return {"ok": False, "message": str(e)}
     return {"ok": True, "message": "The app is up to date."}
 
 
 def auto_sync(minutes):
-    """Every few minutes: commit, get the team's latest content from GitHub and push ours.
-    Content only (never app code, which waits for Update to latest), one writer at a time, and a conflict is
-    undone so the app keeps working; the sidebar shows the last result."""
-    import time
+    """Use the same checkpoint, checks and results as manual Sync, including local-only spaces."""
     while True:
         time.sleep(minutes * 60)
-        msgs, ok_all, parts = [], True, []
         for sp in hub.spaces():
-            if not sp.git("remote").stdout.strip():
-                continue
-            gitdir = sp.path / ".git"
-            mid = lambda: any((gitdir / n).exists() for n in ("rebase-merge", "rebase-apply", "MERGE_HEAD"))
             with LOCK:
-                if mid():   # someone is resolving a conflict: leave it alone, try again next time
-                    r = {"ok": False, "message": "A conflict is waiting to be resolved; press Sync with GitHub after fixing it."}
-                else:
-                    try:
-                        r = sync_space(sp)
-                    except Exception as e:   # keep the loop alive whatever happens
-                        r = {"ok": False, "message": str(e)}
-                    if mid():   # only undo the rebase this run started
-                        sp.git("rebase", "--abort")
-                        r = {"ok": False, "message": "A teammate's change conflicts with ours; press Sync with GitHub to fix it."}
-            ok_all = ok_all and r.get("ok", False)
-            msgs.append((sp.name + ": " if len(hub.spaces()) > 1 else "") + r.get("message", ""))
-            parts.append((sp.id, r.get("ok", False), (sp.name + ": " if len(hub.spaces()) > 1 else "") + _say(r, True)))
-        if not msgs:
-            continue
-        r = {"ok": ok_all, "message": "\n".join(msgs)}
-        _about["sync_parts"] = parts
-        _about["sync"] = {"at": time.strftime("%H:%M"), "ok": r.get("ok", False), "message": r.get("message", "")[:300]}
+                try:
+                    sync_space(sp)
+                except Exception as e:   # keep the loop alive whatever happens
+                    _last_sync[sp.id, sp.path] = {"time": time.time(), "ok": False, "message": str(e)}
+                _last_auto[sp.id, sp.path] = _last_sync[sp.id, sp.path]
 
 
 def start_boards(srv, default, closed=False):
@@ -992,4 +1079,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except hub.GitError as e:
+        sys.exit(str(e))

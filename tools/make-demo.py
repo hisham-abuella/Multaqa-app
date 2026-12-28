@@ -46,7 +46,7 @@ def chat(pr, channel, lines):
 
 
 def board(pr, elements):
-    f = hub.board_file(pr.slug)
+    f = hub.board_file(pr.slug, pr.space)
     f.write_text(json.dumps({"board": pr.slug, "version": 1, "elements": elements}, ensure_ascii=False, indent=1), encoding="utf-8")
 
 

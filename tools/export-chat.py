@@ -94,8 +94,11 @@ def main():
         else:
             out += [f"### {when(ts)} - {who}", "", txt, ""]
         last = who
-    with open(a.out, "w", encoding="utf-8") as f:
-        f.write("\n".join(out))
+    import multaqa_files
+    try:
+        multaqa_files.atomic_write(a.out, "\n".join(out), private=True)
+    except ValueError as e:
+        ap.error(str(e))
     print(f"wrote {a.out}: {len(rows)} messages")
 
 

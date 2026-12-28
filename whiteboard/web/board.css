@@ -141,6 +141,9 @@ body.plain .el, body.plain #lines text { font-family: var(--ui); }
 /* phone text box (see editInSheet): at the top, so the keyboard never has to push the page */
 #txtsheet { position: fixed; top: 0; left: 0; right: 0; z-index: 60; padding: 10px 12px 10px; padding-top: max(10px, env(safe-area-inset-top));
   background: #fff; box-shadow: 0 6px 24px rgba(0,0,0,.18); display: flex; flex-direction: column; gap: 8px; }
+.edit-limit { color: #30443a; background: white; font: 600 14px var(--ui); padding: 6px 10px; border-radius: 8px; }
+.edit-limit.over { color: #8c1d18; }
+body > .edit-limit { position: fixed; z-index: 60; top: 80px; inset-inline-end: 14px; pointer-events: none; }
 #txtsheet textarea { width: 100%; box-sizing: border-box; font: 500 17px/1.4 var(--ui); color: var(--ink); border: 1.5px solid #1f7a54; border-radius: 12px;
   padding: 10px 12px; resize: none; max-height: 34vh; background: #fdfaf3; outline: none; }
 #txtsheet .row { display: flex; justify-content: space-between; gap: 10px; }

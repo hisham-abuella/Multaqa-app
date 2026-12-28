@@ -317,6 +317,306 @@ class OfflineTests(unittest.TestCase):
             self.assertEqual(method, "POST")
             self.assertEqual(body.get("base", body.get("base_mtime")), "old")
 
+    def project(self):
+        self.sp = self.hub.get_space("old")
+        self.git = self.sp.git
+        self.assertEqual(self.git("init", "-q", "-b", "main").returncode, 0)
+        with mock.patch.dict(sys.modules, hub=self.hub):
+            self.server = load_module("offline_server", ROOT / "server.py")
+        self.pr = self.hub.create_project("Garden")
+        (self.repo / "README.md").write_text("one\n")
+        self.assertTrue(self.hub.commit([self.pr.dir, self.pr.board, self.repo / "README.md"], "Start"))
+        return self.pr
+
+    def shared(self):
+        self.project()
+        self.remote = self.root / "remote.git"
+        self.assertEqual(self.git("init", "-q", "--bare", "-b", "main", str(self.remote)).returncode, 0)
+        self.git("remote", "add", "origin", str(self.remote))
+        self.assertEqual(self.git("push", "-qu", "origin", "main").returncode, 0)
+
+    def test_post_reads_stdin_before_lock_and_keeps_it_through_commit(self):
+        pr = self.project()
+        held = lambda: getattr(self.hub._held, "repos", {}).get(pr.data, 0)
+        with mock.patch.dict(sys.modules, hub=self.hub):
+            cli = load_module("post_cli", ROOT / "tools/post.py")
+        observed = []
+        def check(*args, **kwargs):
+            observed.append(held())
+        stdin = mock.Mock()
+        stdin.read.side_effect = lambda: observed.append(held()) or "test"
+        post = pr.post
+        def append(*args):
+            check()
+            return post(*args)
+        with mock.patch.object(self.hub, "Project", return_value=pr), mock.patch.object(pr, "post", append), \
+                mock.patch.object(self.hub, "commit", check), mock.patch.object(sys, "stdin", stdin), \
+                mock.patch.object(sys, "argv", ["post", "--project", "garden", "--by", "A", "--commit", "general"]):
+            cli.main()
+        self.assertEqual(observed, [0, 1, 1])
+
+    def test_aggregate_bytes_and_early_warning(self):
+        pr = self.project()
+        month = pr.post("general", "A", "test")
+        old = month.read_bytes().ljust(self.hub.files.MAX_SYNC_TEXT - 100)
+        month.write_bytes(old)
+        self.assertIn("warning", next(c for c in pr.channels() if c["name"] == "general"))
+        with self.assertRaisesRegex(ValueError, "another channel"):
+            pr.post("general", "A", "س" * 50)
+        self.assertEqual(month.read_bytes(), old)
+        old = json.dumps([{"id": "t1", "text": "س" * 1_500_000}], ensure_ascii=False).encode()
+        pr.todo.write_bytes(old)
+        with self.assertRaisesRegex(ValueError, "3,000,000"):
+            pr.tick_todo("t1", True, "A")
+        self.assertEqual(pr.todo.read_bytes(), old)
+
+    def test_text_limits_and_arabic_names(self):
+        pr = self.project()
+        ar = self.hub.create_project("ملتقى")
+        self.assertRegex(ar.slug, r"^project-[0-9a-f]{10}$")
+        self.assertEqual(ar.info()["name"], "ملتقى")
+        space = self.hub.add_space("local", "عائلة")
+        self.assertRegex(space.id, r"^space-[0-9a-f]{10}$")
+        self.assertEqual(space.name, "عائلة")
+        upload = ar.save_file("الخطة.pdf", b"pdf")
+        self.assertTrue(upload["name"].endswith(".pdf"))
+        self.assertEqual(ar.file_path(upload["name"])[0].read_bytes(), b"pdf")
+        t = pr.add_todo({"text": "😀" * 300}, "A")
+        event = pr.add_event({"title": "Title", "start": "2030-03-15"})
+        before = pr.todo.read_bytes(), pr.cal.read_bytes()
+        for call in (lambda: pr.add_todo({"text": "س" * 301}, "A"),
+                     lambda: pr.update_todo(t["id"], {"who": "x" * 121}, "A"),
+                     lambda: pr.comment_todo(t["id"], "A", "x" * 5001),
+                     lambda: pr.add_event({"title": "x" * 201, "start": "2030-03-15"}),
+                     lambda: pr.update_event(event["id"], {"notes": "x" * 2001}, "A")):
+            with self.assertRaisesRegex(ValueError, "characters"):
+                call()
+        self.assertEqual((pr.todo.read_bytes(), pr.cal.read_bytes()), before)
+
+    def test_calendar_build_errors_and_oversize_leave_both_files(self):
+        pr = self.project()
+        event = pr.add_event({"title": "Old", "start": "2030-03-15"})
+        dest = pr.cal.with_name("garden.ics")
+        before = pr.cal.read_bytes(), dest.read_bytes()
+        for output in (OverflowError("date"), b"x" * 3_000_001):
+            with mock.patch.object(self.hub.multaqa_ics, "render", side_effect=[output]):
+                with self.assertRaisesRegex(ValueError, "Nothing was saved"):
+                    pr.update_event(event["id"], {"title": "New"}, "A")
+            self.assertEqual((pr.cal.read_bytes(), dest.read_bytes()), before)
+        write = self.hub.atomic_write
+        def fail_json(path, data):
+            if path == pr.cal:
+                raise OSError("disk full")
+            write(path, data)
+        with mock.patch.object(self.hub, "atomic_write", fail_json), self.assertRaises(OSError):
+            pr.update_event(event["id"], {"title": "New"}, "A")
+        self.assertEqual((pr.cal.read_bytes(), dest.read_bytes()), before)
+
+    def test_board_durability_snapshot_retry_and_limits(self):
+        wb = load_module("offline_board", ROOT / "whiteboard/server.py")
+        pr = self.project()
+        board = wb.Board(str(pr.board))
+        op = {"op": "add", "type": "sticky", "id": "x", "text": "س" * 4000}
+        with mock.patch.object(os, "fsync", wraps=os.fsync) as flush, \
+                mock.patch.object(board, "snap_history", side_effect=OSError("disk")), mock.patch("sys.stderr") as log:
+            board.apply([op])
+            self.assertTrue(flush.called)
+            self.assertTrue(log.write.called)
+            self.assertEqual(board.last_snap, 0)
+        board.apply([{"op": "update", "id": "x", "set": {"x": 10}}])
+        self.assertGreater(board.last_snap, 0)
+        before = pr.board.read_bytes()
+        self.assertEqual(next((pr.board.parent / ".history").glob("garden-*.json")).read_bytes(), before)
+        for k, n in (("label", 301), ("text", 4001)):
+            with self.assertRaisesRegex(ValueError, "characters"):
+                board.apply([{"op": "update", "id": "x", "set": {k: "ع" * n}}])
+        with mock.patch.object(wb.files, "MAX_SYNC_BOARD", 6000), self.assertRaisesRegex(ValueError, "too big"):
+            board.apply([{"op": "update", "id": "x", "set": {"x": 50}}])
+        self.assertEqual(board.version, 2)
+        self.assertEqual(pr.board.read_bytes(), before)
+
+    def test_poll_cache_and_single_pass_ranked_search(self):
+        pr = self.project()
+        with mock.patch.object(Path, "rglob", autospec=True, side_effect=Path.rglob) as scan:
+            first = self.hub.version()
+            self.assertEqual(self.hub.version(), first)
+            self.assertEqual(scan.call_count, 1)
+            pr.post("general", "A", "needle")
+            self.assertNotEqual(self.hub.version(), first)
+        pr.save_doc("needle.md", "# needle")
+        with mock.patch.object(pr, "_read_with_rev", wraps=pr._read_with_rev) as read, \
+                mock.patch.object(pr, "messages", wraps=pr.messages) as messages:
+            self.assertEqual(len(pr.search("needle")), 2)
+            self.assertEqual(read.call_count, 2)   # README and needle
+            self.assertEqual(messages.call_count, 2)   # general and claude-log
+        for i in range(2):
+            pr.add_event({"title": "needle", "start": "2099-12-01"})
+        self.assertEqual(pr.search("needle", 1)[0]["where"], "2099-12-01-needle")
+        self.assertEqual(self.server.search_limit({"n": "999999999"}), self.hub.MAX_SEARCH)
+
+    def test_auto_checkpoint_local_and_offline_and_no_foreign_abort(self):
+        pr = self.project()
+        def once():
+            with mock.patch.object(time, "sleep", side_effect=[None, StopIteration]), self.assertRaises(StopIteration):
+                self.server.auto_sync(1)
+        pr.board.write_text('{"version":1}')
+        once()
+        self.assertIn('"version":1', self.git("show", "HEAD:boards/garden.json").stdout)
+        self.git("remote", "add", "origin", str(self.root / "missing"))
+        pr.board.write_text('{"version":2}')
+        once()
+        self.assertIn('"version":2', self.git("show", "HEAD:boards/garden.json").stdout)
+        self.assertFalse(self.server._last_sync[self.sp.id, self.sp.path]["ok"])
+        summary = self.server.sync_summary([self.sp], self.server._last_auto, False)
+        self.assertTrue(summary["spaces"][0]["checkpoint"])
+        self.assertIsNone(summary["spaces"][0]["push"])
+        calls = []
+        def run(*args):
+            calls.append(args)
+            if args[0] == "fetch":
+                (self.repo / ".git/rebase-merge").mkdir()
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return self.git(*args)
+        with mock.patch.object(self.sp, "git", run):
+            once()
+        self.assertIn(("fetch", "-q"), calls)
+        self.assertNotIn(("rebase", "--abort"), calls)
+
+    def test_push_and_tracking_ref_use_one_commit(self):
+        self.shared()
+        self.pr.post("general", "A", "first")
+        sent = []
+        def run(*args):
+            if args[0] == "push":
+                sent.append(self.git("rev-parse", "HEAD").stdout.strip())
+                self.pr.post("general", "A", "second")
+                self.hub.commit([self.pr.dir], "Second")
+            return self.git(*args)
+        with mock.patch.object(self.sp, "git", run):
+            result = self.server.sync_space(self.sp)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.hub.git("rev-parse", "main", data=self.remote).stdout.strip(), sent[0])
+        self.assertEqual(self.git("rev-parse", "@{u}").stdout.strip(), sent[0])
+        self.assertNotEqual(self.git("rev-parse", "HEAD").stdout.strip(), sent[0])
+
+    def test_autostash_conflict_stops_push(self):
+        self.shared()
+        peer = self.root / "peer"
+        self.git("clone", "-q", str(self.remote), str(peer))
+        (peer / "README.md").write_text("upstream\n")
+        git = lambda *args: self.hub.git(*args, data=peer)
+        git("commit", "-qam", "upstream")
+        git("push", "-q")
+        (self.repo / "README.md").write_text("local\n")
+        self.pr.post("general", "A", "pending")
+        result = self.server.sync_space(self.sp)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("stash list", result["message"])
+        self.assertTrue(self.git("ls-files", "--unmerged").stdout)
+        self.assertEqual(git("rev-parse", "HEAD").stdout, self.hub.git("rev-parse", "main", data=self.remote).stdout)
+
+    def test_timed_out_rebase_cleans_own_state_for_data_and_app(self):
+        self.shared()
+        peer = self.root / "peer"
+        self.git("clone", "-q", str(self.remote), str(peer))
+        rel = "projects/garden/docs/README.md"
+        (peer / rel).write_text("upstream\n")
+        self.hub.git("commit", "-qam", "Upstream", data=peer)
+        self.hub.git("push", "-q", data=peer)
+        (self.repo / rel).write_text("mine\n")
+        self.git("commit", "-qam", "Local")
+        before = self.git("rev-parse", "HEAD").stdout
+        def timeout(*args):
+            r = self.git(*args)
+            if args[0] == "rebase" and "--abort" not in args:
+                self.assertNotEqual(r.returncode, 0)
+                raise self.hub.GitError("git rebase timed out")
+            return r
+        with mock.patch.object(self.sp, "git", timeout), mock.patch.object(self.hub, "app_git", timeout):
+            for sync in (lambda: self.server.sync_space(self.sp), self.server.update_app):
+                result = sync()
+                self.assertFalse(result["ok"])
+                self.assertIn("timed out", result["message"])
+                self.assertEqual(self.git("rev-parse", "HEAD").stdout, before)
+                self.assertFalse(self.server.unfinished(self.git, self.repo / ".git"))
+                self.assertEqual(self.git("status", "--porcelain").stdout, "")
+                self.assertEqual((self.repo / rel).read_text(), "mine\n")
+
+    def test_push_does_not_overwrite_newer_tracking_ref(self):
+        self.shared()
+        self.pr.post("general", "A", "first")
+        changed = []
+        def run(*args):
+            r = self.git(*args)
+            if args[0] == "push":
+                self.pr.post("general", "A", "second")
+                self.hub.commit([self.pr.dir], "Second")
+                changed.append(self.git("rev-parse", "HEAD").stdout)
+                self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+            return r
+        with mock.patch.object(self.sp, "git", run):
+            result = self.server.sync_space(self.sp)
+        self.assertFalse(result["ok"])
+        self.assertIn("tracking branch", result["message"])
+        self.assertEqual(self.git("rev-parse", "@{u}").stdout, changed[0])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process groups")
+    def test_git_timeout_releases_commit_locks(self):
+        pr = self.project()
+        pending = pr.post("general", "A", "pending")
+        self.git("add", "--", str(pending))
+        hook = self.repo / ".git/hooks/pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\necho started > hook-started\nsleep 30\n")
+        hook.chmod(0o755)
+        communicate = subprocess.Popen.communicate
+        def short_timeout(proc, timeout):
+            return communicate(proc, timeout=0.5 if timeout == 60 else timeout)
+        before = self.git("rev-parse", "HEAD").stdout
+        locks = set((self.repo / ".git").rglob("*.lock"))   # Multaqa's own advisory lock file stays
+        with mock.patch.object(subprocess.Popen, "communicate", short_timeout):
+            with self.assertRaisesRegex(self.hub.GitError, "timed out"):
+                self.git("commit", "-qm", "Interrupted", "--", str(pending))
+        self.assertTrue((self.repo / "hook-started").exists())
+        self.assertEqual(self.git("rev-parse", "HEAD").stdout, before)
+        self.assertEqual(set((self.repo / ".git").rglob("*.lock")), locks)
+        hook.unlink()
+        self.assertTrue(self.hub.commit([pending], "Retry"))
+        self.assertEqual(len(pr.messages("general")), 1)
+
+    def test_git_timeout_and_partial_save(self):
+        pr = self.project()
+        for run in (self.git, self.hub.app_git):
+            with mock.patch.object(subprocess, "Popen", side_effect=subprocess.TimeoutExpired("git", 60)) as popen:
+                with self.assertRaisesRegex(self.hub.GitError, "timed out"):
+                    run("fetch")
+                self.assertEqual(popen.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+        handler = object.__new__(self.server.Handler)
+        handler.server = mock.Mock(via_ts=False, no_board=True)
+        handler.headers, handler.path = {}, "/api/channel/general?p=garden"
+        handler.guard = mock.Mock(return_value=True)
+        handler.body = mock.Mock(return_value={"by": "A", "text": "once"})
+        handler.send = mock.Mock()
+        with mock.patch.object(self.hub, "commit", side_effect=self.hub.GitError("timed out")):
+            handler.do_POST()
+        status, result = handler.send.call_args.args
+        self.assertEqual(status, 500)
+        self.assertTrue(result["saved"])
+        self.assertFalse(result["committed"])
+        self.assertEqual(result["result"]["text"], "once")
+        self.assertEqual(len(pr.messages("general")), 1)
+
+        with mock.patch.object(self.sp, "remote", side_effect=self.hub.GitError("git remote timed out")):
+            handler.path = "/api/state?p=garden"
+            handler.do_GET()
+            handler.send.assert_called_with(503, {"error": "git remote timed out"})
+            handler.send.reset_mock()
+            handler.path = "/api/projects"
+            handler.body.return_value = {"by": "A", "name": "Another"}
+            handler.do_POST()
+            handler.send.assert_called_once_with(503, {"error": "git remote timed out"})
+            self.assertFalse((self.repo / "projects/another").exists())
+
 
 class BackendTests(unittest.TestCase):
     maxDiff = None
@@ -757,6 +1057,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(state["links"], [])
         self.assertIn("README.md", [d["path"] for d in state["docs"]])
         self.assertTrue(state["git"]["remote"])
+        self.assertFalse(self.api("state", p="secret")["git"]["remote"])
         self.assertIn("main", state["git"]["branch"])
         self.assertEqual(state["tailscale"], "")
         self.assertEqual(state["board_base"], self.board_url)
@@ -2938,6 +3239,9 @@ class BackendTests(unittest.TestCase):
         result = self.sync()
         self.assertFalse(result["ok"])
         self.assertIn("Team: A conflict from the last Sync isn't finished.", result["message"])
+        last = self.api("about")["last_sync"]
+        self.assertFalse(last["ok"])
+        self.assertEqual(last["message"], result["message"])
         self.assertIn("Just me: Saved on this computer", result["message"])
 
     def test_whiteboard_of_a_local_project_is_saved_in_its_space(self):

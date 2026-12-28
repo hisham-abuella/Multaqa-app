@@ -142,7 +142,11 @@ if __name__ == "__main__":
         copy_setup(APP / "website")
         print("copied SETUP.md to website/SETUP.md")
     elif a.export_child:
-        export_child(*a.export_child)
+        import hub
+        try:
+            export_child(*a.export_child)
+        except hub.GitError as e:
+            sys.exit(str(e))
     elif a.test_output:
         main(a.test_output, test_output=True)
     else:

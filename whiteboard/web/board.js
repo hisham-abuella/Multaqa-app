@@ -127,7 +127,7 @@ function render() {
   for (const d of [...framesL.children, ...elsL.children]) measured[d.dataset.id] = { w: d.offsetWidth, h: d.offsetHeight };
   renderLines(); renderOverlay(); updateToolbar();
   if (editing) { // a re-render dropped the editor; put it back
-    const ed = editing; editing = null; startEdit(ed.id, ed);
+    const ed = editing; editing = null; ed.counter.remove(); ed.sheet?.remove(); startEdit(ed.id, ed);
   }
   rendering = false;
 }
@@ -291,6 +291,9 @@ function send(ops, history = null) {
           if (!history && ops.length === 1 && fields.length === 1 && ['text', 'label'].includes(fields[0]))
             showConflict(op, j.element);
           else showBatchConflict(history?.action || 'Edit', j.error);
+        } else if (j.too_big) {
+          const text = ops.flatMap(op => [op.set?.text, op.set?.label, op.element?.text, op.element?.label]).filter(Boolean);
+          showBatchConflict('Edit', j.error, text.join('\n'));
         } else toast("Couldn't save: " + (j.error || r.status));
         return;
       }
@@ -363,11 +366,17 @@ function updateFields(changes, expect) {
   commit(ops);
 }
 
-function showBatchConflict(action, reason) {
+function showBatchConflict(action, reason, text) {
   $('#conflict')?.remove();
   const box = document.createElement('div'), ok = document.createElement('button');
   box.id = 'conflict'; box.setAttribute('role', 'alertdialog');
   box.textContent = action + ' failed. Nothing in this change was saved. ' + (reason || 'Someone changed the board.');
+  if (text) {
+    const copy = document.createElement('textarea');
+    copy.dir = 'auto'; copy.readOnly = true; copy.value = text;
+    copy.setAttribute('aria-label', 'Unsaved text');
+    box.append('Copy your text before closing.', copy);
+  }
   ok.textContent = 'Show latest'; ok.className = 'cancel';
   ok.onclick = () => { box.remove(); reload(); };
   box.append(ok); document.body.append(box); ok.focus();
@@ -481,7 +490,7 @@ function toast(text, tappable) {
 
 // ---------- text editing ----------
 function startEdit(id, opts = {}) {
-  if (editing) finishEdit();
+  if (editing && finishEdit() === false) return;
   const el = els.get(id); if (!el || el.type === 'pen') return;
   let node;
   const field = el.type === 'arrow' ? 'label' : 'text';
@@ -496,7 +505,19 @@ function startEdit(id, opts = {}) {
   }
   node.textContent = 'value' in opts ? opts.value : (el[field] || '');
   editing = { id, node, field, before: 'before' in opts ? opts.before : (el[field] || ''), isNew: !!opts.isNew };
+  node.dir = 'auto';
+  const ed = editing;
+  ed.limit = field === 'label' ? 300 : 4000;
+  ed.counter = document.createElement('div'); ed.counter.className = 'edit-limit';
+  ed.count = value => {
+    const n = [...value.replace(/\n+$/, '')].length;
+    ed.counter.textContent = n + '/' + ed.limit + (n > ed.limit ? ' · Shorten this text to save' : ' characters');
+    ed.counter.classList.toggle('over', n > ed.limit);
+    return n <= ed.limit;
+  };
+  ed.count(node.textContent);
   if (matchMedia('(pointer: coarse)').matches) return editInSheet(el, node);
+  document.body.append(ed.counter);
   node.contentEditable = 'plaintext-only';
   if (node.contentEditable !== 'plaintext-only') node.contentEditable = 'true';
   node.classList.add('editing');
@@ -509,7 +530,7 @@ function startEdit(id, opts = {}) {
     if (ev.key === 'Escape' || (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey || el.type === 'frame' || el.type === 'arrow'))) { ev.preventDefault(); finishEdit(); }
   });
   node.addEventListener('blur', () => { if (!rendering && editing && editing.node === node) finishEdit(); });
-  node.addEventListener('input', () => { if (editing && editing.node === node) editing.value = node.innerText; });
+  node.addEventListener('input', () => { if (editing === ed) ed.count(ed.value = node.innerText); });
 }
 
 // Phones: edit in a box at the top of the screen, in readable 17px text. Editing on the canvas made the phone
@@ -526,12 +547,12 @@ function editInSheet(el, node) {
   const sheet = document.createElement('div'); sheet.id = 'txtsheet'; sheet.setAttribute('role', 'dialog'); sheet.setAttribute('aria-label', 'Edit text');
   const row = document.createElement('div'); row.className = 'row';
   row.append(btn('Cancel', 'cancel', () => cancelEdit()), btn('Done', 'done', () => finishEdit()));
-  sheet.append(ta, row);
+  sheet.append(ta, ed.counter, row);
   document.body.appendChild(sheet);
   ed.sheet = sheet; ed.ta = ta;
   node.classList.add('editing');
   delBtn.hidden = true;
-  ta.addEventListener('input', () => { ed.value = ta.value; if (node.isConnected) node.textContent = ta.value; });   // the canvas shows it as you type
+  ta.addEventListener('input', () => { ed.value = ta.value; ed.count(ta.value); if (node.isConnected) node.textContent = ta.value; });   // the canvas shows it as you type
   ta.addEventListener('keydown', (ev) => {
     ev.stopPropagation();
     if (ev.key === 'Escape') { ev.preventDefault(); cancelEdit(); }
@@ -545,7 +566,7 @@ function editInSheet(el, node) {
 function cancelEdit() {
   const ed = editing; if (!ed) return;
   if (ed.isNew) {
-    editing = null;
+    editing = null; ed.counter.remove();
     if (ed.sheet) { ed.ta.blur(); ed.sheet.remove(); }
     els.delete(ed.id); order = order.filter((o) => o !== ed.id); sel.delete(ed.id);
     render();
@@ -558,8 +579,12 @@ function cancelEdit() {
 
 function finishEdit() {
   const ed = editing; if (!ed) return;
-  editing = null;
   const v = (ed.ta ? ed.ta.value : ed.node.innerText).replace(/\n+$/, '');
+  if (v !== ed.before && !ed.count(v)) {
+    (ed.ta || ed.node).focus();
+    return false;
+  }
+  editing = null; ed.counter.remove();
   if (ed.sheet) { ed.ta.blur(); ed.sheet.remove(); ed.node.classList.remove('editing'); }
   ed.node.contentEditable = 'false';
   if (ed.node.classList.contains('labeledit')) ed.node.remove();
@@ -630,7 +655,7 @@ stage.addEventListener('pointercancel', touchEnd, { capture: true });
 stage.addEventListener('pointerdown', (e) => {
   if (editing && e.target.closest('.editing')) return;
   e.preventDefault(); // keeps focus in a text being edited, and no text selection while dragging
-  if (editing) finishEdit();
+  if (editing && finishEdit() === false) return;
   const p = toWorld(e);
   if (e.button === 1 || space || tool === 'hand') {
     drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y };
@@ -965,7 +990,7 @@ window.addEventListener('message', async (e) => {
   if (editing) finishEdit();
   try { await settled(); } catch { /* a failed save is in `unsaved` */ }
   if (unsaved.length) { retryUnsaved(); try { await settled(); } catch {} }   // one more try before saying no
-  const ok = !unsaved.length && !document.querySelector('#conflict');
+  const ok = !editing && !unsaved.length && !document.querySelector('#conflict');
   e.source.postMessage({ type: 'multaqa:flushed', id: e.data.id, ok }, e.origin);
 });
 if (window.parent !== window) window.parent.postMessage({ type: 'multaqa:ready' }, '*');

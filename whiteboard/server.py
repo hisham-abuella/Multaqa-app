@@ -14,15 +14,14 @@ import json
 import os
 import queue
 import re
-import shutil
 import sys
-import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+import multaqa_files as files
 import multaqa_lock   # one lock for both servers (fcntl on Unix, msvcrt on Windows)
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -108,7 +107,7 @@ def num(v):
     return int(r) if r == int(r) else r
 
 
-def clean(src, new):
+def clean(src, new, *, stored=False):
     """Validate element fields. new=True: a whole element; False: fields to change (None removes one)."""
     out = {}
     for k, v in src.items():
@@ -138,7 +137,10 @@ def clean(src, new):
         elif k in ("text", "label"):
             if not isinstance(v, str):
                 raise ValueError(f"{k} must be a string")
-            out[k] = v[:4000] if k == "text" else v[:300]
+            limit = 4000 if k == "text" else 300
+            if not stored and len(v) > limit:
+                raise ValueError(f"{k} can have up to {limit:,} characters. Shorten it and try again.")
+            out[k] = v
         elif k == "color":
             if v not in COLORS and not (isinstance(v, str) and HEX_RE.match(v)):
                 raise ValueError("color must be one of " + ", ".join(COLORS) + " or #rrggbb")
@@ -159,7 +161,9 @@ def clean(src, new):
                 raise ValueError("align: left, center or right")
             out[k] = v
         elif k == "by":
-            out[k] = str(v)[:20]
+            if not stored and len(str(v)) > 20:
+                raise ValueError("by can have up to 20 characters.")
+            out[k] = str(v)
         else:
             raise ValueError(f"unknown field '{k}'")
     if new:
@@ -223,7 +227,7 @@ class Board:
             self.version = int(data.get("version", 0))
             for raw in data.get("elements", []):
                 try:
-                    el = clean(raw, new=True)
+                    el = clean(raw, new=True, stored=True)   # preserve older files, even long notes
                 except ValueError:
                     continue
                 if "id" in el and el["id"] not in self.els:
@@ -358,7 +362,7 @@ class Board:
                             current = els.get(eid)
                             if not current:
                                 raise Conflict("someone deleted this item", None)
-                            expected = clean(expect, new=True)
+                            expected = clean(expect, new=True, stored=True)
                             if "by" in current:
                                 expected.setdefault("by", by)
                             if expected != current:
@@ -411,41 +415,23 @@ class Board:
         # The boards come from a shared Git repo: never write through a link someone pushed.
         if os.path.islink(folder) or os.path.islink(self.path):
             raise OSError(f"{self.path} or its folder is a link; refusing to write it")
-        fd, tmp = tempfile.mkstemp(prefix="." + self.name + "-", suffix=".tmp", dir=folder)   # new file, O_EXCL
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=1)
-            os.replace(tmp, self.path)   # replaces the name itself, never follows it
-        except OSError:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-            raise
+        body = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
+        files.atomic_write(self.path, body, files.MAX_SYNC_BOARD, private=True)
         self.disk = os.stat(self.path).st_mtime_ns
         try:
-            self.snap_history()
-        except OSError:
-            pass   # the board itself is saved; a missed history snapshot is not a failed write
+            self.snap_history(body)
+        except OSError as e:
+            print(f"Could not save a snapshot of {self.name}: {e}", file=sys.stderr, flush=True)
 
-    def snap_history(self):
+    def snap_history(self, body):
         if time.time() - self.last_snap > 60:
-            self.last_snap = time.time()
             hist = os.path.join(os.path.dirname(self.path), ".history")
             os.makedirs(hist, exist_ok=True)
             if os.path.islink(hist):
                 raise OSError(".history is a link; refusing it")
-            fd, tmp = tempfile.mkstemp(prefix=".snap-", suffix=".tmp", dir=hist)   # a new file, never through a link
-            try:
-                with os.fdopen(fd, "wb") as out, open(self.path, "rb") as src:
-                    shutil.copyfileobj(src, out)
-                os.replace(tmp, os.path.join(hist, f"{self.name}-{time.strftime('%Y%m%d-%H%M%S')}.json"))
-            except OSError:
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-                raise
+            dest = os.path.join(hist, f"{self.name}-{time.strftime('%Y%m%d-%H%M%S')}.json")
+            files.atomic_write(dest, body, files.MAX_SYNC_BOARD, private=True)
+            self.last_snap = time.time()
             mine = re.compile(re.escape(self.name) + r"-\d{8}-\d{6}\.json")   # exact: "garden" must not match "garden--ideas"
             snaps = sorted(f for f in os.listdir(hist) if mine.fullmatch(f))
             for old in snaps[:-50]:
@@ -600,7 +586,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.server.boards[name]
 
     def who(self):
-        return self.headers.get("X-Client", "")[:40], (self.headers.get("X-By") or "api")[:20]
+        by = self.headers.get("X-By") or "api"
+        if len(by) > 20:
+            raise ValueError("X-By can have up to 20 characters.")
+        return self.headers.get("X-Client", "")[:40], by
 
     def do_GET(self):
         if not self.guard(False):
@@ -649,6 +638,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, result)
         except DiskChanged:
             self.send(409, {"error": "the board was just synced; it has been reloaded, try again"})
+        except files.TooBig as e:
+            self.send(400, {"error": str(e), "too_big": True})
         except Conflict as e:
             self.send(409, {"error": str(e), "conflict": True, "element": e.element})
         except ValueError as e:

@@ -56,6 +56,26 @@ function changedOnly(form, item) {
   for (const [k, v] of Object.entries(form)) if (String(item[k] ?? "") !== String(v)) out[k] = v;
   return out;
 }
+// maxlength can silently clip pasted text and counts emoji twice. Leave it editable and count code points.
+function countText(input, limit) {
+  if (!input.dir) input.dir = "auto";
+  const update = () => {
+    const box = input.closest("form, .addc, .box, .ai-box, .ws");
+    if (!box) return;
+    let hint = $(".text-limit", box);
+    if (!hint) { hint = h("small", { class: "text-limit", dir: "ltr" }); box.append(hint); }
+    const value = input.value.trim();
+    const n = [...(input.tagName === "INPUT" && (input.name || input.id === "me") ? value.replace(/\s+/g, " ") : value)].length;
+    input.setCustomValidity(n > limit ? `Use up to ${limit} characters.` : "");
+    hint.classList.toggle("over", n > limit);
+    const label = input.id === "me" ? "Name" : input.labels?.[0]?.firstChild?.textContent || input.getAttribute("aria-label") || input.name;
+    hint.textContent = `${label} · ${n}/${limit}` +
+      (n > limit ? " · Shorten this text" : "");
+  };
+  input.addEventListener("focus", update);
+  input.addEventListener("input", update);
+  return input;
+}
 function toast(msg, error) {   // errors and long notes stay long enough to read; tap to close
   const t = $("#toast"); t.textContent = msg; t.classList.add("show"); t.classList.toggle("err", !!error || /couldn|failed|error|can't|conflict/i.test(msg));
   t.setAttribute("role", t.classList.contains("err") ? "alert" : "status");
@@ -66,10 +86,10 @@ function toast(msg, error) {   // errors and long notes stay long enough to read
 const coarse = matchMedia("(pointer: coarse)");   // touch screen: Return makes a new line
 function me() { return ($("#me").value || "").trim(); }
 function needName() {
-  if (me()) return false;
+  if (me() && [...me().replace(/\s+/g, " ")].length <= 60) return false;
   const phone = matchMedia("(max-width: 760px)").matches;
   if (phone) { document.body.classList.add("nav-open"); $("#menu").setAttribute("aria-expanded", "true"); }
-  toast(phone ? "Type your name in the box at the top first." : "Add your name at the top of the sidebar first.");
+  toast(me() ? "Use up to 60 characters for your name." : phone ? "Type your name in the box at the top first." : "Add your name at the top of the sidebar first.");
   setTimeout(() => $("#me").focus(), phone ? 250 : 0);
   return true;
 }
@@ -95,6 +115,14 @@ async function api(path, body, project = P) {
   const r = await fetch(path, opt);
   const ct = r.headers.get("Content-Type") || "";
   const data = ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok && data.saved && data.committed === false) {
+    // Reconcile the saved response just like a normal save. Keep the warning through redraws and toasts.
+    const warning = $("#save-warning");
+    $("span", warning).textContent = "Saved on the computer. Git failed. Don’t submit again. Check Git, then Sync.";
+    warning.hidden = false;
+    $("button", warning).onclick = () => { warning.hidden = true; };
+    return data.result;
+  }
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
 }
@@ -355,7 +383,9 @@ function drawNav() {
   if (S.links.length && sec("links", "Links")) for (const l of S.links.filter(l => /^https?:\/\//.test(l.url || ""))) nav.append(item(l.url, "↗", l.title, { ext: true, title: l.note || l.url }));
 
   const g = S.git || {};
-  $("#gitline").textContent = LIVE ? (g.remote ? gitWords(g.branch) : "Not connected to GitHub yet") : "Read-only copy";
+  const status = g.unavailable ? "Git status unavailable" : !g.remote ? "Only on this computer" : gitWords(g.branch);
+  $("#gitline").replaceChildren(...(LIVE ? [h("bdi", {}, S.project.space_name || ""), " · ", status,
+    g.dirty ? " · Local changes pending" : ""] : ["Read-only copy"]));
   $("#gitline").title = g.branch || "";
 }
 
@@ -624,11 +654,11 @@ function viewFirstProject(spaces) {
       toast(`Created ${pr.name}`); location.hash = R("home", pr.slug);
     } catch (err) { toast(err.message); btn.disabled = false; }
   } },
-    h("label", {}, "Your name", h("input", { name: "who", dir: "auto", required: true, maxlength: 60, value: me(), placeholder: "e.g. Amira" })),
-    h("label", {}, "Project name", h("input", { name: "name", dir: "auto", required: true, maxlength: 60, placeholder: "e.g. Community Garden" })),
-    h("label", {}, "Short id", h("input", { name: "slug", maxlength: 40, pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "garden (letters, digits, -)" }),
+    h("label", {}, "Your name", countText(h("input", { name: "who", dir: "auto", required: true, value: me(), placeholder: "e.g. Amira" }), 60)),
+    h("label", {}, "Project name", countText(h("input", { name: "name", dir: "auto", required: true, placeholder: "e.g. Community Garden" }), 60)),
+    h("label", {}, "Short id", countText(h("input", { name: "slug", pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "garden (letters, digits, -)" }), 40),
       h("small", {}, "Used in links and folder names. Leave empty to make one from the name.")),
-    h("label", {}, "What it's about", h("input", { name: "description", dir: "auto", maxlength: 200, placeholder: "One sentence" })),
+    h("label", {}, "What it's about", countText(h("input", { name: "description", dir: "auto", placeholder: "One sentence" }), 200)),
     spacePicker(),
     h("div", { class: "form-actions" }, h("button", { class: "btn primary", disabled: true, title: "Loading the spaces…" }, "Create project")),
     h("p", { class: "muted" }, "A new project starts with #general and #claude-log, an empty TODO, calendar, docs and its own whiteboard."));
@@ -670,7 +700,7 @@ async function viewSpaces(joining) {
 }
 
 function spaceForm(joining) {
-  const url = h("input", { name: "url", dir: "ltr", maxlength: 240, placeholder: "github.com/team/repo" });
+  const url = countText(h("input", { name: "url", dir: "ltr", placeholder: "github.com/team/repo" }), 240);
   const address = h("label", {}, "Private GitHub repo link", url,
     h("small", {}, "Accept the invite and sign in to GitHub for Git on this computer. Set your Git name and email before saving changes."));
   const submit = h("button", { class: "btn primary" });
@@ -712,8 +742,8 @@ function spaceForm(joining) {
       ...[["github", "Create a private GitHub repo"], ["clone", "Join your team's repo"], ["local", "Only on this computer"]].map(([v, t]) =>
         h("label", { class: "radio" }, h("input", { type: "radio", name: "kind", value: v, checked: v === (joining ? "clone" : "github") }), t))),
     address,
-    h("label", {}, "Space name", h("input", { name: "name", dir: "auto", required: true, maxlength: 60, placeholder: "e.g. School team" })),
-    me() ? null : h("label", {}, "Your name", h("input", { name: "who", dir: "auto", required: true, maxlength: 60, placeholder: "e.g. Amira" })),
+    h("label", {}, "Space name", countText(h("input", { name: "name", dir: "auto", required: true, placeholder: "e.g. School team" }), 60)),
+    me() ? null : h("label", {}, "Your name", countText(h("input", { name: "who", dir: "auto", required: true, placeholder: "e.g. Amira" }), 60)),
     h("small", {}, "Only the owner can open a new space by phone. Without an owner login, phone access stays off."),
     h("div", { class: "form-actions" }, submit, h("a", { class: "btn", href: "#/" }, "Back to projects")), status, error);
   function selectKind() {
@@ -728,7 +758,7 @@ function spaceForm(joining) {
     if (!link || !/^(?:(?:https:\/\/(?:[\w.-]+@)?|ssh:\/\/git@)?github\.com(?::22)?\/|git@github\.com:)/i.test(link)) return;
     e.preventDefault();
     f.elements.kind.value = "clone"; selectKind();
-    url.value = link; url.focus();
+    url.value = link; url.dispatchEvent(new Event("input")); url.focus();
   });
   selectKind();
   return f;
@@ -763,10 +793,10 @@ function viewNewProject() {
     try { const pr = await api("/api/projects", data); if (!f.isConnected) return; toast(`Created ${pr.name}`); location.hash = R("home", pr.slug); }
     catch (err) { toast(err.message); }
   } },
-    h("label", {}, "Name", h("input", { name: "name", dir: "auto", required: true, maxlength: 60, placeholder: "e.g. Community Garden" })),
-    h("label", {}, "Short id", h("input", { name: "slug", maxlength: 40, pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "garden (letters, digits, -)" }),
+    h("label", {}, "Name", countText(h("input", { name: "name", dir: "auto", required: true, placeholder: "e.g. Community Garden" }), 60)),
+    h("label", {}, "Short id", countText(h("input", { name: "slug", pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "garden (letters, digits, -)" }), 40),
       h("small", {}, "Used in links and folder names. Leave empty to make one from the name.")),
-    h("label", {}, "What it's about", h("input", { name: "description", dir: "auto", maxlength: 200, placeholder: "One sentence" })),
+    h("label", {}, "What it's about", countText(h("input", { name: "description", dir: "auto", placeholder: "One sentence" }), 200)),
     spacePicker(),
     h("div", { class: "form-actions" }, h("button", { class: "btn primary", disabled: true, title: "Loading the spaces…" }, "Create project"),
       h("a", { class: "btn", href: R("home") }, "Cancel")),
@@ -782,8 +812,8 @@ function viewNewChannel() {
     try { const c = await api("/api/channels", Object.fromEntries(new FormData(e.target)), proj); if (!current() || !(await reloadState())) return; location.hash = R("c/" + c.name); }
     catch (err) { toast(err.message); }
   } },
-    h("label", {}, "Name", h("div", { class: "prefix" }, h("span", {}, "#"), h("input", { name: "name", required: true, maxlength: 40, pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "design" }))),
-    h("label", {}, "Topic", h("input", { name: "topic", maxlength: 200, placeholder: "What this channel is for" })),
+    h("label", {}, "Name", h("div", { class: "prefix" }, h("span", {}, "#"), countText(h("input", { name: "name", required: true, pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "design" }), 40))),
+    h("label", {}, "Topic", countText(h("input", { name: "topic", placeholder: "What this channel is for" }), 200)),
     h("div", { class: "form-actions" }, h("button", { class: "btn primary" }, "Create channel"), h("a", { class: "btn", href: R("home") }, "Cancel")));
   frame("New channel in " + S.project.name, "", scroll(page("narrow", f)));
   f.querySelector("input").focus();
@@ -886,6 +916,8 @@ function drawComposer(wrap = $("#composer")) {
   const name = wrap.dataset.channel, proj = wrap.dataset.project;
   const old = wrap.querySelector("textarea");
   const ta = h("textarea", { rows: 1, placeholder: `Message #${name}`, "aria-label": `Message #${name}`, dir: "auto" });
+  countText(ta, 20000);
+  const warning = S.channels.find(c => c.name === name)?.warning;
   const dk = `multaqa-msg:${proj}:${name}`;   // an unsent message is kept on this device, per channel
   let edits = 0;
   ta.addEventListener("input", () => {
@@ -903,7 +935,7 @@ function drawComposer(wrap = $("#composer")) {
   const doSend = async () => {
     if (needName()) return;
     let text = ta.value.trim();
-    if (!text) return;
+    if (!text || !ta.reportValidity()) return;
     if (replyTo && !replyTo.key) text = `Re: ${replyTo.at} - ${replyTo.by}\n\n` + text;   // the server adds it when given reply_to
     if (replyTo?.key) showThread = replyTo.thread || replyTo.key;
     send.disabled = true;
@@ -939,6 +971,7 @@ function drawComposer(wrap = $("#composer")) {
   wrap.replaceChildren(h("div", { class: "box" },
     replyTo ? h("div", { class: "reply-to" }, h("span", {}, "Replying to ", h("b", {}, replyTo.by)),
       h("button", { type: "button", onclick: () => { replyTo = null; drawComposer(); }, "aria-label": "Cancel reply" }, "Cancel")) : null,
+    warning ? h("div", { class: "small", role: "status" }, warning) : null,
     ta,
     h("div", { class: "send-row" },
       h("div", { class: "fmt" }, b("📎", "Attach a file", () => pickFiles(ins => { addIns(ins); ta.focus(); }, proj)),
@@ -965,7 +998,8 @@ async function uploadAll(files, onInsert, proj = P) {
     try {
       toast("Uploading " + f.name + "…");
       const r = await uploadOne(f, proj);
-      const label = r.name.replace(/^\d{8}-\d{4}-/, "");
+      // Keep a plain non-Latin name in the message, with the safe ASCII name as its link target.
+      const label = /^[\p{L}\p{M}\p{N} ._-]+$/u.test(f.name) && /[^\x00-\x7f]/.test(f.name) ? f.name : r.name.replace(/^\d{8}-\d{4}-/, "");
       if (onInsert) onInsert(r.kind === "image" ? `![${label}](file:${r.name})` : `[${label}](file:${r.name})`);
       toast("Attached " + label);
     } catch (e) { toast(e.message); }
@@ -1049,18 +1083,20 @@ async function viewTodo() {
     e.preventDefault(); if (needName()) return;
     try { await api("/api/todo", Object.fromEntries(new FormData(e.target)), proj); if (!current()) return; e.target.reset(); await refresh(true); } catch (err) { toast(err.message); }
   } },
-    h("input", { name: "text", placeholder: "Add an item", required: true, "aria-label": "New item" }),
-    h("input", { name: "who", placeholder: "Who", size: 9, "aria-label": "Who" }), h("input", { name: "group", placeholder: "Group or day", size: 12, "aria-label": "Group or day" }),
+    countText(h("input", { name: "text", placeholder: "Add an item", required: true, "aria-label": "New item" }), 300),
+    countText(h("input", { name: "who", placeholder: "Who", size: 9, "aria-label": "Who" }), 120), countText(h("input", { name: "group", placeholder: "Group or day", size: 12, "aria-label": "Group or day" }), 120),
     h("button", { class: "btn primary" }, "Add item"));
 
   const row = t => {
     const cs = t.comments || [];
     const open = openComments.has(t.id) || t.id === hit;
-    const input = h("input", { placeholder: "Write a comment", "aria-label": "Comment", onfocus: () => editing = true, onblur: () => editing = false });
+    const input = countText(h("input", { placeholder: "Write a comment", "aria-label": "Comment", onfocus: () => editing = true, onblur: () => editing = false }), 5000);
     const addC = async () => {
-      if (needName() || !input.value.trim()) return;
-      try { await api(`/api/todo/${encodeURIComponent(t.id)}/comment`, { text: input.value }, proj); if (!current()) return; openComments.add(t.id); editing = false; await refresh(true); }
+      if (needName() || !input.value.trim() || !input.reportValidity() || input.disabled) return;
+      input.disabled = true;
+      try { await api(`/api/todo/${encodeURIComponent(t.id)}/comment`, { text: input.value }, proj); input.value = ""; if (!current()) return; openComments.add(t.id); editing = false; await refresh(true); }
       catch (e) { toast(e.message); }
+      finally { input.disabled = false; }
     };
     input.addEventListener("keydown", e => { if (e.key === "Enter") addC(); });
     const toggle = () => { openComments.has(t.id) ? openComments.delete(t.id) : openComments.add(t.id); render(); };
@@ -1069,7 +1105,12 @@ async function viewTodo() {
         h("input", { type: "checkbox", class: "check", checked: t.done, disabled: !LIVE, "aria-label": "Done: " + t.text.replace(/\*/g, ""),
           onchange: async e => {
             if (needName()) { e.target.checked = !e.target.checked; return; }
-            try { await api(`/api/todo/${encodeURIComponent(t.id)}/done`, { done: e.target.checked }, proj); if (!current()) return; await refresh(true); } catch (err) { toast(err.message); }
+            const tick = e.target;
+            tick.disabled = true;
+            try { await api(`/api/todo/${encodeURIComponent(t.id)}/done`, { done: tick.checked }, proj); }
+            catch (err) { tick.checked = t.done; toast(err.message, true); return; }
+            finally { tick.disabled = false; }
+            if (current()) await refresh(true).catch(err => toast(err.message, true));
           } }),
         h("button", { class: "task-text", onclick: toggle, "aria-expanded": String(open) }, h("span", { html: inline(t.text) })),
         h("span", { class: "task-meta" },
@@ -1101,10 +1142,10 @@ function editTodo(box, t) {
     try { await api(`/api/todo/${encodeURIComponent(t.id)}/edit`, changedOnly(Object.fromEntries(new FormData(ev.target)), t), proj); if (!current()) return; editing = false; openComments.add(t.id); await refresh(true); toast("Item changed"); }
     catch (err) { toast(err.message); }
   } },
-    h("input", { name: "text", value: t.text, required: true, "aria-label": "Item" }),
-    h("input", { name: "who", value: t.who || "", placeholder: "Who", size: 12, "aria-label": "Who" }),
-    h("input", { name: "group", value: t.group || "", placeholder: "Group or day", size: 12, "aria-label": "Group or day" }),
-    h("input", { name: "ref", value: t.ref || "", placeholder: "Ref", size: 6, "aria-label": "Reference" }),
+    countText(h("input", { name: "text", value: t.text, required: true, "aria-label": "Item" }), 300),
+    countText(h("input", { name: "who", value: t.who || "", placeholder: "Who", size: 12, "aria-label": "Who" }), 120),
+    countText(h("input", { name: "group", value: t.group || "", placeholder: "Group or day", size: 12, "aria-label": "Group or day" }), 120),
+    countText(h("input", { name: "ref", value: t.ref || "", placeholder: "Ref", size: 6, "aria-label": "Reference" }), 120),
     h("button", { class: "btn primary" }, "Save"), h("button", { type: "button", class: "btn", onclick: () => { editing = false; render(); } }, "Cancel"),
     h("p", { class: "muted small" }, "The old values are kept in a comment."));
   box.replaceChildren(f);
@@ -1144,8 +1185,8 @@ async function viewCal() {
   } },
     h("label", { class: "dl" }, "From", h("input", { name: "start", type: "date", required: true, value: CAL.pick })), h("label", { class: "dl" }, "To (optional)", h("input", { name: "end", type: "date" })),
     h("input", { name: "time", type: "time", title: "Time, for a meeting (optional)", "aria-label": "Time" }),
-    h("input", { name: "title", placeholder: "What's happening", required: true, "aria-label": "What" }), h("input", { name: "who", placeholder: "Who", size: 10, "aria-label": "Who" }),
-    h("input", { name: "where", placeholder: "Where or call link", size: 14, "aria-label": "Where" }),
+    countText(h("input", { name: "title", placeholder: "What's happening", required: true, "aria-label": "What" }), 200), countText(h("input", { name: "who", placeholder: "Who", size: 10, "aria-label": "Who" }), 120),
+    countText(h("input", { name: "where", placeholder: "Where or call link", size: 14, "aria-label": "Where" }), 300),
     h("button", { class: "btn primary" }, "Add event"),
     view !== "agenda" ? h("button", { type: "button", class: "btn", onclick: () => { CAL.adding = false; form.hidden = true; } }, "Cancel") : null);
   const newOn = d => { CAL.pick = d; CAL.adding = true; form.hidden = false; form.start.value = d; form.title.focus(); };
@@ -1293,10 +1334,10 @@ function editEvent(box, e) {
     h("label", { class: "dl" }, "To", h("input", { name: "end", type: "date", value: e.end || "" })),
     h("input", { name: "time", type: "time", value: e.time || "", "aria-label": "Time" }),
     h("input", { name: "duration", type: "number", min: 5, max: 600, step: 5, value: e.duration || "", placeholder: "min", size: 4, "aria-label": "Minutes" }),
-    h("input", { name: "title", value: e.title, required: true, "aria-label": "What" }),
-    h("input", { name: "who", value: e.who || "", placeholder: "Who", "aria-label": "Who" }),
-    h("input", { name: "where", value: e.where || "", placeholder: "Where or call link", "aria-label": "Where" }),
-    h("input", { name: "notes", value: e.notes || "", placeholder: "Notes", "aria-label": "Notes" }),
+    countText(h("input", { name: "title", value: e.title, required: true, "aria-label": "What" }), 200),
+    countText(h("input", { name: "who", value: e.who || "", placeholder: "Who", "aria-label": "Who" }), 120),
+    countText(h("input", { name: "where", value: e.where || "", placeholder: "Where or call link", "aria-label": "Where" }), 300),
+    countText(h("input", { name: "notes", value: e.notes || "", placeholder: "Notes", "aria-label": "Notes" }), 2000),
     h("button", { class: "btn primary" }, "Save"), h("button", { type: "button", class: "btn", onclick: () => { editing = false; render(); } }, "Cancel"));
   box.replaceChildren(f);
   f.querySelector("[name=title]").focus();
@@ -1558,7 +1599,7 @@ function viewNewBoard() {
     try { const b = await api("/api/boards", Object.fromEntries(new FormData(e.target)), proj); if (!current() || !(await reloadState())) return; location.hash = R("board/" + b.name); }
     catch (err) { toast(err.message); }
   } },
-    h("label", {}, "Name", h("input", { name: "title", required: true, maxlength: 60, placeholder: "e.g. Garden layout" })),
+    h("label", {}, "Name", countText(h("input", { name: "title", required: true, placeholder: "e.g. Garden layout" }), 60)),
     h("div", { class: "form-actions" }, h("button", { class: "btn primary" }, "Create whiteboard"), h("a", { class: "btn", href: R("home") }, "Cancel")));
   frame("New whiteboard in " + S.project.name, "", scroll(page("narrow", f)));
   f.querySelector("input").focus();
@@ -1979,8 +2020,8 @@ async function init() {
 
   S = initial ? await loadState(initial) : emptyState(projects);
   P = initial;
-  $("#me").value = localStorage.getItem("multaqa-me") || "";
-  $("#me").addEventListener("change", () => { localStorage.setItem("multaqa-me", me()); render(); });
+  countText($("#me"), 60).value = localStorage.getItem("multaqa-me") || "";
+  $("#me").addEventListener("change", () => { if ($("#me").reportValidity()) { localStorage.setItem("multaqa-me", me()); render(); } });
   $("#q").addEventListener("keydown", e => { if (e.key === "Enter") location.hash = atHome() ? "#/search-all/" + encodeURIComponent($("#q").value) : R("search/" + encodeURIComponent($("#q").value)); });
   document.addEventListener("keydown", e => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#q").focus(); $("#q").select(); }
@@ -1989,8 +2030,7 @@ async function init() {
   $("#ai-btn").addEventListener("click", toggleAI);
   $("#sync").addEventListener("click", async () => {
     const b = $("#sync"); b.disabled = true; b.textContent = "Syncing…";
-    try { const r = await api("/api/sync", {}); toast(r.message); await refresh(true); }
-    catch (e) { toast(e.message); }
+    try { await syncNow(); }
     finally { b.disabled = false; b.textContent = "Sync with GitHub"; }
   });
   let restoringHash = false;
@@ -2233,6 +2273,7 @@ function drawAI() {
   const inp = h("textarea", { id: "ai-in", "data-project": P, rows: 1, placeholder: AI.busy ? "Working…" : "Ask or tell the AI what to change", "aria-label": "Message to the AI", dir: "auto",
     title: coarse.matches ? "" : "Enter sends · Shift+Enter makes a new line" });
   inp.addEventListener("input", () => { inp.style.height = "auto"; inp.style.height = Math.min(160, inp.scrollHeight) + "px"; });
+  countText(inp, 4000);
   if (keep) inp.value = keep.v;
   inp.addEventListener("keydown", e => {
     // on a phone Return is a new line (Send is the button); on a computer Enter sends
@@ -2302,6 +2343,7 @@ async function aiSend(text, again, proj = P) {
   if (P !== proj || parseHash().slug !== proj) return;
   if (!LIVE) { toast(READ_ONLY); return; }
   text = String(text || "").trim();
+  if ([...text].length > 4000) { toast("Use up to 4,000 characters.", true); return; }
   if (again) AI.pending = [...again];
   if (AI.busy || (!text && !AI.pending.length) || needName()) return;
   if (editing && edState.dirty?.() && edState.save) {   // let the AI see what's in the editor
@@ -2594,8 +2636,33 @@ function drawDemoAI() {
 // ---------- version and "Update to latest" ----------
 function gitWords(branch) {   // "main...origin/main [ahead 3]" in plain words
   const ahead = +(String(branch).match(/ahead (\d+)/) || [0, 0])[1], behind = +(String(branch).match(/behind (\d+)/) || [0, 0])[1];
-  if (!ahead && !behind) return "Up to date with GitHub";
+  if (!String(branch).includes("...") || branch.includes("[gone]")) return "Check the GitHub connection";
+  if (!ahead && !behind) return "No pending commits";
   return [ahead ? `${ahead} change${ahead > 1 ? "s" : ""} not on GitHub yet` : "", behind ? `${behind} new on GitHub` : ""].filter(Boolean).join(" · ") + " (Sync sends and gets them)";
+}
+function showSync(result) {
+  const panel = $("#sync-result");
+  const summary = (result.ok ? "Sync complete" : "Sync failed") + (result.at ? " · " + result.at : "");
+  panel.hidden = false;
+  panel.classList.toggle("failed", !result.ok);
+  $("summary", panel).textContent = summary;
+  const details = $("div", panel);
+  if (result.spaces) {
+    details.replaceChildren(...result.spaces.map(sp => h("p", {},
+      h("bdi", {}, sp.name), sp.ok ? " · " : " · Sync failed · ", sp.message,
+      sp.checkpoint ? h("small", {}, "Local save · " + sp.checkpoint) : null,
+      sp.push ? h("small", {}, "Last push · " + sp.push) : null)));
+  } else details.textContent = result.message;
+}
+async function syncNow() {
+  let result;
+  try { result = await api("/api/sync", {}); }
+  catch (e) { result = { ok: false, message: e.message + " Check the connection to the computer and try again." }; }
+  showSync(result);
+  const brief = result.message.length > 180 ? "Open Sync details in the sidebar." : result.message;
+  toast(result.ok ? brief : "Sync failed. " + brief, !result.ok);
+  try { await refresh(true); }
+  catch (e) { toast("Could not refresh. " + e.message, true); }
 }
 async function drawAbout() {
   const a = await api("/api/about").catch(() => null);
@@ -2603,8 +2670,9 @@ async function drawAbout() {
   const el = $("#about");
   const btn = h("button", { type: "button", class: "update" + (a.app_updates ? " has" : ""), onclick: () => updateApp(btn) },
     a.app_updates ? `Update available (${a.app_updates})` : "Update to latest");
-  const sy = a.sync ? ` · synced ${a.sync.at}${a.sync.ok ? "" : " ⚠"}` : "";
-  el.replaceChildren(h("span", { title: `Running since ${a.started}` + (a.sync ? `\nLast automatic sync ${a.sync.at}: ${a.sync.message}` : "") }, `Multaqa ${a.date} · ${a.commit}${sy}`),
+  if (a.last_sync || a.sync) showSync(a.last_sync || a.sync);
+  else $("#sync-result").hidden = true;
+  el.replaceChildren(h("span", { title: `Running since ${a.started}` }, `Multaqa ${a.date} · ${a.commit}`),
     a.can_update ? btn : h("span", { class: "upd-note", title: "Updates are applied on the computer that runs Multaqa" }, a.app_updates ? "Update waiting" : ""));
 }
 async function updateApp(btn) {
@@ -2626,11 +2694,6 @@ async function updateApp(btn) {
 }
 
 // ---------- phone: pull down to get the latest, swipe for the menu and Ask AI ----------
-async function getLatest() {
-  await refresh(true);
-  try { const r = await api("/api/sync", {}); if (!r.ok) toast(r.message); await refresh(true); toast(r.ok ? "Up to date" : r.message); }
-  catch (e) { toast(e.message); }
-}
 function phoneGestures() {
   // In the website demo the same gestures also work with a mouse drag (so they can be tried on a computer), and
   // pull-to-refresh is left out there (nothing to refresh). Touch behaviour in the live app is unchanged.
@@ -2694,7 +2757,7 @@ function phoneGestures() {
       if (pull >= 64) {
         ptr.classList.add("busy"); ptr.querySelector(".ptr-txt").textContent = "Getting the latest…";
         ptr.style.transform = "translate(-50%, 16px)";
-        await getLatest();
+        await syncNow();
       }
       ptr.classList.remove("ready", "busy", "on"); ptr.style.transform = "";
     }
@@ -2704,10 +2767,25 @@ function phoneGestures() {
     if (!phone() || e.touches.length !== 1) { mode = ""; return; }
     const t = e.touches[0];
     begin(t.clientX, t.clientY, e.target, e.timeStamp);
+    follow(e.target);
   }, { passive: true });
-  document.addEventListener("touchmove", e => { if (mode) moved(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+  const onMove = e => { if (mode) moved(e.touches[0].clientX, e.touches[0].clientY); };
+  const onEnd = e => { const t = e.changedTouches[0]; return ended(t.clientX, t.clientY, e.timeStamp); };
+  document.addEventListener("touchmove", onMove, { passive: true });
   document.addEventListener("touchcancel", cancelled);
-  document.addEventListener("touchend", e => { const t = e.changedTouches[0]; return ended(t.clientX, t.clientY, e.timeStamp); });
+  document.addEventListener("touchend", onEnd);
+  // A refresh can redraw the page while a finger is down. The touch keeps going to the element it started on, which is
+  // then outside the page, so its events no longer reach the document: listen on that element until the finger lifts.
+  let unfollow = () => {};
+  function follow(el) {
+    unfollow();
+    const stop = new AbortController(), opt = { passive: true, signal: stop.signal };
+    const gone = fn => e => { if (!el.isConnected) fn(e); };
+    unfollow = () => stop.abort();
+    el.addEventListener("touchmove", gone(onMove), opt);
+    el.addEventListener("touchcancel", gone(cancelled), opt);
+    el.addEventListener("touchend", gone(onEnd), opt);
+  }
   if (DEMO_AI) {   // the same gestures with a mouse (a touch screen keeps using the touch events above)
     let down = false, dragged = false;
     document.addEventListener("pointerdown", e => {

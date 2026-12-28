@@ -129,22 +129,25 @@ with the data.
 
 ## Resolving conflicts (you're allowed to; take care)
 
-Channel and history files are append-only, so two people posting at once rarely conflicts. Uploaded
-files get unique names, so they don't either. When something else does conflict, the app **aborts its
-rebase**, so nothing is left half-done and your files are as they were. To resolve:
+Channel and history files are append-only, so simultaneous posts rarely conflict. Uploaded files get
+unique names. If Sync aborted its rebase, committing a combined file can still leave the same conflict
+on the next Sync. Finish the rebase in the data repo.
 
-1. In the data repo, `git fetch`, then compare: `git log --oneline HEAD..origin/<branch>`,
-   `git diff HEAD origin/<branch> -- <file>`. Read both versions of each file that changed on both sides.
-2. Keep **both** people's changes wherever they don't contradict:
-   - `todo/todo.json`: union of items by `id`; for the same item, union of `comments` (sorted by
-     `at`); `done` is true if either side ticked it after the other's last comment; if both added a
-     new item with the same id, renumber yours to the next free `tN`. Must stay valid JSON.
-   - `calendar/events.json`: union by `id`, sorted by `start`; then `python3 tools/make-ics.py`.
-   - `boards/<slug>.json`: union of `elements` by `id`; for the same id take the side with
-     the later change; bump `version`. Must stay valid JSON.
-   - Docs: merge the text by hand, keeping both people's additions.
-3. Check: `python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('projects/*/*/*.json')+glob.glob('projects/*/*.json')]"`.
-4. Save the combined files, `git add` and commit them, then press Sync again (it pulls, then pushes).
+1. Run `git status`. If no operation is in progress, run `git pull --rebase` to reproduce the conflict.
+   If a rebase is already in progress, continue that one. Read both versions of each listed file.
+2. Keep **both** people's changes wherever they agree or can coexist.
+   - In `todo/todo.json`, combine items by `id`. If both added a new item with the same id, renumber
+     yours to the next free `tN`. For a shared item, combine `comments` sorted by `at`. Set `done` to
+     true if either person ticked it after the other's last comment.
+   - In `calendar/events.json`, combine events by `id`, sort by `start`, then rebuild the affected
+     `.ics` with the app's `tools/make-ics.py`.
+   - In `boards/<slug>.json`, combine `elements` by `id`. Keep the later change for each id and
+     bump `version`.
+   - Merge docs by hand, keeping both people's additions.
+3. Check the JSON with `python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('projects/*/*/*.json')+glob.glob('projects/*/*.json')+glob.glob('boards/*.json')]"`.
+4. Run `git add FILE` for each resolved file and `git rebase --continue`. Repeat for any further
+   conflicts. Once the rebase finishes, press Sync to push. If Git reports an autostash conflict instead,
+   inspect `git status` and `git stash list` before resolving it. Keep the stash until the edits are safe.
 5. If two changes really contradict (both edited the same sentence differently), keep both, mark
    them clearly, and post in the project's `general` channel asking which one stands. Don't pick a winner silently.
 
