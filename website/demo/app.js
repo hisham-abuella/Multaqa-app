@@ -415,7 +415,7 @@ function drawNav() {
 
 function frame(title, topic, body, tools, footer) {
   $("#main").replaceChildren(
-    h("div", { class: "head" }, h("h1", {}, title), topic ? h("div", { class: "topic", title: topic }, topic) : null,
+    h("div", { class: "head" }, h("h1", { dir: "auto" }, title), topic ? h("div", { dir: "auto", class: "topic", title: topic }, topic) : null,
       tools ? h("div", { class: "tools" }, tools) : null),
     body, ...(footer ? [footer] : []));
 }
@@ -499,6 +499,7 @@ async function render() {
     }
   }
   if (!same) {
+    if ($("#ai-sr")) $("#ai-sr").textContent = "";
     editing = false; replyTo = showThread = null;
     $("#main").replaceChildren();
   }
@@ -581,18 +582,18 @@ async function viewHome() {
   recent.sort((a, b) => b.at.localeCompare(a.at));
 
   const hour = new Date().getHours();
-  const hello = (hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening") + (me() ? ", " + me() : "");
-  const rowLink = (href, text, extra) => h("li", {}, h("a", { href, html: inline(text) }), extra || null);
+  const hello = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const rowLink = (href, text, extra) => h("li", {}, h("a", { dir: "auto", href, html: inline(text) }), extra || null);
   const panel = (cls, title, ...kids) => h("section", { class: "panel " + cls }, h("h2", {}, title), ...kids);
 
   const meter = h("div", { class: "meter", role: "img", "aria-label": `${done} of ${todo.length} done` }, h("i"));
   meter.firstChild.style.width = pct + "%";
 
   const hero = h("section", { class: "hero" },
-    h("p", { class: "hello" }, hello),
+    h("p", { class: "hello" }, hello, me() ? [", ", h("bdi", {}, me())] : null),
     next ? h("h2", { class: "next" }, h("span", { class: "when" }, daysTo(next.start) <= 0 ? "Today" : daysTo(next.start) === 1 ? "Tomorrow" : `In ${daysTo(next.start)} days`),
-      h("span", { html: inline(cap(next.title.replace(/^Milestone:\s*/i, ""))) }))
-      : h("h2", { class: "next" }, S.project.description || S.project.name),
+      h("span", { dir: "auto", html: inline(cap(next.title.replace(/^Milestone:\s*/i, ""))) }))
+      : h("h2", { dir: "auto", class: "next" }, S.project.description || S.project.name),
     h("div", { class: "hero-meta" }, meter, h("span", {}, `${done} of ${todo.length} items done`),
       h("a", { href: R("todo") }, "Open the checklist")));
 
@@ -600,15 +601,15 @@ async function viewHome() {
     hero,
     panel("p-mine", me() ? "Yours to do" : "Open items",
       (() => { const list = (me() ? mine : open).slice(0, 7);
-        return list.length ? h("ul", { class: "rows" }, list.map(t => rowLink(RQ("t=" + t.id, "todo"), t.text, t.ref ? h("span", { class: "chip ref" }, t.ref) : null)))
+        return list.length ? h("ul", { class: "rows" }, list.map(t => rowLink(RQ("t=" + t.id, "todo"), t.text, t.ref ? h("bdi", { class: "chip ref" }, t.ref) : null)))
           : h("p", { class: "muted" }, me() ? "Nothing open with your name on it." : "Add your name in the sidebar to see your items."); })()),
     panel("p-decide", "Waiting on a decision", decide.length ? h("ul", { class: "rows" }, decide.map(t => rowLink(RQ("t=" + t.id, "todo"), t.text)))
       : h("p", { class: "muted" }, "Nothing is waiting on a decision. Put “Decide” as the group of a TODO item to list it here.")),
-    panel("p-today", "On the calendar today", todays.length ? h("ul", { class: "rows" }, todays.map(e => h("li", { html: inline(e.title) })))
+    panel("p-today", "On the calendar today", todays.length ? h("ul", { class: "rows" }, todays.map(e => h("li", { dir: "auto", html: inline(e.title) })))
       : h("p", { class: "muted" }, "Nothing scheduled today."), h("a", { class: "more", href: R("cal") }, "See the calendar")),
     panel("p-feed", "Latest in channels", recent.length ? h("ul", { class: "feed" }, recent.slice(0, 6).map(m => h("li", {}, h("a", { href: RQ("m=" + m.id, "c/" + m.ch) },
-      h("div", { class: "feed-meta" }, h("b", {}, m.by), h("span", {}, "#" + m.ch), h("span", {}, dayLabel(day(m.at)) + ", " + time(m.at))),
-      h("div", { class: "one" }, m.text.replace(/[*`#>]/g, "").replace(/\s+/g, " ").slice(0, 160))))))
+      h("div", { class: "feed-meta" }, h("b", {}, h("bdi", {}, m.by)), h("bdi", {}, "#" + m.ch), h("span", {}, dayLabel(day(m.at)) + ", " + time(m.at))),
+      h("div", { dir: "auto", class: "one" }, m.text.replace(/[*`#>]/g, "").replace(/\s+/g, " ").slice(0, 160))))))
       : h("p", { class: "muted" }, "No messages yet. Say hello in #general.")));
   frame(S.project.name, "Overview", scroll(page("wide", grid)));
 }
@@ -629,12 +630,12 @@ async function viewProjects() {
       const host = c.site ? c.site.url.replace(/^https?:\/\//, "").replace(/\/$/, "") : "";
       return h("li", { class: "home-item" }, h("a", { class: "home-card", href: R("home", c.slug) },
         h("div", { class: "hc-head" }, mark(c, "big"),
-          h("div", {}, h("h2", {}, c.name), c.description ? h("p", { class: "hc-desc", title: c.description }, c.description) : null),
+          h("div", {}, h("h2", { dir: "auto" }, c.name), c.description ? h("p", { dir: "auto", class: "hc-desc", title: c.description }, c.description) : null),
           un ? h("span", { class: "badge", "aria-label": `${un} unread` }, un) : null),
         h("dl", { class: "hc-facts" },
           h("div", {}, h("dt", {}, "Open TODO"), h("dd", {}, c.open_todo ?? "–")),
-          h("div", {}, h("dt", {}, "Next up"), h("dd", {}, c.next_event ? `${when(c.next_event.start)}: ${c.next_event.title.replace(/^(Milestone|Planned):\s*/i, "")}` : "Nothing planned"))),
-        c.latest ? h("p", { class: "hc-latest" }, h("b", {}, c.latest.by), ` in #${c.latest.channel}, ${dayLabel(day(c.latest.at))}: `, h("span", {}, c.latest.text))
+          h("div", {}, h("dt", {}, "Next up"), h("dd", {}, c.next_event ? [when(c.next_event.start) + ": ", h("bdi", {}, c.next_event.title.replace(/^(Milestone|Planned):\s*/i, ""))] : "Nothing planned"))),
+        c.latest ? h("p", { class: "hc-latest" }, h("b", {}, h("bdi", {}, c.latest.by)), " in ", h("bdi", {}, "#" + c.latest.channel), ", " + dayLabel(day(c.latest.at)) + ": ", h("bdi", {}, c.latest.text))
           : h("p", { class: "hc-latest muted" }, "No messages yet.")),
         c.site ? h("a", { class: "hc-site", href: c.site.url, target: "_blank", rel: "noopener noreferrer", title: `Open ${c.name}'s live site in a new tab` },
           h("span", { "aria-hidden": "true" }, "↗"), " ", host) : null);
@@ -647,7 +648,7 @@ async function viewProjects() {
     body = h("div", { class: "spaces-home" }, ...spaces.map((sp, i) => {
       const mine = cards.filter(c => (c.space || spaces[0].id) === sp.id);
       return h("section", { class: "space-sec", "aria-label": sp.name },
-        h("div", { class: "space-head" }, h("h2", {}, sp.name), spaceWho(sp)),
+        h("div", { class: "space-head" }, h("h2", { dir: "auto" }, sp.name), spaceWho(sp)),
         h("ul", { class: "home-grid", role: "list" }, ...mine.map(card), i === 0 ? newCard() : null));
     }), h("p", { class: "space-more" }, h("a", { href: "#/spaces" }, "Spaces and who can see them")));
   } else {
@@ -857,7 +858,7 @@ async function viewChannel(name) {
   const params = new URLSearchParams(location.search);
   const hit = params.has("key") ? msgs.find(m => m.key === params.get("key"))?.id?.toString() : params.get("m");
 
-  const list = scroll(h("div", { class: "intro" }, h("p", { class: "big" }, "#" + name), h("p", { class: "muted" }, c.topic)));
+  const list = scroll(h("div", { class: "intro" }, h("p", { class: "big" }, "#" + name), h("p", { class: "muted", dir: "auto" }, c.topic)));
   // replies sit under their top message, one level deep, in time order; a reply whose top message is gone stays in place
   const byKey = new Map(msgs.map(m => [m.key, m]));
   const kids = new Map();
@@ -876,7 +877,7 @@ async function viewChannel(name) {
       if (!isReply) {   // its message is gone or out of view: say what it answered
         const orig = m.reply_to && byKey.get(m.reply_to);
         quote = h("a", { class: "quote", href: orig ? RQ("m=" + orig.id, "c/" + name) : null },
-          h("b", {}, re[2]), " ", orig ? orig.text.replace(/\s+/g, " ").slice(0, 90) : time(re[1]));
+          h("b", {}, h("bdi", {}, re[2])), " ", orig ? orig.text.replace(/\s+/g, " ").slice(0, 90) : time(re[1]));
       }
     }
     const isNew = seenBefore !== undefined && m.id >= seenBefore;
@@ -884,7 +885,7 @@ async function viewChannel(name) {
                                id: "m" + m.id, "data-key": m.key },
       h("div", { class: "gutter" }, cont ? time(m.at).replace(/ [AP]M/, "") : ""),
       h("div", { class: "body" },
-        cont ? null : h("header", { class: "meta" }, h("span", { class: "who" }, m.by), isAI(m.by) ? h("span", { class: "app" }, "AI") : null,
+        cont ? null : h("header", { class: "meta" }, h("bdi", { class: "who" }, m.by), isAI(m.by) ? h("span", { class: "app" }, "AI") : null,
           h("time", { class: "time", datetime: m.at.replace(" ", "T"), title: m.at }, isReply && day(m.at) !== day(byKey.get(m.thread).at) ? `${dayLabel(day(m.at))} ${time(m.at)}` : time(m.at))),
         quote, h("div", { class: "md", html: md(text) }), reactionRow(name, m)),
       h("div", { class: "actions write" },
@@ -1020,7 +1021,7 @@ function drawComposer(wrap = $("#composer")) {
   send.addEventListener("click", doSend);
   const b = (label, title, fn) => h("button", { type: "button", title, "aria-label": title, onclick: fn }, label);
   wrap.replaceChildren(h("div", { class: "box" },
-    replyTo ? h("div", { class: "reply-to" }, h("span", {}, "Replying to ", h("b", {}, replyTo.by)),
+    replyTo ? h("div", { class: "reply-to" }, h("span", {}, "Replying to ", h("b", {}, h("bdi", {}, replyTo.by))),
       h("button", { type: "button", onclick: () => { replyTo = null; drawComposer(); }, "aria-label": "Cancel reply" }, "Cancel")) : null,
     warning ? h("div", { class: "small", role: "status" }, warning) : null,
     ta,
@@ -1106,7 +1107,10 @@ function emojiPicker(anchor, onPick) {
   document.body.append(pop);
   const r = anchor.getBoundingClientRect();
   pop.style.left = Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth - 8)) + "px";
-  pop.style.top = (r.top - pop.offsetHeight - 6 < 8 ? r.bottom + 6 : r.top - pop.offsetHeight - 6) + "px";
+  const top = (window.visualViewport?.offsetTop || 0) + 8;
+  const bottom = top + (window.visualViewport?.height || innerHeight) - 16 - pop.offsetHeight;
+  const above = r.top - pop.offsetHeight - 6;
+  pop.style.top = Math.max(top, Math.min(bottom, above < top ? r.bottom + 6 : above)) + "px";
   const close = e => { if (!pop.contains(e.target) && e.target !== anchor) { pop.remove(); document.removeEventListener("pointerdown", close); } };
   setTimeout(() => document.addEventListener("pointerdown", close), 0);
   pop.addEventListener("keydown", e => { if (e.key === "Escape") { pop.remove(); anchor.focus(); } });
@@ -1130,6 +1134,7 @@ function trackEdit(form, view, item) {
   form.addEventListener("submit", async e => {
     e.preventDefault();
     if (draft.saving || needName()) return;
+    $(".edit-error", form)?.remove();
     remember();
     const sent = draft.values, data = Object.fromEntries(new FormData(form));
     if (data.duration) data.duration = Number(data.duration);
@@ -1146,8 +1151,13 @@ function trackEdit(form, view, item) {
       }
       if (P !== proj || parseHash().view !== view) return;
       editing = false; await refresh(true); toast(todo ? "Item changed" : "Event changed");
-    } catch (err) { toast(err.message); }
-    finally { draft.saving = false; }
+    } catch (err) {
+      if (form.isConnected && form.closest("dialog[open]")) {
+        const error = h("div", { class: "edit-error", role: "alert", dir: "auto" }, err.message);
+        form.append(error);
+        error.scrollIntoView({ block: "nearest" });
+      } else toast(err.message, true);
+    } finally { draft.saving = false; }
   });
   $(".cancel-edit", form).onclick = () => {
     remember();
@@ -1231,13 +1241,13 @@ async function viewTodo() {
             finally { tick.disabled = false; }
             if (current()) await refresh(true).catch(err => toast(err.message, true));
           } }),
-        h("button", { class: "task-text", onclick: toggle, "aria-expanded": String(open) }, h("span", { html: inline(t.text) })),
+        h("button", { dir: "auto", class: "task-text", onclick: toggle, "aria-expanded": String(open) }, h("span", { html: inline(t.text) })),
         h("span", { class: "task-meta" },
-          t.ref ? h("span", { class: "chip ref" }, t.ref) : null,
-          t.who ? h("span", { class: "who" }, t.who) : null,
+          t.ref ? h("bdi", { class: "chip ref" }, t.ref) : null,
+          t.who ? h("bdi", { class: "who" }, t.who) : null,
           h("button", { class: "ccount" + (cs.length ? "" : " zero"), onclick: toggle, "aria-label": `${cs.length} comments` }, cs.length ? `${cs.length} ${cs.length === 1 ? "comment" : "comments"}` : "Comment"))),
       open ? h("div", { class: "thread" },
-        cs.map(c => h("div", { class: "comment" }, h("div", { class: "c-meta" }, h("b", {}, c.by), h("span", {}, dayLabel(day(c.at)) + ", " + time(c.at))),
+        cs.map(c => h("div", { class: "comment" }, h("div", { class: "c-meta" }, h("b", {}, h("bdi", {}, c.by)), h("span", {}, dayLabel(day(c.at)) + ", " + time(c.at))),
           h("div", { class: "md", html: md(c.text) }))),
         cs.length ? null : h("p", { class: "muted" }, "No comments yet."),
         h("div", { class: "addc write" }, input, h("button", { class: "btn", onclick: addC }, "Comment"),
@@ -1314,25 +1324,37 @@ async function viewCal() {
   // event details, opened from Month or Week
   const closeSheet = () => {
     const cancel = $(".cancel-edit", sheet);
-    if (cancel) cancel.click(); else sheet.hidden = true;
+    if (cancel) cancel.click(); else sheet.close();
   };
-  const sheet = h("div", { class: "cal-sheet", hidden: true, onclick: e => { if (e.target === sheet) closeSheet(); } });
+  const sheet = h("dialog", { class: "cal-sheet", oncancel: e => { e.preventDefault(); closeSheet(); }, onclick: e => { if (e.target === sheet) closeSheet(); } });
+  const focusEvent = id => {
+    const opener = [...grid.querySelectorAll("button[data-event]")].find(b => b.dataset.event === id);
+    (opener || $(".cal-pick", grid))?.focus();
+  };
   const openEv = e => {
     const when = (e.end && e.end > e.start ? `${shortDate(e.start)} – ${shortDate(e.end)}` : shortDate(e.start)) + (e.time ? `, ${clock(hm(e.time))}–${clock(hm(e.time) + (e.duration || 60))}` : "");
-    const card = h("div", { class: "cal-card " + evKind(e), role: "dialog", "aria-label": evName(e) },
-      h("div", { class: "cal-card-top" }, h("span", { class: "cal-swatch" }), h("h2", { html: inline(evName(e)) }),
+    const card = h("div", { class: "cal-card " + evKind(e) },
+      h("div", { class: "cal-card-top" }, h("span", { class: "cal-swatch" }), h("h2", { dir: "auto", html: inline(evName(e)) }),
         h("button", { class: "icon-btn", "aria-label": "Close", onclick: closeSheet }, "✕")),
       h("p", { class: "cal-when" }, when),
-      e.who ? h("p", {}, h("b", {}, "Who "), e.who) : null,
-      e.where ? h("p", {}, h("b", {}, "Where "), h("span", { html: inline(e.where) })) : null,
-      e.notes ? h("p", { class: "muted", html: inline(e.notes) }) : null,
+      e.who ? h("p", {}, h("b", {}, "Who "), h("bdi", {}, e.who)) : null,
+      e.where ? h("p", {}, h("b", {}, "Where "), h("bdi", { html: inline(e.where) })) : null,
+      e.notes ? h("p", { class: "muted", dir: "auto", html: inline(e.notes) }) : null,
       e.changed ? h("p", { class: "muted small" }, "Changed " + e.changed) : null,
-      h("div", { class: "cal-card-actions" }, h("button", { class: "btn primary write", onclick: () => editEvent(card, e) }, "Edit")));
-    sheet.replaceChildren(card); sheet.hidden = false; card.querySelector(".icon-btn").focus();
+      h("div", { class: "cal-card-actions" }, h("button", { class: "btn primary write", onclick: () => {
+        if (needName()) sheet.close();   // the name field is outside this modal
+        else editEvent(card, e);
+      } }, "Edit")));
+    sheet.setAttribute("aria-label", evName(e));
+    sheet.dataset.event = e.id;
+    sheet.replaceChildren(card);
+    if (document.activeElement.dataset.event !== e.id) focusEvent(e.id);
+    sheet.showModal();
+    card.querySelector(".icon-btn").focus();
   };
-  const chip = (e, d) => h("button", { type: "button", class: "cal-ev " + evKind(e) + (e.start < d ? " cont" : "") + (evLast(e) > d ? " more" : ""),
+  const chip = (e, d) => h("button", { type: "button", "data-event": e.id, class: "cal-ev " + evKind(e) + (e.start < d ? " cont" : "") + (evLast(e) > d ? " more" : ""),
     title: evName(e) + (e.time ? " · " + clock(hm(e.time)) : ""), onclick: ev => { ev.stopPropagation(); openEv(e); } },
-    e.time && e.start === d ? h("span", { class: "t" }, clock(hm(e.time))) : null, h("span", { class: "n", html: inline(evName(e)) }));
+    e.time && e.start === d ? h("span", { class: "t" }, clock(hm(e.time))) : null, h("span", { dir: "auto", class: "n", html: inline(evName(e)) }));
 
   // the bar: ‹ Today ›, the period, the views, New event
   const step = dir => {
@@ -1363,15 +1385,36 @@ async function viewCal() {
     const first = weekStart(monthStart(CAL.at)), last = addDays(first, 41), m = CAL.at.slice(0, 7);
     const by = calByDay(evs, first, last), phone = phoneWidth(), max = phone ? 0 : 3;
     const cells = [];
+    const tabDay = CAL.pick >= first && CAL.pick <= last ? CAL.pick : CAL.at;
+    const moveTo = cell => {
+      if (!cell) return;
+      $(".cal-cell[tabindex='0']", grid).tabIndex = -1;
+      cell.tabIndex = 0;
+      cell.focus();
+    };
     for (let i = 0; i < 42; i++) {
       const d = addDays(first, i), list = by[d] || [];
       cells.push(h("div", { class: "cal-cell" + (d.slice(0, 7) !== m ? " out" : "") + (d === today ? " today" : "") + (d === CAL.pick ? " cal-pick" : "") + (d < today ? " past" : ""),
-        role: "gridcell", tabindex: d === CAL.pick ? "0" : "-1", "aria-label": shortDate(d) + (list.length ? `, ${list.length} event${list.length > 1 ? "s" : ""}` : ""),
+        role: "gridcell", tabindex: d === tabDay ? "0" : "-1", "aria-label": shortDate(d) + (list.length ? `, ${list.length} event${list.length > 1 ? "s" : ""}` : ""),
+        "aria-selected": String(d === CAL.pick),
+        onkeydown: ev => {
+          if (ev.target !== ev.currentTarget) return;   // let event buttons handle their own keys
+          const right = getComputedStyle(grid).direction === "rtl" ? -1 : 1;
+          const delta = { ArrowRight: right, ArrowLeft: -right, ArrowDown: 7, ArrowUp: -7 }[ev.key];
+          if (delta) moveTo(cells[i + delta]);
+          else if (ev.key === "Enter" || ev.key === " ") ev.currentTarget.click();
+          else return;
+          ev.preventDefault();
+        },
         onclick: ev => {
+          moveTo(ev.currentTarget);
+          const old = $(".cal-pick", grid);
+          old?.classList.remove("cal-pick");
+          old?.setAttribute("aria-selected", "false");
           CAL.pick = d;
-          if (phone) return render();
-          document.querySelectorAll(".cal-cell.cal-pick").forEach(c => c.classList.remove("cal-pick"));
           ev.currentTarget.classList.add("cal-pick");
+          ev.currentTarget.setAttribute("aria-selected", "true");
+          if (phone) $(".cal-daylist", grid).replaceWith(dayList());
         },
         ondblclick: () => newOn(d) },
         h("span", { class: "cal-num" }, String(dt(d).getDate())),
@@ -1380,11 +1423,11 @@ async function viewCal() {
             list.length > max ? h("button", { type: "button", class: "cal-more", onclick: ev => { ev.stopPropagation(); CAL.at = CAL.pick = d; setView("week"); } }, `+${list.length - max} more`) : null)));
     }
     const heads = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((w, i) => h("div", { class: "cal-wd" }, phone ? w[0] : dt(addDays(first, i)).toLocaleDateString(undefined, { weekday: "short" })));
-    const dayList = phone ? h("div", { class: "cal-daylist" },
+    const dayList = () => h("div", { class: "cal-daylist" },
       h("h3", {}, shortDate(CAL.pick) + (CAL.pick === today ? " · Today" : "")),
       (by[CAL.pick] || []).length ? h("div", { class: "cal-list" }, ...(by[CAL.pick] || []).map(e => chip(e, CAL.pick)))
-        : h("p", { class: "muted" }, "Nothing this day. ", h("button", { class: "linkish write", onclick: () => newOn(CAL.pick) }, "Add an event"))) : null;
-    grid = h("div", { class: "cal-month" + (phone ? " compact" : "") }, h("div", { class: "cal-grid", role: "grid", "aria-label": title }, ...heads, ...cells), dayList);
+        : h("p", { class: "muted" }, "Nothing this day. ", h("button", { class: "linkish write", onclick: () => newOn(CAL.pick) }, "Add an event")));
+    grid = h("div", { class: "cal-month" + (phone ? " compact" : "") }, h("div", { class: "cal-grid", role: "grid", "aria-label": title }, ...heads, ...cells), phone ? dayList() : null);
   } else if (view === "week" && phoneWidth()) {   // a phone is too narrow for 7 columns: the week as a list of days
     const first = weekStart(CAL.at), days = [...Array(7)].map((_, i) => addDays(first, i)), by = calByDay(evs, first, days[6]);
     grid = h("div", { class: "cal-weeklist" }, ...days.map(d => h("section", { class: "cal-wl-day" + (d === today ? " today" : "") + (d < today ? " past" : "") },
@@ -1403,9 +1446,9 @@ async function viewCal() {
       const lanes = [], placed = list.map(e => { const a = hm(e.time), b = a + (e.duration || 60); let k = lanes.findIndex(end => end <= a); if (k < 0) { k = lanes.length; lanes.push(b); } else lanes[k] = b; return { e, a, b, k }; });
       const n = Math.max(1, lanes.length);
       return h("div", { class: "cal-col" + (d === today ? " today" : ""), ondblclick: ev => { if (ev.target.classList.contains("cal-col")) newOn(d); } },
-        ...placed.map(({ e, a, b, k }) => h("button", { type: "button", class: "cal-block " + evKind(e), onclick: () => openEv(e),
+        ...placed.map(({ e, a, b, k }) => h("button", { type: "button", "data-event": e.id, class: "cal-block " + evKind(e), onclick: () => openEv(e),
           style: { top: `${top(a)}px`, height: `${Math.max(24, top(b) - top(a) - 2)}px`, left: `calc(${k * 100 / n}% + 2px)`, width: `calc(${100 / n}% - 4px)` } },
-          h("span", { class: "n", html: inline(evName(e)) }), h("span", { class: "t" }, `${clock(a)} – ${clock(b)}`))),
+          h("span", { dir: "auto", class: "n", html: inline(evName(e)) }), h("span", { class: "t" }, `${clock(a)} – ${clock(b)}`))),
         d === today && nowM >= h0 * 60 && nowM <= h1 * 60 ? h("div", { class: "cal-now", style: { top: `${top(nowM)}px` } }) : null);
     };
     grid = h("div", { class: "cal-week" },
@@ -1423,20 +1466,23 @@ async function viewCal() {
       h("div", { class: "tl-date" }, h("span", { class: "tl-day" }, String(dt(d).getDate())),
         h("span", { class: "tl-sub" }, dt(d).toLocaleDateString(undefined, { weekday: "short", month: "short" })), d === today ? h("span", { class: "tl-today" }, "Today") : null),
       h("div", { class: "tl-events" }, days[d].map(e => h("div", { "data-event": e.id, class: "ev" + (/milestone/i.test(e.title) ? " milestone" : "") },
-        h("div", { class: "ev-title", html: inline(evName(e)) }),
+        h("div", { dir: "auto", class: "ev-title", html: inline(evName(e)) }),
         h("div", { class: "ev-meta" }, /milestone/i.test(e.title) ? h("span", { class: "chip ref" }, "Milestone") : null,
           e.time ? h("span", { class: "chip" }, `${clock(hm(e.time))}, ${e.duration || 60} min`) : null,
-          e.end ? h("span", {}, "Until " + shortDate(e.end)) : null, e.who ? h("span", {}, e.who) : null,
-          e.where ? h("span", { html: inline(e.where) }) : null,
+          e.end ? h("span", {}, "Until " + shortDate(e.end)) : null, e.who ? h("bdi", {}, e.who) : null,
+          e.where ? h("bdi", { html: inline(e.where) }) : null,
           h("button", { class: "linkish write", onclick: ev => editEvent(ev.currentTarget.closest(".ev"), e) }, "Edit")),
-        e.notes ? h("div", { class: "muted", html: inline(e.notes) }) : null,
+        e.notes ? h("div", { class: "muted", dir: "auto", html: inline(e.notes) }) : null,
         e.changed ? h("div", { class: "muted small" }, "Changed " + e.changed) : null))))))
       : h("p", { class: "muted pad" }, "No events yet. Add the first one above.");
   }
+  // A refresh after Save or Cancel replaces the opening button too.
+  const previous = $(".cal-sheet[open]")?.dataset.event;
   const body = scroll(page("cal-page", bar, form, grid), sheet);
   frame("Calendar", "Get the .ics file and open it to add these dates to Google or Apple Calendar", body,
     h("a", { class: "btn", href: LIVE ? `/api/calendar.ics?p=${encodeURIComponent(P)}` : `${P}.ics`, download: `${P}.ics` }, "Get .ics file"));
-  sheet.addEventListener("keydown", e => { if (e.key === "Escape") { e.stopPropagation(); closeSheet(); } });
+  if (previous) focusEvent(previous);
+  sheet.addEventListener("keydown", e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeSheet(); } });
   for (const row of grid.querySelectorAll(".ev[data-event]")) {
     const draft = inlineEdits.get(editKey("cal", row.dataset.event));
     if (draft) editEvent(row, draft.item);
@@ -1546,7 +1592,7 @@ function viewBoard(name) {
       h("div", { class: "board-bar" },
         h("button", { type: "button", class: "board-exit", onclick: exit, title: "Close the whiteboard (Esc)" },
           h("span", { "aria-hidden": "true" }, "✕"), document.createTextNode(" Close")),
-        h("h1", { class: "board-title" }, b.title, h("span", { class: "board-proj" }, " · " + S.project.name)),
+        h("h1", { class: "board-title" }, h("bdi", {}, b.title), h("span", { class: "board-proj" }, " · ", h("bdi", {}, S.project.name))),
         h("a", { class: "board-tab", href: url, target: "_blank", rel: "noopener", title: "Open the whiteboard in its own tab" }, "Open in a new tab")),
       h("iframe", { class: "boardframe", src: url, title: "Whiteboard: " + b.title, allow: "fullscreen" }));
   } else if (!LIVE && STATIC) {
@@ -1605,12 +1651,12 @@ function drawStaticBoard(pane, view, b, els) {
     if (e.type === "frame") {
       d.style.height = (e.h || 400) + "px";
       if (c !== "none") d.style.background = fill(c) + "66";
-      d.append(h("div", { class: "sb-ftitle" }, e.text || ""));
+      d.append(h("div", { dir: "auto", class: "sb-ftitle" }, e.text || ""));
     } else {
       if (e.type === "sticky" || e.type === "rect" || e.type === "ellipse") d.style.background = fill(c);
       if (e.type === "text" && c !== "ink") d.style.color = line(c);
       if (e.type === "sticky") d.style.setProperty("--rot", (((e.id || "").split("").reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 997, 7) / 997 - .5) * 2.4).toFixed(2) + "deg");
-      const t = h("div", { class: "sb-txt" });
+      const t = h("div", { dir: "auto", class: "sb-txt" });
       t.style.fontSize = (e.fontSize || (e.type === "text" ? 20 : 16)) + "px";
       if (e.align) t.style.textAlign = e.align;
       sbRich(t, e.text);
@@ -1688,7 +1734,7 @@ function drawStaticBoard(pane, view, b, els) {
   // as text, for screen readers and anyone who prefers it: every note in reading order
   const flat = els.filter(e => e.text && e.type !== "arrow").sort((a, c) => (a.y - c.y) || (a.x - c.x));
   pane.append(h("details", { class: "sb-astext" }, h("summary", {}, "Board as text"),
-    h("ul", {}, flat.map(e => { const li = h("li", {}); if (e.type === "frame") li.append(h("b", {}, e.text)); else sbRich(li, e.text); return li; }))));
+    h("ul", {}, flat.map(e => { const li = h("li", { dir: "auto" }); if (e.type === "frame") li.append(h("b", {}, e.text)); else sbRich(li, e.text); return li; }))));
   // pan and pinch, with pointer events
   const ptrs = new Map();
   let pinch = null;
@@ -1824,7 +1870,8 @@ async function viewEdit(path) {
   // base on disk until that save succeeds, even after choosing Keep mine.
   let draftBase = stale ? draft.base : base;
   const preview = h("article", { class: "doc md md-preview", "aria-label": "Preview" });
-  const status = h("span", { class: "ed-status", role: "status" });
+  const saveState = h("span", { role: "status" }), wordCount = h("span");
+  const status = h("span", { class: "ed-status" }, saveState, wordCount);
   const backup = `multaqa-replaced:${proj}:${path}`;
   const restore = h("button", { class: "btn", hidden: !path || localStorage.getItem(backup) === null, onclick: () => {
     const mine = localStorage.getItem(backup);
@@ -1842,7 +1889,8 @@ async function viewEdit(path) {
     retry.hidden = !failed || !dirty() || saving || stale;
     const label = saving ? "Saving…" : !dirty() ? "Saved" : stale ? "Older draft: autosave paused"
       : failed ? "Save failed · kept on this device" : autoT ? "Kept on this device · saving soon" : "Unsaved changes (kept on this device)";
-    status.textContent = `${label} · ${words()} words`;
+    if (saveState.textContent !== label) saveState.textContent = label;
+    wordCount.textContent = ` · ${words()} words`;
     status.classList.toggle("warn", dirty() && (failed || !auto()) && !saving);
   };
   let raf = 0;
@@ -2045,7 +2093,7 @@ async function viewSearch(q, all) {
   const where = x => {
     if (all) {   // links into the hit's own project
       const w = whereIn(x, x.project);
-      return { ...w, kind: (S.projects.find(p => p.slug === x.project)?.name || x.project) + " · " + w.kind };
+      return { ...w, project: S.projects.find(p => p.slug === x.project)?.name || x.project };
     }
     return whereIn(x);
   };
@@ -2068,7 +2116,7 @@ async function viewSearch(q, all) {
     response.partial ? h("p", { role: "alert" }, "Some projects could not be searched. ", retry) : null,
     hits.length > 60 ? h("p", { role: "status" }, "Showing the first 60 results. Add more words to narrow your search.") : null,
     found.length ? h("ul", { class: "results" }, found.map(f => h("li", {}, h("a", { href: f.href },
-      h("div", { class: "r-meta" }, h("span", { class: "chip" }, f.kind), h("span", {}, f.by)), h("div", { dir: "auto", html: hl(f.text, q, f.ranges) })))))
+      h("div", { class: "r-meta" }, h("span", { class: "chip" }, f.project ? [h("bdi", {}, f.project), " · "] : null, h("bdi", {}, f.kind)), h("span", {}, f.by)), h("div", { dir: "auto", html: hl(f.text, q, f.ranges) })))))
     : response.partial ? null : h("p", { class: "muted pad" }, q ? `Nothing in ${scope} matches “${q}”.` : "Type in the search box at the top and press Enter.")));
   frame("Search", `${found.length} ${found.length === 1 ? "result" : "results"} for “${q}” in ${scope}`, body);
 }
@@ -2099,7 +2147,7 @@ function applyColors(c) {
   st.setProperty("--deep", c.side);
   st.setProperty("--deeper", `color-mix(in srgb, ${c.side}, #000 ${light ? 8 : 28}%)`);
   st.setProperty("--emerald", c.action);
-  st.setProperty("--on-action", lum(c.action) > .5 ? "#13201a" : "#ffffff");   // readable text on buttons in that colour
+  st.setProperty("--on-action", lum(c.action) > .179 ? "#000000" : "#ffffff");   // readable text on buttons in that colour
   st.setProperty("--gold", c.accent);
   st.setProperty("--goldtext", `color-mix(in srgb, ${c.accent}, #000 42%)`);
   st.setProperty("--gold-soft", `color-mix(in srgb, ${c.accent} 22%, var(--paper))`);
@@ -2121,7 +2169,7 @@ function savedColors() {
 }
 function colorMenu() {
   const old = document.querySelector(".color-pop");
-  if (old) { old.remove(); return; }
+  if (old) { old.close(); return; }
   const cur = savedColors() || PRESETS[0];
   const pickers = {};
   const set = c => { localStorage.setItem("multaqa-colors", JSON.stringify(c)); applyColors(c); for (const k in pickers) pickers[k].value = c[k];
@@ -2132,7 +2180,8 @@ function colorMenu() {
     pickers[key] = inp;
     return h("label", { class: "pick" }, label, inp);
   };
-  const pop = h("div", { class: "color-pop", role: "dialog", "aria-label": "Colors" },
+  const pop = h("dialog", { class: "color-pop", "aria-label": "Colors", onclose: () => { pop.remove(); $("#colors").focus(); } },
+    h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => pop.close() }, "✕"),
     h("h2", {}, "Colors"),
     h("div", { class: "swatches" }, PRESETS.map(p => {
       const sw = h("i"); sw.style.background = `linear-gradient(135deg, ${p.side} 0 55%, ${p.action} 55% 80%, ${p.accent} 80%)`;
@@ -2147,12 +2196,13 @@ function colorMenu() {
     h("h3", {}, "Your own"),
     pick("side", "Sidebar and top bar"), pick("action", "Buttons and links"), pick("accent", "Highlights and badges"),
     h("div", { class: "row-end" }, h("small", {}, "Saved in this browser only"),
-      h("button", { type: "button", class: "btn", onclick: () => { localStorage.removeItem("multaqa-colors"); localStorage.removeItem("multaqa-shape"); applyColors(null); applyShape(); pop.remove(); } }, "Reset")));
+      h("button", { type: "button", class: "btn", onclick: () => { localStorage.removeItem("multaqa-colors"); localStorage.removeItem("multaqa-shape"); applyColors(null); applyShape(); pop.close(); } }, "Reset")));
   document.body.append(pop);
-  const close = e => { if (!pop.contains(e.target) && e.target.id !== "colors") { pop.remove(); document.removeEventListener("pointerdown", close); } };
-  setTimeout(() => document.addEventListener("pointerdown", close), 0);
-  pop.addEventListener("keydown", e => { if (e.key === "Escape") { pop.remove(); $("#colors").focus(); } });
-  pop.querySelector("button").focus();
+  pop.addEventListener("click", e => {
+    const r = pop.getBoundingClientRect();
+    if (e.target === pop && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) pop.close();
+  });
+  pop.showModal();
 }
 
 // ---------- refresh ----------
@@ -2161,7 +2211,7 @@ async function refresh(force) {
   const current = viewGuard();
   if (LIVE && !force) {
     const v = await api("/api/version").catch(() => null);
-    if (!current() || !v || v.version === S.version) return;
+    if (!current() || !v || v.version === S.version || $(".cal-sheet[open]")) return;
   }
   if (!(await reloadState()) || !current()) return;
   if (editingDoc() || (!force && (editing || typingNow()))) {
@@ -2185,7 +2235,7 @@ async function init() {
     if (!open && was && document.activeElement?.closest("#side, #rail")) $("#menu").focus();
   };
   document.addEventListener("keydown", e => {
-    if (e.key !== "Escape") return;
+    if (e.key !== "Escape" || e.target.closest("dialog")) return;
     if (document.body.classList.contains("nav-open")) setNav(false);
     else if (document.body.classList.contains("board-full")) $(".board-exit")?.click();
   });
@@ -2218,6 +2268,7 @@ async function init() {
   $("#me").addEventListener("change", () => { if ($("#me").reportValidity()) { localStorage.setItem("multaqa-me", me()); render(); } });
   $("#q").addEventListener("keydown", e => { if (e.key === "Enter") location.hash = atHome() ? "#/search-all/" + encodeURIComponent($("#q").value) : R("search/" + encodeURIComponent($("#q").value)); });
   document.addEventListener("keydown", e => {
+    if (e.target.closest("dialog")) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#q").focus(); $("#q").select(); }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j" && aiOn()) { e.preventDefault(); toggleAI(); }
   });
@@ -2355,7 +2406,8 @@ function aiPanel() {
   let el = $("#ai");
   if (el) return el;
   el = h("aside", { id: "ai", "aria-label": "Ask AI", tabindex: "-1" });
-  $("#body").append(el);
+  // Keep announcements outside the panel contents replaced while the answer streams.
+  $("#body").append(el, h("p", { id: "ai-sr", class: "sr-only", role: "status", "aria-live": "polite" }));
   return el;
 }
 function openAI(prefill) {
@@ -2410,7 +2462,7 @@ function aiMsg(it, live, last, prev) {
   if (it.role === "user") return h("div", { class: "ai-u" },
     it.images?.length ? h("div", { class: "ai-imgs" }, it.images.map(n => h("a", { href: fileUrl(n), target: "_blank", rel: "noopener", title: "Open full size" },
       h("img", { src: fileUrl(n), alt: "Attached picture", loading: "lazy" })))) : null,
-    it.text ? h("div", { class: "ai-bubble" }, it.text) : null);
+    it.text ? h("div", { class: "ai-bubble", dir: "auto" }, it.text) : null);
   const parts = aiParts(it), out = [];
   const stepLi = s => h("li", { class: "ai-step " + (s.state || "run"), title: s.state === "stop" ? "Stopped: this step may still have finished" : s.error || "" },
     h("span", { class: "dot", "aria-hidden": "true" }),
@@ -2444,7 +2496,7 @@ function aiMsg(it, live, last, prev) {
     it.seconds ? h("span", { class: "ai-time", title: "Time for this answer" }, `${it.seconds} s`) : null) : null;
   return h("div", { class: "ai-a" + (live ? " live" : "") },
     ...out,
-    it.error ? h("p", { class: "ai-err", role: "alert" }, it.error) : null,
+    it.error ? h("p", { class: "ai-err" }, it.error) : null,
     live && !parts.length ? h("p", { class: "ai-think" }, h("span", { class: "shimmer" }, "Thinking…")) : null,
     !live && changed.length ? h("p", { class: "ai-changed" }, `Changed ${changed.length === 1 ? "1 thing" : changed.length + " things"}: `,
       ...changed.flatMap((s, n) => [n ? ", " : "", h("a", { href: s.href }, s.label)])) : null,
@@ -2459,7 +2511,7 @@ function drawAI() {
   const keep = old && old.dataset.project === P ? { v: old.value, focus: document.activeElement === old, a: old.selectionStart, b: old.selectionEnd } : null;
   const pinned = !oldLog || oldLog.scrollHeight - oldLog.scrollTop - oldLog.clientHeight < 80;
   const top = oldLog?.scrollTop || 0;
-  const log = h("div", { class: "ai-log", role: "log", "aria-label": "Conversation with the AI" });
+  const log = h("div", { class: "ai-log", role: "region", tabindex: "0", "aria-label": "Conversation with the AI" });
   if (!c.items.length) {
     log.append(h("div", { class: "ai-empty" },
       h("img", { class: "ai-art", src: "icons/ai-welcome.jpg", alt: "", "aria-hidden": "true" }),
@@ -2507,7 +2559,7 @@ function drawAI() {
   box.addEventListener("dragleave", () => box.classList.remove("drop"));
   box.addEventListener("drop", e => { e.preventDefault(); box.classList.remove("drop"); aiAttach([...e.dataTransfer.files].filter(x => x.type.startsWith("image/")), proj); });
   const latest = h("button", { type: "button", class: "ai-latest", hidden: true, "aria-label": "Go to the latest", title: "Latest", html: ICON.down,
-    onclick: () => { log.scrollTo({ top: log.scrollHeight, behavior: "smooth" }); } });
+    onclick: () => { log.scrollTo({ top: log.scrollHeight, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" }); } });
   el.replaceChildren(
     h("div", { class: "ai-head" },
       h("div", { class: "ai-title" }, h("span", { class: "ai-mark", "aria-hidden": "true" }, "✦"), "Ask AI"),
@@ -2516,8 +2568,8 @@ function drawAI() {
         iconBtn("edit", "New chat (this one is cleared)", () => { if (c.items.length && !confirm("Start a new chat? This conversation will be cleared.")) return; localStorage.removeItem(aiKey()); AI.pending = []; drawAI(); }, "", { disabled: AI.busy || AI.uploading }),
         iconBtn("close", "Close", closeAI))),
     h("div", { class: "ai-logwrap" }, log, latest),
-    ...(AI.busy ? [h("div", { class: "ai-status", role: "status" }, h("span", { class: "shimmer" }, "Working"), h("span", { id: "ai-elapsed" }, ""))] : []),
-    box, h("p", { id: "ai-sr", class: "sr-only", "aria-live": "polite" }, AI.said || ""),
+    ...(AI.busy ? [h("div", { class: "ai-status" }, h("span", { class: "shimmer" }, "Working"), h("span", { id: "ai-elapsed" }, ""))] : []),
+    box,
     ...(c.items.length ? [] : [h("p", { class: "ai-foot" }, "Runs Claude on the computer hosting Multaqa. What it writes is signed as Claude and kept in Git.")]));
   log.scrollTop = pinned ? log.scrollHeight : top;
   latest.hidden = pinned;
@@ -2578,6 +2630,7 @@ async function aiSend(text, again, proj = P) {
   const inBox = $("#ai-in");
   if (!again && inBox?.dataset.project === proj && inBox.value.trim() === text) AI.text = inBox.value = "";
   AI.busy = true; AI.ctl = new AbortController(); drawAI();
+  $("#ai-sr").textContent = "The AI is working.";
   const lg = $("#ai .ai-log"); if (lg) lg.scrollTop = lg.scrollHeight;   // their own question: go to the bottom
   let changed = false;
   let rt = 0;
@@ -2624,7 +2677,7 @@ async function aiSend(text, again, proj = P) {
   clearInterval(tick);
   it.parts.forEach(st => { if (st.k === "s" && st.state === "run") st.state = "stop"; });   // may have finished on the server
   AI.busy = false; AI.ctl = null;
-  AI.said = it.error ? "The AI stopped: " + it.error : "The AI answered.";
+  if (P === proj) $("#ai-sr").textContent = it.error ? "The AI stopped. " + it.error : "The AI answered.";
   redraw(true);
   if (changed && P === proj && await reloadState()) {
     drawNav();
@@ -2774,7 +2827,7 @@ function daiAnswerEl(it) {   // the finished answer for one question
     steps.length ? h("ol", { class: "ai-steps", "aria-label": "What the demo looked at" }, steps) : null,
     h("div", { class: "md ai-text", html: md(it.md) }), draft);
 }
-const daiUser = it => h("div", { class: "ai-u" }, h("div", { class: "ai-bubble" }, it.q));
+const daiUser = it => h("div", { class: "ai-u" }, h("div", { class: "ai-bubble", dir: "auto" }, it.q));
 
 async function daiAsk(label, build) {
   if (DAI.busy) return;
@@ -2849,7 +2902,7 @@ function drawDemoAI() {
     h("p", { class: "demo-note", role: "note" }, h("b", {}, "Demo:"), daiNote.slice(5)),
     h("div", { class: "ai-logwrap" }, log),
     h("div", { class: "demo-presets", role: "group", "aria-label": "Questions to try" }, chips),
-    box, h("p", { id: "ai-sr", class: "sr-only", "aria-live": "polite" }, ""));
+    box);
   log.scrollTop = log.scrollHeight;
 }
 
@@ -2928,7 +2981,7 @@ function phoneGestures() {
     if (msg) msg.classList.toggle("tapped");
   });
   let x0 = 0, y0 = 0, t0 = 0, mode = "", pull = 0, scroller = null;
-  const noSwipe = el => el.closest("input, textarea, select, iframe, pre, table, .ed-toolbar, .tabs, .chips, .timeline, .ai-box, .demo-presets, [contenteditable]");
+  const noSwipe = el => el.closest("input, textarea, select, iframe, pre, table, .fmt, .ed-toolbar, .tabs, .chips, .timeline, .ai-box, .demo-presets, [contenteditable]");
   const begin = (x, y, target, ts) => {
     x0 = x; y0 = y; pull = 0; t0 = ts;
     scroller = target.closest("#main .scroll");

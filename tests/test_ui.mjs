@@ -371,9 +371,9 @@ async function createPass(cdp, { appBase, boardBase, width, height, mobile, touc
     await sleep(260);
   };
 
-  const setViewportHeight = async (h) => {
+  const setViewportHeight = async (h, w = width) => {
     await cdp.send("Emulation.setDeviceMetricsOverride", {
-      width,
+      width: w,
       height: h,
       deviceScaleFactor: dpr,
       mobile,
@@ -433,6 +433,9 @@ async function createPass(cdp, { appBase, boardBase, width, height, mobile, touc
     navigate,
     setHash,
     setViewportHeight,
+    reducedMotion: value => cdp.send("Emulation.setEmulatedMedia", {
+      features: value ? [{ name: "prefers-reduced-motion", value }] : [],
+    }, sessionId),
     pressKey,
     touchTap,
     mouseClick,
@@ -751,6 +754,23 @@ async function tapSel(p, sel) {
   await p.touchTap(pt.x, pt.y);
 }
 
+// Composite translucent backgrounds over their ancestors before computing text contrast.
+function contrast(el) {
+  const rgba = color => color.match(/[\d.]+/g).map(Number);
+  const background = node => {
+    const [r, g, b, a = 1] = rgba(getComputedStyle(node).backgroundColor);
+    if (a === 1) return [r, g, b];
+    const under = background(node.parentElement);
+    return [r, g, b].map((v, i) => a * v + (1 - a) * under[i]);
+  };
+  const luminance = rgb => {
+    const [r, g, b] = rgb.map(x => x / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+    return .2126 * r + .7152 * g + .0722 * b;
+  };
+  const fg = luminance(rgba(getComputedStyle(el).color)), bg = luminance(background(el));
+  return (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05);
+}
+
 // ---------- phone tap targets and accessible names ----------
 async function checkTapTargets(p, label) {
   await check(`${label}: no horizontal overflow on phone`, async () => {
@@ -927,6 +947,30 @@ async function runPass(label, cdp, opts, stack) {
       assert(info[0].newCard && !info[1].newCard, "the New project card should sit once, in the first space");
     });
 
+    await check(`${label}: local badge contrast in both themes`, async () => {
+      const ratios = await p.evalJS(`(() => {
+        const cls = document.documentElement.classList, was = cls.contains("dark");
+        try { return [false, true].map(dark => { cls.toggle("dark", dark); return (${contrast})($(".space-tag.local")); }); }
+        finally { cls.toggle("dark", was); }
+      })()`);
+      assert(ratios.every(r => r >= 4.5), q(ratios));
+    });
+
+    await check(`${label}: Arabic project summaries and Markdown list indentation`, async () => {
+      assert(await p.evalJS(`(() => {
+        const summary = $(".hc-desc"), old = summary.textContent;
+        const doc = h("div", { class: "md", html: md("- English\\n\\n1. العربية") });
+        document.body.append(doc);
+        try {
+          summary.textContent = "الملخص ABC";
+          const en = getComputedStyle($("ul", doc)), ar = getComputedStyle($("ol", doc));
+          return getComputedStyle(summary).direction === "rtl" && $(".hc-latest bdi") &&
+            parseFloat(en.paddingLeft) > 10 && en.paddingRight === "0px" &&
+            parseFloat(ar.paddingRight) > 10 && ar.paddingLeft === "0px";
+        } finally { summary.textContent = old; doc.remove(); }
+      })()`), "summary direction or list padding incorrect");
+    });
+
     await check(`${label}: Home card facts (unread, open TODO, next up, live site link)`, async () => {
       const info = await p.evalJS(`
         (() => {
@@ -970,6 +1014,7 @@ async function runPass(label, cdp, opts, stack) {
       await waitFor(() => p.evalJS(`location.hash.startsWith("#/search-all/") && document.querySelectorAll("ul.results li").length >= 2`), { msg: "all-project search did not return hits from both projects" });
       const text = await p.evalJS(`document.querySelector("ul.results").innerText`);
       assert(await p.evalJS('$("#q").getAttribute("aria-label") === "Search all projects"'), "wrong global search label");
+      assert(await p.evalJS('$(".results .chip").querySelectorAll("bdi").length === 2'), "project and channel are not isolated");
       assert(text.includes("Alpha Project") && text.includes("Beta Lab"), `hits: ${text.slice(0, 200)}`);
       await p.evalJS(`(() => { const q = document.querySelector("#q"); q.value = "SECRET_ONLY_TOKEN"; q.focus(); })()`);
       await p.pressKey("Enter", "Enter", 13);
@@ -1014,6 +1059,7 @@ async function runPass(label, cdp, opts, stack) {
         } finally { window.fetch = real; }
       })()`);
       assert(await p.evalJS('$(".results mark").innerText === "إِدَارَة" && document.querySelectorAll(".results li").length === 60 && $("#main").innerText.includes("first 60")'), "missing highlight or limit");
+      assert(await p.evalJS('getComputedStyle($(".results mark")).direction === "rtl"'), "Arabic snippet direction lost");
       await p.evalJS("render()");
     });
 
@@ -1065,6 +1111,13 @@ async function runPass(label, cdp, opts, stack) {
       assert(on === "Emerald", "a saved choice under the old preset name should select Emerald, got " + on);
       await p.evalJS(`document.querySelector(".color-pop")?.remove(); localStorage.removeItem("multaqa-colors"); localStorage.setItem("multaqa-theme", "light"); localStorage.removeItem("multaqa-me")`);
       await p.navigate("?done=1#/");
+    });
+
+    await check(`${label}: Colors dialog keeps focus and returns it on Escape`, async () => {
+      await p.evalJS('$("#colors").focus(); $("#colors").click(); $("#theme").focus()');
+      assert(await p.evalJS('!!document.activeElement.closest(".color-pop:modal")'), "focus escaped Colors");
+      await p.pressKey("Escape", "Escape", 27);
+      await waitFor(() => p.evalJS('!$(".color-pop") && document.activeElement === $("#colors")'));
     });
 
     await check(`${label}: focus visible indicator`, async () => {
@@ -1130,6 +1183,21 @@ async function runPass(label, cdp, opts, stack) {
       })()`), "skip link navigated or missed main");
     });
 
+    await check(`${label}: enabled Send contrast in both themes and custom colors`, async () => {
+      const ratios = await p.evalJS(`(() => {
+        const cls = document.documentElement.classList, was = cls.contains("dark"), send = $("#composer .send");
+        const disabled = send.disabled; send.disabled = false;
+        try {
+          return [false, true].flatMap(dark => [null, "#888888", "#124a33"].map(action => {
+            cls.toggle("dark", dark);
+            applyColors(action && {...PRESETS[0], action});
+            return (${contrast})(send);
+          }));
+        } finally { send.disabled = disabled; cls.toggle("dark", was); applyColors(savedColors()); }
+      })()`);
+      assert(ratios.every(r => r >= 4.5), q(ratios));
+    });
+
     await check(`${label}: channel post message`, async () => {
       const tok = `UI_POST_${stamp}`;
       await p.evalJS(`(() => { const ta = document.querySelector("#composer textarea"); ta.value = ${q(tok)}; ta.dispatchEvent(new Event("input")); })()`);
@@ -1156,6 +1224,16 @@ async function runPass(label, cdp, opts, stack) {
         !localStorage.getItem("multaqa-msg:alpha:general") && !document.querySelector("#save-warning").hidden`),
         "partial save was hidden or left a duplicate ready to send");
       await p.evalJS('document.querySelector("#save-warning button").click()');
+    });
+
+    await check(`${label}: toast is tappable above drawers only while shown`, async () => {
+      assert(await p.evalJS(`(() => {
+        toast("Long error ".repeat(14), true);
+        const t = $("#toast"), style = getComputedStyle(t);
+        const visible = style.pointerEvents === "auto" && Number(style.zIndex) > 45;
+        t.click();
+        return visible && !t.matches(".show") && style.pointerEvents === "none";
+      })()`), "toast hidden behind drawer or intercepting taps after dismissal");
     });
 
     await check(`${label}: failed Sync keeps details even without error words`, async () => {
@@ -1233,6 +1311,19 @@ async function runPass(label, cdp, opts, stack) {
       await go(p, "#/alpha/c/general", '!!document.querySelector("#composer")');
     });
 
+    await check(`${label}: Tab reaches Reply and Copy on a plain message`, async () => {
+      await p.evalJS('$("#main").focus()');
+      for (let n = 0; n < 20 && !await p.evalJS('document.activeElement.closest("#m2 .actions") !== null'); n++)
+        await p.pressKey("Tab", "Tab", 9);
+      for (const action of ["Like", "Add a reaction", "Reply", "Copy"]) {
+        if (action !== "Like") await p.pressKey("Tab", "Tab", 9);
+        assert(await p.evalJS(`document.activeElement.closest("#m2 .actions") &&
+          getComputedStyle($("#m2 .actions")).opacity === "1" &&
+          (document.activeElement.title || document.activeElement.textContent) === ${q(action)}`),
+          action + " missed, focused " + await p.evalJS('document.activeElement.outerHTML.slice(0, 120)'));
+      }
+    });
+
     const replyTo = async (needle, tok) => {
       const idx = await p.evalJS(`[...document.querySelectorAll(".msg")].findIndex(m => m.innerText.includes(${q(needle)}))`);
       assert(idx >= 0, `no message with ${needle}`);
@@ -1278,6 +1369,26 @@ async function runPass(label, cdp, opts, stack) {
     });
 
     if (isPhone) {
+      await check(`${label}: 320px formatter scrolls beside Send and all emoji are reachable`, async () => {
+        await p.setViewportHeight(340, 320);
+        try {
+          assert(await p.evalJS(`(() => {
+            const fmt = $(".fmt"), send = $("#composer .send"), x = send.getBoundingClientRect().left;
+            fmt.scrollLeft = fmt.scrollWidth;
+            const last = fmt.lastElementChild.getBoundingClientRect(), sr = send.getBoundingClientRect();
+            if (!fmt.scrollLeft || last.right > sr.left || x !== sr.left || sr.right > innerWidth || sr.bottom > innerHeight) return false;
+            fmt.scrollLeft = 0;
+            fmt.querySelector('[title="Emoji"]').click();
+            const pop = $(".emoji-pop"), r = pop.getBoundingClientRect();
+            pop.scrollTop = pop.scrollHeight;
+            return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
+              pop.scrollWidth <= pop.clientWidth && pop.lastElementChild.getBoundingClientRect().bottom <= r.bottom;
+          })()`), "Send, formatting or emoji clipped");
+        } finally {
+          await p.evalJS('$(".emoji-pop")?.remove()');
+          await p.setViewportHeight(opts.height);
+        }
+      });
       await check(`${label}: keyboard shrink keeps composer visible and chat pinned`, async () => {
         await p.setHash("#/alpha/home");
         await go(p, "#/alpha/c/general", `(() => { const s = document.querySelector("#main .scroll"); return s && s.scrollHeight > s.clientHeight; })()`);
@@ -1370,6 +1481,14 @@ async function runPass(label, cdp, opts, stack) {
 
     // ===== 4. TODO =====
     await go(p, "#/alpha/todo", `document.querySelectorAll(".task").length >= 2`);
+    if (isPhone) await check(`${label}: 320px TODO checkbox leaves room for text`, async () => {
+      await p.setViewportHeight(opts.height, 320);
+      try {
+        assert(await p.evalJS(`[...document.querySelectorAll(".task-row")].every(row =>
+          row.querySelector(".check").getBoundingClientRect().right < row.querySelector(".task-text").getBoundingClientRect().left)`),
+          "checkbox overlaps task text");
+      } finally { await p.setViewportHeight(opts.height); }
+    });
     const todoTitle = `UI_TODO_${stamp}`;
     let todoId = "";
 
@@ -1490,6 +1609,18 @@ async function runPass(label, cdp, opts, stack) {
     // ===== 5. Calendar =====
     await go(p, "#/alpha/cal", `!!document.querySelector(".cal-month")`);
 
+    await check(`${label}: calendar arrows move focus and Enter and Space select a day`, async () => {
+      await p.evalJS('$(".cal-cell.today").focus()');
+      for (const [key, code, vk] of [["ArrowRight", "ArrowRight", 39], ["Enter", "Enter", 13],
+                                    ["ArrowLeft", "ArrowLeft", 37], [" ", "Space", 32]]) {
+        await p.pressKey(key, code, vk);
+        assert(await p.evalJS(`document.querySelectorAll('.cal-cell[tabindex="0"]').length === 1 &&
+          document.activeElement === $(".cal-cell.today${["ArrowRight", "Enter"].includes(key) ? " + .cal-cell" : ""}") &&
+          document.activeElement.tabIndex === 0 &&
+          document.activeElement.matches('.cal-pick[aria-selected="true"]') === ${!key.startsWith("Arrow")}`), key);
+      }
+    });
+
     await check(`${label}: calendar Month navigation (previous, Today, next)`, async () => {
       const t0 = await p.evalJS(`document.querySelector(".cal-title").textContent`);
       await p.evalJS(`document.querySelector('.cal-nav button[aria-label="Next month"]').click()`);
@@ -1515,11 +1646,29 @@ async function runPass(label, cdp, opts, stack) {
     }
 
     await check(`${label}: calendar event details card, Escape closes it`, async () => {
-      await p.evalJS(`[...document.querySelectorAll(".cal-ev")].find(b => b.innerText.includes("Design sync")).click()`);
-      await waitFor(() => p.evalJS(`!document.querySelector(".cal-sheet").hidden && !!document.querySelector('.cal-card[role="dialog"]')`), { msg: "details dialog did not open" });
+      await p.evalJS(`(() => {
+        const b = [...document.querySelectorAll(".cal-ev")].find(b => b.innerText.includes("Design sync"));
+        b.focus(); b.click(); $("#theme").focus();
+      })()`);
+      await waitFor(() => p.evalJS(`!!document.activeElement.closest("dialog.cal-sheet:modal .cal-card")`), { msg: "details dialog did not open" });
       assert((await p.evalJS(`document.querySelector(".cal-card").innerText`)).includes("Alice"), "organiser missing in details");
       await p.pressKey("Escape", "Escape", 27);
-      await waitFor(() => p.evalJS(`document.querySelector(".cal-sheet").hidden === true`), { msg: "Escape did not close the details" });
+      await waitFor(() => p.evalJS(`!$(".cal-sheet").open && document.activeElement.matches(".cal-ev") && document.activeElement.innerText.includes("Design sync")`), { msg: "Escape did not close the details" });
+    });
+
+    await check(`${label}: calendar save error stays inside the dialog`, async () => {
+      await p.evalJS(`(() => {
+        $(".cal-ev").click(); $(".cal-card-actions button").click();
+        const real = window.fetch;
+        window.fetch = (url, opts) => {
+          if (!String(url).includes("/api/calendar/") || !opts?.body) return real(url, opts);
+          window.fetch = real;
+          return Promise.reject(new Error("Save offline"));
+        };
+        $(".cal-sheet .edit-form").requestSubmit();
+      })()`);
+      await waitFor(() => p.evalJS('$(".cal-sheet:modal [role=alert]")?.innerText.includes("Save offline")'));
+      await discardEdit();
     });
 
     await check(`${label}: calendar edit survives refresh, Escape and backdrop until discarded`, async () => {
@@ -1534,7 +1683,7 @@ async function runPass(label, cdp, opts, stack) {
           window.confirm = () => { count++; return false; };
           $(".edit-form").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
           $(".cal-sheet").click();
-          return count === 2 && !$(".cal-sheet").hidden && $(".edit-form [name=notes]").value === "مسودة";
+          return count === 2 && $(".cal-sheet").matches(":modal") && $(".edit-form [name=notes]").value === "مسودة";
         } finally { window.confirm = real; }
       })()`), "calendar edit lost");
       await discardEdit();
@@ -1657,8 +1806,11 @@ async function runPass(label, cdp, opts, stack) {
         const ta = $(".md-src"); ta.value += "Retry me"; ta.dispatchEvent(new Event("input"));
       })()`);
       await waitFor(() => p.evalJS('$(".ed-status").textContent.includes("Save failed") && !$(".ed-recovery button").hidden'));
+      assert(await p.evalJS('$(".ed-status [role=status]").textContent.startsWith("Save failed")'), "save failure not announced");
       await p.evalJS('$(".ed-recovery button").click()');
       await waitFor(() => p.evalJS('$(".ed-status").textContent.startsWith("Saved") && $(".ed-recovery button").hidden'));
+      assert(await p.evalJS('$(".ed-status [role=status]").textContent === "Saved" && $(".ed-status").textContent.includes("words")'),
+        "save result missing or word count in live region");
       assert((await getJson(appBase, "/api/doc?p=alpha&path=notes/plan.md")).json.text.includes("Retry me"), "retry lost the edit");
     });
 
@@ -1825,6 +1977,36 @@ async function runPass(label, cdp, opts, stack) {
     }
     if (isPhone) await checkTapTargets(p, `${label} Ask AI`);
 
+    await check(`${label}: Ask AI Latest respects reduced motion`, async () => {
+      try {
+        for (const [value, expected] of [["reduce", "instant"], ["no-preference", "smooth"]]) {
+          await p.reducedMotion(value);
+          const behavior = await p.evalJS(`(() => {
+            const log = $(".ai-log"); let result;
+            log.scrollTo = opts => result = opts.behavior;
+            try { $(".ai-latest").click(); return result; } finally { delete log.scrollTo; }
+          })()`);
+          assert(behavior === expected, value + " gave " + behavior);
+        }
+      } finally { await p.reducedMotion(null); }
+    });
+
+    await check(`${label}: Ask AI announces start and failure without repeating on redraw`, async () => {
+      assert(await p.evalJS(`(async () => {
+        const sr = $("#ai-sr"), real = fetch, changes = [];
+        const observer = new MutationObserver(() => changes.push(sr.textContent));
+        observer.observe(sr, { childList: true });
+        try {
+          window.fetch = (url, options) => String(url).startsWith("/api/ask") ?
+            Promise.resolve(Response.json({error:"Test failure"}, {status:503})) : real(url, options);
+          await aiSend("Test the failure message");
+          drawAI();
+          await Promise.resolve();
+          return sr === $("#ai-sr") && changes.length === 2 && changes[0].includes("working") && changes[1].includes("Test failure");
+        } finally { window.fetch = real; observer.disconnect(); }
+      })()`), "missing or repeated AI status");
+    });
+
     await check(`${label}: Ask AI keeps drafts and destination per project`, async () => {
       await p.evalJS(`$("#ai-in").value = "مسودة"; $("#ai-in").dispatchEvent(new Event("input"))`);
       await p.evalJS(`(() => {
@@ -1842,10 +2024,14 @@ async function runPass(label, cdp, opts, stack) {
 
     await check(`${label}: Ask AI answers from the canned stream (no real AI)`, async () => {
       const before = p.getAskIntercepted();
+      await p.evalJS('window.liveAnswer = $("#ai-sr")');
       await p.evalJS(`(() => { const inp = document.querySelector("#ai-in"); inp.value = "Ping from regression suite"; inp.dispatchEvent(new Event("input")); document.querySelector("#ai .ai-ib.send").click(); })()`);
       await waitFor(() => p.evalJS(`document.querySelector("#ai .ai-log")?.innerText.includes("Canned AI reply from test harness.")`), { msg: "canned reply did not render" });
       assert((await getJson(appBase, "/api/state?p=alpha")).json.files.filter(f => f.name.endsWith("private.png")).length === 1, "picture was not uploaded once on Send");
       assert(p.getAskIntercepted() === before + 1, "expected /api/ask to be intercepted exactly once");
+      await waitFor(() => p.evalJS('liveAnswer === $("#ai-sr") && liveAnswer.getAttribute("aria-live") === "polite" && liveAnswer.textContent === "The AI answered."'),
+        { msg: "AI completion announcement missing or live region replaced" });
+      await p.evalJS("delete window.liveAnswer");
       await p.evalJS(`document.querySelector('#ai .ai-pill button[aria-label="Close"]')?.click()`);
       await waitFor(() => p.evalJS(`!document.body.classList.contains("ai-open")`));
     });
@@ -1859,6 +2045,67 @@ async function runPass(label, cdp, opts, stack) {
         const small = await p.boardEval(`[...document.querySelectorAll("#toolbar button, #corner button, #selbar button")].filter(b => { const r = b.getBoundingClientRect(); return r.width > 0 && (r.width < 39.5 || r.height < 39.5); }).map(b => (b.id || b.title || b.className) + "(" + Math.round(b.getBoundingClientRect().width) + "x" + Math.round(b.getBoundingClientRect().height) + ")")`);
         assert(small.length === 0, `whiteboard buttons under 40x40: ${small.join(", ")}`);
       }
+      await closeBoard(p);
+    });
+
+    await check(`${label}: whiteboard status contrast for live and failure`, async () => {
+      await openBoard(c, "e1");
+      const ratios = await p.boardEval(`(() => {
+        const s = document.querySelector("#status"), live = (${contrast})(s);
+        s.classList.add("bad");
+        try { return [live, (${contrast})(s)]; } finally { s.classList.remove("bad"); }
+      })()`);
+      await closeBoard(p);
+      assert(ratios.every(r => r >= 4.5), q(ratios));
+    });
+
+    await check(`${label}: whiteboard keyboard selection, resize target and per-board viewport`, async () => {
+      await openBoard(c, "e1");
+      await p.boardEval('document.querySelector("#stage").focus()');
+      await p.pressKey("Tab", "Tab", 9);
+      assert(await p.boardEval('document.activeElement.dataset.id === "e1" && sel.has("e1")'), "Tab missed sticky");
+      if (isPhone) assert(await p.boardEval(`[0.5, 2].every(z => {
+        zoomAt(innerWidth / 2, innerHeight / 2, z / view.z);
+        return document.querySelector(".handle").getBoundingClientRect().width >= 39.5;
+      })`), "small touch resize target");
+      await p.pressKey("Enter", "Enter", 13);
+      assert(await p.boardEval('editing?.id === "e1"'), "Enter did not edit selected sticky");
+      await p.boardEval('cancelEdit(); fit(); saveView()');
+      await waitFor(() => p.boardEval('localStorage.getItem("wb-view:alpha") === JSON.stringify(view)'));
+      assert(await p.boardEval(`(() => {
+        const before = JSON.stringify(view);
+        localStorage.setItem("wb-view:other", JSON.stringify({x: 12, y: 23, z: 0.33}));
+        restoreView("other");
+        const separate = view.z === 0.33;
+        restoreView("alpha");
+        return separate && JSON.stringify(view) === before;
+      })()`), "viewport shared across boards");
+      await closeBoard(p);
+    });
+
+    await check(`${label}: whiteboard toolbar Space belongs to the button`, async () => {
+      await openBoard(c, "e1");
+      assert(await p.boardEval(`(() => {
+        const b = document.querySelector("#fit"); b.focus();
+        return b.dispatchEvent(new KeyboardEvent("keydown", {key:" ", bubbles:true, cancelable:true})) &&
+          !document.querySelector("#stage").classList.contains("panning");
+      })()`), "Space intercepted for panning");
+      await closeBoard(p);
+    });
+
+    await check(`${label}: whiteboard Arabic text direction survives editing`, async () => {
+      const id = "rtl-" + label;
+      await boardOps(stack, [{ op: "add", element: { ...sticky(id, "النص ABC"), type: "text" } }]);
+      await openBoard(c, id);
+      const rtl = `(() => {
+        const style = getComputedStyle(divOf(${q(id)}).querySelector(".txt"));
+        return style.direction === "rtl" && style.textAlign === "start";
+      })()`;
+      assert(await p.boardEval(rtl), "rendered text is not RTL");
+      await p.boardEval(`startEdit(${q(id)})`);
+      assert(await p.boardEval('getComputedStyle(editing.ta || editing.node).direction === "rtl"'), "editor direction changed");
+      await p.boardEval("cancelEdit()");
+      assert(await p.boardEval(rtl), "lost RTL on redraw");
       await closeBoard(p);
     });
 
@@ -1925,6 +2172,9 @@ async function runPass(label, cdp, opts, stack) {
         await waitFor(() => p.boardEval(`!!document.querySelector('#conflict[role="alertdialog"]')`), { msg: "conflict box did not appear" });
         const txt = await p.boardEval(`document.querySelector("#conflict").innerText`);
         assert(txt.includes("Teammate version") && txt.includes("My conflicting version"), `conflict text: ${txt}`);
+        assert(await p.boardEval(`["Delete", "Enter"].every(key =>
+          document.querySelector("#conflict .done").dispatchEvent(new KeyboardEvent("keydown", {key, bubbles:true, cancelable:true}))) && !editing`),
+          "canvas shortcut ran behind the conflict");
         await boardOps(stack, [{ op: "update", id, set: { text: "Teammate version" } }]);   // what the box shows is really on the server
         await p.boardEval(`document.querySelector("#conflict .done").click()`);   // Keep mine
         await waitFor(async () => (await noteTextOnServer(stack, id)) === "My conflicting version", { msg: "Keep mine did not save my text" });
@@ -2109,6 +2359,7 @@ async function runPass(label, cdp, opts, stack) {
       await p.boardEval(`updateFields([[${q(id)}, { text: "newer edit" }]])`);   // also fails
       await waitFor(() => p.boardEval(`unsaved.length >= 1`));
       await breakSaves(false);
+      assert(await p.boardEval('!!document.querySelector("button#status:enabled")'), "Retry is not a keyboard button");
       await p.boardEval(`window.__sent.length = 0; document.querySelector("#status").click()`);   // tap to retry
       await waitFor(async () => (await noteTextOnServer(stack, id)) === "newer edit", { msg: "the newer edit did not arrive" });
       const sent = await p.boardEval(`window.__sent.join("")`);

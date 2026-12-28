@@ -16,7 +16,7 @@
 <title>Multaqa</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; frame-src 'self' http://127.0.0.1:* https://*.ts.net:*; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <link rel="preload" href="fonts/nunito-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="app.css?v=cf172e2c57">
+<link rel="stylesheet" href="app.css?v=19f08c2fdd">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -24,7 +24,7 @@
   <button id="menu" class="icon-btn" type="button" aria-label="Projects and channels" aria-expanded="false" aria-controls="side">☰</button>
   <a class="brandline" href="#/" title="All projects">Multaqa</a>
   <div class="search" role="search">
-    <input id="q" type="search" placeholder="Search this project" aria-label="Search messages, TODO and docs in this project" autocomplete="off">
+    <input id="q" dir="auto" type="search" placeholder="Search this project" aria-label="Search messages, TODO and docs in this project" autocomplete="off">
     <kbd>⌘K</kbd>
   </div>
   <div class="top-right">
@@ -38,8 +38,8 @@
   <nav id="rail" aria-label="Projects"></nav>
   <aside id="side" aria-label="Project">
     <div class="ws">
-      <div class="ws-name"><span id="ws-name">…</span> <span id="mode" class="mode"></span></div>
-      <div id="ws-desc" class="ws-desc"></div>
+      <div class="ws-name"><bdi id="ws-name">…</bdi> <span id="mode" class="mode"></span></div>
+      <div id="ws-desc" dir="auto" class="ws-desc"></div>
       <label class="me"><span class="me-dot" aria-hidden="true"></span><input id="me" placeholder="Add your name" dir="auto" aria-label="Your name, shown on what you post"></label>
     </div>
     <div id="nav"></div>
@@ -58,6 +58,6 @@
 </div>
 <div id="save-warning" role="alert" hidden><span></span><button type="button">Dismiss</button></div>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="app.js?v=385a25f351"></script>
+<script src="app.js?v=582fd88b15"></script>
 </body>
 </html>

@@ -84,10 +84,29 @@ function contained(frame) {
 }
 
 // ---------- rendering ----------
+function keyboardItem(node, el) {
+  node.tabIndex = 0;
+  node.setAttribute('role', 'group');
+  node.setAttribute('aria-label', [el.type, el.text || el.label].filter(Boolean).join(' '));
+}
+stage.addEventListener('focusin', e => {
+  const id = e.target.dataset.id, el = els.get(id);
+  if (!el || rendering || editing || $('#conflict')) return;
+  sel = new Set([id]);
+  for (const line of svg.children) line.classList.toggle('sel', line.dataset.id === id);
+  const r = e.target.getBoundingClientRect();
+  if (r.right < 0 || r.left > innerWidth || r.bottom < 64 || r.top > innerHeight - 64) {
+    const c = center(box(el));
+    view.x = innerWidth / 2 - c.x * view.z; view.y = innerHeight / 2 - c.y * view.z;
+    applyView(); saveView();
+  }
+  renderOverlay(); updateToolbar();
+});
+
 function makeDiv(el) {
   const d = document.createElement('div');
   d.className = 'el t-' + el.type + (el.dash ? ' dash' : '') + (flashIds.has(el.id) ? ' flash' : '');
-  d.dataset.id = el.id;
+  d.dataset.id = el.id; keyboardItem(d, el);
   d.style.left = el.x + 'px'; d.style.top = el.y + 'px'; d.style.width = el.w + 'px';
   const c = el.color || DEFCOLOR[el.type];
   if (['ellipse', 'diamond', 'frame'].includes(el.type)) d.style.height = el.h + 'px';
@@ -99,13 +118,13 @@ function makeDiv(el) {
   }
   if (el.type === 'frame') {
     if (c !== 'none') d.style.background = fill(c) + '66';
-    const t = document.createElement('div'); t.className = 'ftitle'; t.textContent = el.text || '';
+    const t = document.createElement('div'); t.className = 'ftitle'; t.dir = 'auto'; t.textContent = el.text || '';
     d.appendChild(t);
   } else {
     if (el.type === 'text') d.style.color = line(c);
-    const t = document.createElement('div'); t.className = 'txt';
+    const t = document.createElement('div'); t.className = 'txt'; t.dir = 'auto';
     t.style.fontSize = (el.fontSize || DEFFONT[el.type]) + 'px';
-    t.style.textAlign = el.align || (el.type === 'text' ? 'left' : 'center');
+    t.style.textAlign = el.align || (el.type === 'text' ? 'start' : 'center');
     t.innerHTML = rich(el.text || '');
     d.appendChild(t);
   }
@@ -114,6 +133,7 @@ function makeDiv(el) {
 }
 
 function render() {
+  const focused = document.activeElement.dataset?.id;
   rendering = true;
   framesL.textContent = ''; elsL.textContent = '';
   const ff = document.createDocumentFragment(), ef = document.createDocumentFragment();
@@ -129,6 +149,7 @@ function render() {
   if (editing) { // a re-render dropped the editor; put it back
     const ed = editing; editing = null; ed.counter.remove(); ed.sheet?.remove(); startEdit(ed.id, ed);
   }
+  if (focused && !editing) world.querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   rendering = false;
 }
 
@@ -168,6 +189,10 @@ function renderLines() {
   }
   if (drag && drag.preview) s += drag.preview;
   svg.innerHTML = s;
+  for (const node of svg.children) {
+    const el = els.get(node.dataset.id);
+    if (el) keyboardItem(node, el);
+  }
 }
 
 function renderOverlay() {
@@ -182,7 +207,7 @@ function renderOverlay() {
   if (sel.size === 1) {
     const el = els.get([...sel][0]);
     if (el && BOXY.includes(el.type)) {
-      const b = box(el), hs = 10 / view.z;
+      const b = box(el), hs = (matchMedia('(any-pointer: coarse)').matches ? 40 : 10) / view.z;
       s += `<div class="handle" data-handle="1" style="left:${b.x + b.w + pad - hs / 2}px;top:${b.y + b.h + pad - hs / 2}px;width:${hs}px;height:${hs}px;border-width:${1.5 / view.z}px"></div>`;
     }
   }
@@ -218,8 +243,21 @@ function applyView() {
   $('#zlabel').textContent = Math.round(view.z * 100) + '%';
   if (sel.size) placeDel();
 }
-let viewTimer;
-function saveView() { clearTimeout(viewTimer); viewTimer = setTimeout(() => localStorage.setItem('wb-view', JSON.stringify(view)), 300); }
+let viewTimer, viewKey;
+function saveView() {
+  clearTimeout(viewTimer);
+  if (viewKey) viewTimer = setTimeout(() => localStorage.setItem(viewKey, JSON.stringify(view)), 300);
+}
+function restoreView(name) {
+  viewKey = 'wb-view:' + encodeURIComponent(name);
+  try {
+    const v = JSON.parse(localStorage.getItem(viewKey));
+    if (v && [v.x, v.y, v.z].every(Number.isFinite) && v.z >= 0.1 && v.z <= 4) {
+      view = v; applyView(); return;
+    }
+  } catch (_) {}
+  fit();
+}
 
 function divOf(id) { return world.querySelector(`.el[data-id="${CSS.escape(id)}"]`); }
 
@@ -335,10 +373,11 @@ function combineUpdates(ops) {
 
 function paintStatus() {
   const s = $('#status'); if (!s) return;
+  s.disabled = !unsaved.length;
   if (storageFailed) { s.textContent = 'Local backup failed · keep open'; s.className = 'bad'; return; }
   if (refused.length || recovered.length) { s.textContent = 'Not saved · review'; s.className = 'bad'; return; }
-  if (unsaved.length) { s.textContent = 'Not saved · tap to retry'; s.className = 'bad'; s.style.cursor = 'pointer'; return; }
-  s.style.cursor = ''; s.textContent = lastStatus[0]; s.className = lastStatus[1] ? 'bad' : (lastStatus[0] === 'live' ? 'live' : '');
+  if (unsaved.length) { s.textContent = 'Not saved · Retry'; s.className = 'bad'; return; }
+  s.textContent = lastStatus[0]; s.className = lastStatus[1] ? 'bad' : (lastStatus[0] === 'live' ? 'live' : '');
 }
 function send(ops, history = null) {
   const batch = { ops };
@@ -458,7 +497,7 @@ function showConflict(op, theirs, done) {
   const field = Object.keys(op.set)[0], mine = op.set[field] || '';
   document.querySelector('#conflict')?.remove();
   const box = document.createElement('div'); box.id = 'conflict'; box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', 'Edited by someone else');
-  const p = (cls, text) => { const d = document.createElement('div'); d.className = cls; d.textContent = text; return d; };
+  const p = (cls, text) => { const d = document.createElement('div'); d.className = cls; d.dir = 'auto'; d.textContent = text; return d; };
   const b = (label, cls, fn, close = true) => {
     const x = document.createElement('button'); x.type = 'button'; x.className = cls; x.textContent = label;
     x.addEventListener('click', () => { if (close) { box.remove(); done(); } fn(); });
@@ -530,6 +569,7 @@ async function reload() {
     recoverBoard(j.board);
     document.title = j.board + ' · Whiteboard';
     render();
+    if (!viewKey) restoreView(j.board);
     paintStatus();
     retryUnsaved();
     return true;
@@ -563,7 +603,7 @@ function connect() {
 function status(text, bad) { lastStatus = [text, bad]; paintStatus(); }
 let toastTimer;
 function toast(text, tappable) {
-  const t = $('#toast'); t.textContent = text; t.classList.add('show'); t.style.pointerEvents = tappable ? 'auto' : ''; t.style.cursor = tappable ? 'pointer' : '';
+  const t = $('#toast'); t.textContent = text; t.classList.add('show'); t.classList.toggle('retry', tappable);
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), tappable ? 8000 : 2200);
 }
 
@@ -736,6 +776,7 @@ stage.addEventListener('pointerdown', (e) => {
   if (editing && e.target.closest('.editing')) return;
   e.preventDefault(); // keeps focus in a text being edited, and no text selection while dragging
   if (editing && finishEdit() === false) return;
+  stage.focus({ preventScroll: true });   // canvas shortcuts belong here again after using a toolbar button
   const p = toWorld(e);
   if (e.button === 1 || space || tool === 'hand') {
     drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y };
@@ -961,7 +1002,8 @@ function fit(ids = order) {
 
 // ---------- keyboard ----------
 window.addEventListener('keydown', (e) => {
-  if ($('#conflict') || editing || e.target.isContentEditable || /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+  if ($('#conflict') || editing || e.target.isContentEditable ||
+      e.target.closest?.('button, input, textarea, select, a, [role="button"], [role="dialog"]')) return;
   const k = e.key.toLowerCase(), mod = e.metaKey || e.ctrlKey;
   if (e.key === ' ') { space = true; stage.classList.add('panning'); e.preventDefault(); return; }
   if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
@@ -1055,13 +1097,11 @@ $('#helpclose').onclick = () => { $('#help').hidden = true; };
 // ---------- start ----------
 stage.tabIndex = -1;
 if (localStorage.getItem('wb-plain')) document.body.classList.add('plain');
-try { const v = JSON.parse(localStorage.getItem('wb-view')); if (v && isFinite(v.z)) view = v; } catch (_) {}
 applyView();
 setTool('select');
 reload().then((ok) => {
   const item = new URLSearchParams(location.search).get('item');
   if (ok && els.has(item)) { sel = new Set([item]); fit(sel); }
-  else if (ok && !localStorage.getItem('wb-view')) fit();
   connect();
 });
 
