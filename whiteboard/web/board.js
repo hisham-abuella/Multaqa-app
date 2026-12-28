@@ -244,93 +244,133 @@ function applyOps(ops) {
 
 // Writes go out one at a time. While any is in flight, no board snapshot is applied (it could lack
 // our optimistic edits); a reload asked for meanwhile runs once they have all settled.
-// `unsaved` keeps the ops of writes that failed for a reason a retry can fix (no network, a 5xx) until they
-// are saved, a newer edit of the same field is queued, or a 4xx says they can never work. A reload applies
-// them again on top of the server's state and sends them again. Close must not say "saved" while any is held.
+// Failed batches stay atomic on retry. History changes only after the server accepts a batch.
 let sendChain = Promise.resolve(), inflight = 0, writeGen = 0, unsaved = [];
 let lastStatus = ['connecting…', false];
-const opId = (o) => o.id || (o.element && o.element.id);
-const opKeys = (o) => o.op === 'update' ? Object.keys(o.set).map((f) => opId(o) + '|' + f) : [opId(o) + '|*'];
-const stamp = new WeakMap(), latest = new Map();   // op -> order it was queued in; "id|field" -> the newest queued
-let seqN = 0;
-function note(ops) { const n = ++seqN; for (const o of ops) { stamp.set(o, n); for (const k of opKeys(o)) latest.set(k, n); } }
-function newerQueued(o) {   // an edit of the same element (and field) was queued after this one
-  const n = stamp.get(o) || 0;
-  return opKeys(o).some((k) => (latest.get(k) || 0) > n) || (latest.get(opId(o) + '|*') || 0) > n;
+
+// Combine overlapping offline edits before sending, even if the first failure arrived after the
+// second edit was queued. Keep the first expectation for each field and the last intended value.
+function combineUpdates(ops) {
+  if (!ops.every(o => o.op === 'update')) return ops;
+  const merged = new Map();
+  function merge(o) {
+    const prev = merged.get(o.id);
+    merged.set(o.id, prev ? { ...o, set: { ...prev.set, ...o.set }, expect: { ...o.expect, ...prev.expect } } : o);
+  }
+  unsaved = unsaved.filter(batch => {
+    if (!batch.ops.every(o => o.op === 'update')) return true;
+    if (!batch.ops.some(o => ops.some(n => n.id === o.id && Object.keys(n.set).some(k => k in o.set)))) return true;
+    batch.ops.forEach(merge);
+    return false;
+  });
+  ops.forEach(merge);
+  return [...merged.values()];
 }
-function setUnsaved(list) { unsaved = list.filter((o) => !newerQueued(o)); paintStatus(); }
+
 function paintStatus() {
   const s = $('#status'); if (!s) return;
   if (unsaved.length) { s.textContent = 'Not saved · tap to retry'; s.className = 'bad'; s.style.cursor = 'pointer'; return; }
   s.style.cursor = ''; s.textContent = lastStatus[0]; s.className = lastStatus[1] ? 'bad' : (lastStatus[0] === 'live' ? 'live' : '');
 }
-function covers(good, o) {   // a save that went through makes the failed one pointless: same element and fields, or the element's add/delete
-  return good.some((g) => opId(g) === opId(o) && (g.op !== 'update' || (o.op === 'update' && Object.keys(o.set).every((f) => f in g.set))));
-}
-function send(ops, fresh = true) {
-  if (fresh) note(ops);
+function send(ops, history = null) {
   inflight++;
   sendChain = sendChain.then(async () => {
+    if (!history) ops = combineUpdates(ops);
     try {
       const body = JSON.stringify({ ops });
       const r = await fetch('/api/batch' + BQ, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Client': CID, 'X-By': 'person' },
-        body, keepalive: body.length < 60000,   // a save started just before leaving still arrives
+        body, keepalive: body.length < 60000,
       });
       const j = await r.json().catch(() => ({}));
-      if (r.status === 409 && j.conflict && ops.length === 1 && ops[0].expect) {   // someone changed it while we edited
-        pending = true;
-        showConflict(ops[0], j.element);
-        return;
-      }
       if (r.status >= 500) throw new Error(j.error || r.status);
-      if (!r.ok) {   // a 4xx will never work: say so, forget it, and fetch the server's state
-        toast("Couldn't save: " + (j.error || r.status));
+      if (!r.ok) {
         pending = true;
+        if (r.status === 409 && j.conflict) {
+          const op = ops[0], fields = Object.keys(op.set || {});
+          if (!history && ops.length === 1 && fields.length === 1 && ['text', 'label'].includes(fields[0]))
+            showConflict(op, j.element);
+          else showBatchConflict(history?.action || 'Edit', j.error);
+        } else toast("Couldn't save: " + (j.error || r.status));
         return;
       }
-      if (j.version !== version + 1) pending = true;   // someone else wrote in between: fetch the board after
+      if (j.version !== version + 1) pending = true;
       version = Math.max(version, j.version);
-      setUnsaved(unsaved.filter((o) => !covers(ops, o)));
+      if (history) {
+        history.to.push(history.from.pop());
+        if (editing || drag || inflight > 1) pending = true;
+        else { applyOps(ops); render(); }
+      } else if (ops[0].op === 'update' || ops[0].op === 'add' || ops[0].op === 'delete') {
+        undoStack.push({ ops, inverse: inverseOps(ops) });
+        if (undoStack.length > 200) undoStack.shift();
+        redoStack.length = 0;
+      }
     } catch (err) {
-      setUnsaved([...unsaved, ...ops]);              // no network, or the server is struggling: keep it for Retry
+      if (history) {
+        pending = true;
+        toast(history.action + ' failed. Try again when connected.');
+        return;
+      }
+      unsaved.push({ ops });
       toast('Not saved: ' + err.message + ' (tap to retry)', true);
     } finally {
       inflight--; writeGen++;
+      paintStatus();
       if (!inflight && pending) reload();
     }
   });
 }
 
 function retryUnsaved() {
-  setUnsaved(unsaved);   // drops what a newer edit has replaced
-  if (!unsaved.length) return;
-  const list = unsaved; setUnsaved([]);
-  for (const o of list) send([o], false);   // one per request: a bad one cannot block the rest
+  if (inflight) { settled().then(retryUnsaved); return; }
+  const list = unsaved; unsaved = [];
+  for (const batch of list) send(batch.ops);
 }
 $('#toast').addEventListener('click', () => { if (unsaved.length) retryUnsaved(); });
 $('#status').addEventListener('click', () => { if (unsaved.length) retryUnsaved(); });
 
-function commit(ops, inverse) {
+function inverseOps(ops) {
+  if (ops[0].op === 'update') return ops.map(o => ({ op: 'update', id: o.id, set: o.expect, expect: o.set }));
+  if (ops[0].op === 'add') return deletions(ops.map(o => o.element));
+  return ops.map(o => ({ op: 'add', element: o.expect, expect: null })).reverse();
+}
+
+function commit(ops) {
   if (!ops.length) return;
   applyOps(ops);
-  if (inverse) { undoStack.push({ ops, inverse }); if (undoStack.length > 200) undoStack.shift(); redoStack.length = 0; }
   render();
   send(ops);
 }
 
-function undo() { const u = undoStack.pop(); if (!u) return; applyOps(u.inverse); redoStack.push(u); render(); send(u.inverse); }
-function redo() { const u = redoStack.pop(); if (!u) return; applyOps(u.ops); undoStack.push(u); render(); send(u.ops); }
+async function replay(from, to, action) {
+  if (inflight) await settled();
+  if (unsaved.length) { toast('Retry unsaved changes first.'); return; }
+  if ($('#conflict') || inflight || !from.length) return;
+  const entry = from[from.length - 1], ops = action === 'Undo' ? entry.inverse : entry.ops;
+  send(ops, { from, to, action });
+}
+function undo() { return replay(undoStack, redoStack, 'Undo'); }
+function redo() { return replay(redoStack, undoStack, 'Redo'); }
 
-function updateFields(changes, expect) { // changes: [[id, {field: value}]]; expect: the values the edit started from
-  const ops = [], inv = [];
+function updateFields(changes, expect) {
+  const ops = [];
   for (const [id, set] of changes) {
     const el = els.get(id); if (!el) continue;
     const before = {};
-    for (const k of Object.keys(set)) before[k] = k in el ? clone(el[k]) : null;
-    ops.push(expect ? { op: 'update', id, set, expect } : { op: 'update', id, set }); inv.push({ op: 'update', id, set: before });
+    for (const k of Object.keys(set)) before[k] = el[k] ?? null;
+    ops.push({ op: 'update', id, set, expect: expect || before });
   }
-  commit(ops, inv);
+  commit(ops);
+}
+
+function showBatchConflict(action, reason) {
+  $('#conflict')?.remove();
+  const box = document.createElement('div'), ok = document.createElement('button');
+  box.id = 'conflict'; box.setAttribute('role', 'alertdialog');
+  box.textContent = action + ' failed. Nothing in this change was saved. ' + (reason || 'Someone changed the board.');
+  ok.textContent = 'Show latest'; ok.className = 'cancel';
+  ok.onclick = () => { box.remove(); reload(); };
+  box.append(ok); document.body.append(box); ok.focus();
 }
 
 // Someone else changed (or deleted) the text while it was being edited here: show both, let the person choose.
@@ -353,15 +393,20 @@ function showConflict(op, theirs) {
 }
 
 function addEls(list) {
-  commit(list.map((el) => ({ op: 'add', element: el })), list.map((el) => ({ op: 'delete', id: el.id })));
+  commit(list.map(element => ({ op: 'add', element, expect: null })));
+}
+
+// Delete arrows first, so undo can restore their endpoints before restoring the arrows.
+function deletions(list) {
+  return list.slice().sort((a, b) => (b.type === 'arrow') - (a.type === 'arrow'))
+    .map(el => ({ op: 'delete', id: el.id, expect: el }));
 }
 
 function deleteIds(ids) {
   const gone = new Set(ids);
   for (const [k, e] of els) if (e.type === 'arrow' && (gone.has(e.from) || gone.has(e.to))) gone.add(k);
   const list = order.filter((id) => gone.has(id)).map((id) => clone(els.get(id)));
-  list.sort((a, b) => (a.type === 'arrow') - (b.type === 'arrow'));
-  commit(list.map((el) => ({ op: 'delete', id: el.id })), list.map((el) => ({ op: 'add', element: el })));
+  commit(deletions(list));
 }
 
 function mk(type, x, y, w, h) {
@@ -393,13 +438,12 @@ async function reload() {
     els = new Map(j.elements.map((e) => [e.id, e]));
     order = j.elements.map((e) => e.id);
     version = j.version;
-    const again = unsaved.filter((o) => !newerQueued(o)); unsaved = [];
-    applyOps(again);                                // our unsaved changes go back on top of the server's state
+    for (const batch of unsaved) applyOps(batch.ops);
     for (const id of [...sel]) if (!els.has(id)) sel.delete(id);
     document.title = j.board + ' · Whiteboard';
     render();
     paintStatus();
-    for (const o of again) send([o], false);       // and are sent again
+    retryUnsaved();
     return true;
   } catch (err) { status('offline', true); return false; }
   finally {
@@ -716,19 +760,24 @@ function endDrag(e) {
   stage.classList.remove('panning');
   if (d.kind === 'pan') saveView();
   if (d.kind === 'move' && d.moved) {
-    const ops = [], inv = [];
+    const ops = [];
     for (const [id, o] of Object.entries(d.orig)) {
       const el = els.get(id); if (!el) continue;
       const set = { x: el.x, y: el.y }, before = { x: o.x, y: o.y };
       if (o.x2 !== undefined) { set.x2 = el.x2; set.y2 = el.y2; before.x2 = o.x2; before.y2 = o.y2; }
-      ops.push({ op: 'update', id, set }); inv.push({ op: 'update', id, set: before });
+      ops.push({ op: 'update', id, set, expect: before });
     }
-    commit(ops, inv);
+    commit(ops);
   }
   if (d.kind === 'marquee') marquee.style.display = 'none';
   if (d.kind === 'resize') {
     const el = els.get(d.id);
-    if (el) { const set = { w: el.w, h: el.h }; el.w = d.before.w; el.h = d.before.h; updateFields([[d.id, set]]); }
+    if (el) {
+      const set = { w: el.w };
+      if (el.type !== 'text') set.h = el.h;
+      Object.assign(el, d.before);
+      updateFields([[d.id, set]]);
+    }
   }
   if (d.kind === 'create') {
     const el = els.get(d.id);
@@ -807,7 +856,7 @@ function fit() {
 
 // ---------- keyboard ----------
 window.addEventListener('keydown', (e) => {
-  if (editing || e.target.isContentEditable || /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+  if ($('#conflict') || editing || e.target.isContentEditable || /INPUT|TEXTAREA/.test(e.target.tagName)) return;
   const k = e.key.toLowerCase(), mod = e.metaKey || e.ctrlKey;
   if (e.key === ' ') { space = true; stage.classList.add('panning'); e.preventDefault(); return; }
   if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }

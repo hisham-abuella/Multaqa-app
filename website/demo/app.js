@@ -82,12 +82,12 @@ function fileUrl(name) {
 }
 const GLOBAL = ["/api/projects", "/api/version", "/api/sync"];
 const READ_ONLY = "This is a read-only demo: nothing can be changed here. Run Multaqa on your computer to try that.";
-async function api(path, body) {
+async function api(path, body, project = P) {
   if (!LIVE) {
     if (body !== undefined) { toast(READ_ONLY); throw new Error(READ_ONLY); }   // never a fake success
-    return staticApi(path);
+    return staticApi(path, project);
   }
-  if (P && !GLOBAL.some(g => path.startsWith(g))) path += (path.includes("?") ? "&" : "?") + "p=" + encodeURIComponent(P);   // no project yet: no p
+  if (project && !GLOBAL.some(g => path.startsWith(g)) && !/[?&]p=/.test(path)) path += (path.includes("?") ? "&" : "?") + "p=" + encodeURIComponent(project);   // no project yet: no p
   const opt = body === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" },   // the name goes in the body: headers can't carry Arabic
     body: JSON.stringify({ by: me(), ...body }),
@@ -98,11 +98,11 @@ async function api(path, body) {
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
 }
-function staticApi(path) {
+function staticApi(path, project) {
   const u = new URL(path, location.href), q = u.searchParams, p = u.pathname.replace(/^.*\/api\//, "/api/");
   if (p === "/api/projects") return STATIC.projects;
   if (p === "/api/home" && STATIC.home) return STATIC.home;   // older copies have no home cards: the page falls back
-  const D = STATIC.p[P] || STATIC.p[(STATIC.projects[0] || {}).slug] || { state: {}, messages: {}, docs: {}, history: {}, todo: [], calendar: [] };
+  const D = STATIC.p[project] || STATIC.p[(STATIC.projects[0] || {}).slug] || { state: {}, messages: {}, docs: {}, history: {}, todo: [], calendar: [] };
   if (p === "/api/state") return { ...D.state, projects: STATIC.projects };
   if (p.startsWith("/api/channel/")) return D.messages[decodeURIComponent(p.split("/").pop())] || [];
   if (p === "/api/doc") return D.docs[q.get("path")] || { text: "This doc isn't in the read-only copy." };
@@ -275,7 +275,7 @@ function parseHash() {
   const raw = decodeURIComponent(location.hash.replace(/^#\/?/, ""));
   if (!raw) return { slug: "", view: "projects" };   // the home page: pick a project
   if (raw.startsWith("search-all/")) return { slug: "", view: raw };
-  if (raw === "spaces") return { slug: "", view: "spaces" };
+  if (raw === "spaces" || raw === "spaces/join") return { slug: "", view: raw };
   if (raw === "new-project") return { slug: P, view: "new-project" };
   const i = raw.indexOf("/");
   const slug = i < 0 ? raw : raw.slice(0, i), view = i < 0 ? "" : raw.slice(i + 1);
@@ -373,6 +373,7 @@ const fieldKey = (el, k) => `${el.tagName}:${el.name || el.getAttribute("aria-la
 function typedFields() {
   const out = {}, seen = {};
   for (const el of $("#main").querySelectorAll("input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]), textarea")) {
+    if (el.closest("#composer, .editor")) continue;   // these have their own project-specific drafts
     const base = fieldKey(el, ""); const k = fieldKey(el, seen[base] = (seen[base] || 0) + 1);
     if (el.value && el.value !== el.defaultValue) out[k] = el.value;
   }
@@ -381,6 +382,7 @@ function typedFields() {
 function refill(saved) {
   const seen = {};
   for (const el of $("#main").querySelectorAll("input, textarea")) {
+    if (el.closest("#composer, .editor")) continue;   // these have their own project-specific drafts
     const base = fieldKey(el, ""); const k = fieldKey(el, seen[base] = (seen[base] || 0) + 1);
     if (saved[k] != null && (!el.value || el.value === el.defaultValue)) { el.value = saved[k]; el.dispatchEvent(new Event("input")); }
   }
@@ -392,44 +394,84 @@ function emptyState(projects) {
   return { project: { name: "", description: "" }, projects, channels: [], files: [], docs: [], links: [], history: [], boards: [], version: "", git: {} };
 }
 // The state of the current project. With no project yet (a new, empty data folder) there is nothing to load.
-async function loadState() {
-  if (!P) {
+async function loadState(project = P) {
+  if (!project) {
     const ps = await api("/api/projects");
     if (!ps.length) return emptyState(ps);
-    P = ps[0].slug;
+    project = ps[0].slug;
   }
-  return api("/api/state");
+  return api("/api/state", undefined, project);
+}
+
+// A hash may change again before either the project or the view finishes loading.
+let renderId = 0;
+function viewGuard() {
+  const id = renderId, hash = location.hash;
+  return () => id === renderId && hash === location.hash;
+}
+async function reloadState() {
+  const current = viewGuard(), state = await loadState();
+  if (!current()) return false;
+  S = state; P = state.project.slug || "";
+  return true;
 }
 
 async function render() {
   if (boardHolds > 0) return;
-  const keep = location.hash === shownView ? typedFields() : {};
   pendingRender = false;
-  await renderView();
+  const same = location.hash === shownView;
+  // Keep the actual form (including its asynchronously loaded destination) until navigation or success.
+  if (same && $("#main form.create-space, #main select[name=space]")) return;
+  const keep = same ? typedFields() : {};
+  renderId++;
+  const current = viewGuard(), { slug } = parseHash();
+  if (slug && slug !== P) {
+    try {
+      if (!S.projects.some(p => p.slug === slug)) {
+        const projects = await api("/api/projects");
+        if (!current()) return;
+        if (!projects.some(p => p.slug === slug)) throw new Error("No such project.");
+      }
+      const state = await loadState(slug);
+      if (!current()) return;
+      if (state.project.slug !== slug) throw new Error("Couldn't open this project.");
+      AI.pending = [];
+      S = state; P = slug;
+      localStorage.setItem("multaqa-project", P);
+    } catch (err) {
+      if (!current()) return;
+      toast(err.message, true);
+      history.replaceState(null, "", location.pathname + (P ? R("home") : "#/"));
+      return render();
+    }
+  }
+  if (!same) {
+    editing = false; replyTo = showThread = null;
+    $("#main").replaceChildren();
+  }
+  if (document.body.classList.contains("ai-open")) drawAI();
+  await renderView(current);
+  if (!current()) return;
   shownView = location.hash;
   if (Object.keys(keep).length) refill(keep);
 }
 
-const atHome = () => { const v = parseHash().view; return v === "projects" || v === "spaces" || v.startsWith("search-all/"); };
-async function renderView() {
-  const { slug, view } = parseHash();
+const atHome = () => { const v = parseHash().view; return v === "projects" || v === "spaces" || v === "spaces/join" || v.startsWith("search-all/"); };
+async function renderView(current) {
+  const { view } = parseHash();
   const home = atHome();
-  if (!P && !home) { location.hash = "#/"; return; }   // no project yet: the only page is the start page
+  if (!P && !home) { location.hash = "#/"; return; }
   document.body.classList.toggle("at-home", home);
   if (!/^board(\/|$)/.test(view) || !LIVE || home) document.body.classList.remove("board-full");   // viewBoard turns it on when a board is shown
   $("#q").placeholder = matchMedia("(max-width: 760px)").matches ? "Search" : home ? "Search all projects" : "Search this project";
   $("#ai-btn").hidden = home || !aiOn();   // the AI works inside one project
-  if (home && !LIVE && view === "spaces") { toast(READ_ONLY); location.replace(location.pathname + location.search + "#/"); return; }
+  if (home && !LIVE && view.startsWith("spaces")) { toast(READ_ONLY); location.replace(location.pathname + location.search + "#/"); return; }
   if (home) {
     if (document.body.classList.contains("ai-open")) toggleAI();
     drawRail();
     document.title = "Multaqa";
-    try { return view === "projects" ? await viewProjects() : view === "spaces" ? await viewSpaces() : await viewSearch(view.slice(11), true); }
-    catch (e) { frame("Something went wrong", "", h("p", { class: "muted pad" }, String(e.message || e))); return; }
-  }
-  if (slug && slug !== P && S.projects.some(p => p.slug === slug)) {
-    P = slug; localStorage.setItem("multaqa-project", P);
-    S = await loadState();
+    try { return view === "projects" ? await viewProjects() : view.startsWith("spaces") ? await viewSpaces(view === "spaces/join") : await viewSearch(view.slice(11), true); }
+    catch (e) { if (current()) frame("Something went wrong", "", h("p", { class: "muted pad" }, String(e.message || e))); return; }
   }
   const VIEW = { home: "Overview", todo: "TODO", cal: "Calendar", files: "Files", board: "Whiteboard", guide: "AI guide", newdoc: "New doc" };
   const vname = VIEW[view] || (view.startsWith("c/") ? "#" + view.slice(2) : view.startsWith("doc/") || view.startsWith("edit/") ? (S.docs.find(d => d.path === view.replace(/^(doc|edit)\//, ""))?.title || "Doc")
@@ -462,12 +504,14 @@ async function renderView() {
     if (view === "files") return viewFiles();
     if (view.startsWith("search/")) return await viewSearch(view.slice(7));
     frame("Not found", "", scroll(page("", h("p", { class: "muted" }, "There's nothing at this address. Pick something in the sidebar."))));
-  } catch (e) { frame("Couldn't load this", "", scroll(page("", h("p", {}, e.message)))); }
+  } catch (e) { if (current()) frame("Couldn't load this", "", scroll(page("", h("p", {}, e.message)))); }
 }
 
 // ---------- overview ----------
 async function viewHome() {
+  const current = viewGuard();
   const [todo, evs] = await Promise.all([api("/api/todo"), api("/api/calendar")]);
+  if (!current()) return;
   const today = localISO();
   const done = todo.filter(t => t.done).length, pct = todo.length ? Math.round(100 * done / todo.length) : 0;
   const who = me().toLowerCase();
@@ -480,6 +524,7 @@ async function viewHome() {
   const daysTo = d => Math.round((Date.parse(d + "T12:00:00") - Date.parse(today + "T12:00:00")) / 864e5);
   const recent = [];
   const lists = await Promise.all(S.channels.map(c => api("/api/channel/" + encodeURIComponent(c.name)).catch(() => [])));   // all at once
+  if (!current()) return;
   S.channels.forEach((c, k) => { for (const m of lists[k].slice(-4)) recent.push({ ...m, ch: c.name }); });
   recent.sort((a, b) => b.at.localeCompare(a.at));
 
@@ -518,9 +563,12 @@ async function viewHome() {
 
 // ---------- home: pick a project ----------
 async function viewProjects() {
+  const current = viewGuard();
   const cards = await api("/api/home").catch(async () => (await api("/api/projects")).map(p => ({ ...p, channels: [] })));
+  if (!current()) return;
   const spaces = LIVE ? await api("/api/spaces").catch(() => []) : [];
-  if (!cards.length && LIVE) return viewFirstProject();
+  if (!current()) return;
+  if (!cards.length && LIVE) return viewFirstProject(spaces);
   const today = localISO();
   const when = d => d === today ? "Today" : shortDate(d);
   const name = me();
@@ -554,15 +602,17 @@ async function viewProjects() {
     body = h("div", {}, h("ul", { class: "home-grid", role: "list" }, ...cards.map(card), newCard()),
       LIVE ? h("p", { class: "space-more" }, h("a", { href: "#/spaces" }, "Spaces and who can see them")) : null);
   }
+  if (LIVE) body.prepend(joinLink());
   frame("Projects", name ? `Welcome back, ${name.split(" ")[0]}. Pick a project to open.` : "Pick a project to open.", scroll(page("wide", body)));
 }
 
 // No project yet (a new, empty data folder): say so, and make the first one right here. The name is asked
 // here too, so nothing else has to be filled in first.
-function viewFirstProject() {
+function viewFirstProject(spaces) {
   const f = h("form", { class: "form-card first-project", onsubmit: async e => {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(e.target));
+    if (!data.space) { toast("Choose a space first."); return; }
     const who = String(data.who || "").trim();
     if (!who) { toast("Type your name first."); return; }
     $("#me").value = who; localStorage.setItem("multaqa-me", who);
@@ -570,21 +620,21 @@ function viewFirstProject() {
     const btn = e.target.querySelector("button"); btn.disabled = true;
     try {
       const pr = await api("/api/projects", data);
-      P = pr.slug; localStorage.setItem("multaqa-project", P);
-      S = await loadState(); toast(`Created ${pr.name}`); location.hash = R("home", pr.slug);
+      if (!f.isConnected) return;
+      toast(`Created ${pr.name}`); location.hash = R("home", pr.slug);
     } catch (err) { toast(err.message); btn.disabled = false; }
   } },
-    h("label", {}, "Your name", h("input", { name: "who", required: true, maxlength: 60, value: me(), placeholder: "e.g. Amira" })),
-    h("label", {}, "Project name", h("input", { name: "name", required: true, maxlength: 60, placeholder: "e.g. Community Garden" })),
+    h("label", {}, "Your name", h("input", { name: "who", dir: "auto", required: true, maxlength: 60, value: me(), placeholder: "e.g. Amira" })),
+    h("label", {}, "Project name", h("input", { name: "name", dir: "auto", required: true, maxlength: 60, placeholder: "e.g. Community Garden" })),
     h("label", {}, "Short id", h("input", { name: "slug", maxlength: 40, pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "garden (letters, digits, -)" }),
       h("small", {}, "Used in links and folder names. Leave empty to make one from the name.")),
-    h("label", {}, "What it's about", h("input", { name: "description", maxlength: 200, placeholder: "One sentence" })),
+    h("label", {}, "What it's about", h("input", { name: "description", dir: "auto", maxlength: 200, placeholder: "One sentence" })),
     spacePicker(),
     h("div", { class: "form-actions" }, h("button", { class: "btn primary", disabled: true, title: "Loading the spaces…" }, "Create project")),
     h("p", { class: "muted" }, "A new project starts with #general and #claude-log, an empty TODO, calendar, docs and its own whiteboard."));
-  frame("No projects yet", "Create the first one to start.", scroll(page("narrow", h("div", {}, f))));
+  frame("No projects yet", "Create the first one to start.", scroll(page("narrow", h("div", {}, joinLink(), f))));
   f.querySelector("input[name=who]").value ? f.querySelector("input[name=name]").focus() : f.querySelector("input").focus();
-  fillSpaces(f);
+  fillSpaces(f, spaces);
 }
 
 // Who can see a space: "Only on this computer", or its GitHub members (and invites still open).
@@ -596,50 +646,112 @@ function spaceWho(sp) {
 }
 
 // ---------- spaces: where projects live, and who can see them ----------
-async function viewSpaces() {
+const onPhone = location.hostname.endsWith(".ts.net");
+function joinLink() {
+  return h("p", { class: "join-link" }, h("a", { class: "btn", href: "#/spaces/join" }, "Join your team's repo"),
+    onPhone ? " Open Multaqa on the computer that runs it to join." : null);
+}
+
+async function viewSpaces(joining) {
+  const current = viewGuard();
   const spaces = await api("/api/spaces");
+  if (!current()) return;
   const rows = h("ul", { class: "space-list", role: "list" }, ...spaces.map(sp => h("li", { class: "space-row" },
-    h("div", { class: "space-head" }, h("h2", {}, sp.name), spaceWho(sp)),
-    h("p", { class: "muted" }, sp.projects.length ? "Projects: " + sp.projects.join(", ") : "No projects yet."),
-    sp.github ? h("p", {}, h("a", { href: sp.github + "/settings/access", target: "_blank", rel: "noopener noreferrer" }, "Manage who has access, on GitHub"),
-      " ", h("span", { class: "muted" }, "(invite or remove people there; Multaqa shows it here)")) :
-      h("p", { class: "muted" }, "Not on GitHub: nobody else gets these projects, and Sync doesn't back them up. Keep a backup (Time Machine)."))));
-  const f = h("form", { class: "form-card", onsubmit: async e => {
+    h("div", { class: "space-head" }, h("h2", { dir: "auto" }, sp.name), spaceWho(sp)),
+    h("p", {}, "Phone access · ", h("bdi", {}, sp.phone_access || "Check on the host computer")),
+    h("p", { class: "muted" }, sp.projects.length ? ["Projects · ", ...sp.projects.flatMap((id, i) =>
+      [i ? ", " : "", S.projects.some(p => p.slug === id && p.space === sp.id) ? h("a", { href: R("home", id) }, id) : id])] : "No projects yet."),
+    sp.github ? h("p", {}, h("a", { href: sp.github + "/settings/access", target: "_blank", rel: "noopener noreferrer" }, "Manage GitHub access")) :
+      sp.local_only ? h("p", { class: "muted" }, "Sync doesn't back up this space. Keep a backup.") : null)));
+  const form = onPhone ? null : spaceForm(joining);
+  frame("Spaces", "Each project lives in one space.", scroll(page("narrow",
+    h("div", {}, joinLink(), joining ? form : rows, joining ? rows : form))));
+  if (joining && form) form.elements.url.focus();
+}
+
+function spaceForm(joining) {
+  const url = h("input", { name: "url", dir: "ltr", maxlength: 240, placeholder: "github.com/team/repo" });
+  const address = h("label", {}, "Private GitHub repo link", url,
+    h("small", {}, "Accept the invite and sign in to GitHub for Git on this computer. Set your Git name and email before saving changes."));
+  const submit = h("button", { class: "btn primary" });
+  const status = h("p", { role: "status", dir: "auto" });
+  const error = h("p", { role: "alert", dir: "auto" });
+  const f = h("form", { class: "form-card create-space", onsubmit: async e => {
     e.preventDefault();
-    const data = Object.fromEntries(new FormData(e.target));
-    const btn = e.target.querySelector("button"); btn.disabled = true; btn.textContent = "Adding…";
-    try { const sp = await api("/api/spaces", data); toast(`Added ${sp.name}`); renderView(); }
-    catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = "Add space"; }
+    if (submit.disabled) return;
+    const data = Object.fromEntries(new FormData(f));
+    if (f.elements.who) {
+      const who = data.who.trim();
+      if (!who) { error.textContent = "Enter your name."; return; }
+      $("#me").value = who; localStorage.setItem("multaqa-me", who);
+      delete data.who;
+    }
+    if (!data.name.trim()) { error.textContent = "Enter a space name."; return; }
+    error.textContent = "";
+    status.textContent = data.kind === "clone" ? "Checking access and cloning the repo. This can take a few minutes…" : "Creating your space…";
+    for (const el of f.elements) el.disabled = true;
+    try {
+      const sp = await api("/api/spaces", data);
+      if (!f.isConnected) return;
+      status.textContent = `Added ${sp.name}. Loading projects…`;
+      toast(`Added ${sp.name}`);
+      try {
+        if (!(await reloadState()) || !f.isConnected) return;
+        if (joining) location.hash = "#/spaces";
+        else { f.remove(); await render(); }
+      } catch { error.textContent = "Space added. Reload the page to see its projects."; }
+    } catch (err) {
+      for (const el of f.elements) el.disabled = false;
+      selectKind();
+      status.textContent = "";
+      error.textContent = err.message;
+    }
   } },
     h("h2", {}, "Add a space"),
     h("fieldset", { class: "space-kinds" }, h("legend", {}, "Where it lives"),
-      ...[["github", "A new private GitHub repo", "You choose who sees it by inviting them on GitHub."],
-          ["clone", "A GitHub repo you were invited to", "Paste its address below."],
-          ["local", "Only on this computer", "Never leaves this computer; no one else sees it."]].map(([v, t, d], i) =>
-        h("label", { class: "radio" }, h("input", { type: "radio", name: "kind", value: v, checked: i === 0 || null }),
-          h("span", {}, h("b", {}, t), h("small", {}, d))))),
-    h("label", {}, "Name", h("input", { name: "name", required: true, maxlength: 60, placeholder: "e.g. Family, Private, School team" })),
-    h("label", {}, "GitHub address (only for a repo you were invited to)", h("input", { name: "url", maxlength: 200, placeholder: "github.com/someone/repo" })),
-    h("div", { class: "form-actions" }, h("button", { class: "btn primary" }, "Add space"), h("a", { class: "btn", href: "#/" }, "Back to projects")));
-  frame("Spaces", "Each space is one private repo (or a folder on this computer) with its own people. A project lives in one space.",
-    scroll(page("narrow", h("div", {}, rows, LIVE ? f : null))));
+      ...[["github", "Create a private GitHub repo"], ["clone", "Join your team's repo"], ["local", "Only on this computer"]].map(([v, t]) =>
+        h("label", { class: "radio" }, h("input", { type: "radio", name: "kind", value: v, checked: v === (joining ? "clone" : "github") }), t))),
+    address,
+    h("label", {}, "Space name", h("input", { name: "name", dir: "auto", required: true, maxlength: 60, placeholder: "e.g. School team" })),
+    me() ? null : h("label", {}, "Your name", h("input", { name: "who", dir: "auto", required: true, maxlength: 60, placeholder: "e.g. Amira" })),
+    h("small", {}, "Only the owner can open a new space by phone. Without an owner login, phone access stays off."),
+    h("div", { class: "form-actions" }, submit, h("a", { class: "btn", href: "#/" }, "Back to projects")), status, error);
+  function selectKind() {
+    const kind = f.elements.kind.value;
+    address.hidden = url.disabled = kind !== "clone";
+    url.required = kind === "clone";
+    submit.textContent = { clone: "Join repository", github: "Create private repository", local: "Add space" }[kind];
+  }
+  f.addEventListener("change", e => { if (e.target.name === "kind") selectKind(); });
+  f.addEventListener("paste", e => {
+    const link = e.clipboardData?.getData("text/plain").trim();
+    if (!link || !/^(?:(?:https:\/\/(?:[\w.-]+@)?|ssh:\/\/git@)?github\.com(?::22)?\/|git@github\.com:)/i.test(link)) return;
+    e.preventDefault();
+    f.elements.kind.value = "clone"; selectKind();
+    url.value = link; url.focus();
+  });
+  selectKind();
+  return f;
 }
 
 // ---------- new project / channel ----------
 // The space choice of a new project: hidden while there is only one space. fillSpaces(form) loads the spaces into it
 // and enables the form's submit button (the project can't be placed safely before the spaces are known).
 function spacePicker() {
-  return h("label", { class: "space-pick", hidden: true }, "Space (who can see it)", h("select", { name: "space" }),
+  return h("label", { class: "space-pick", hidden: true }, "Space (who can see it)", h("select", { name: "space", required: true }),
     h("small", {}, h("a", { href: "#/spaces" }, "Add a space"), " for a project only some people (or only you) should see."));
 }
-function fillSpaces(f) {
-  api("/api/spaces").then(sps => {
+function fillSpaces(f, spaces) {
+  (spaces?.length ? Promise.resolve(spaces) : api("/api/spaces")).then(sps => {
+    if (!f.isConnected) return;
+    if (!sps.length) throw new Error("No space");
     const sel = f.querySelector("select[name=space]");
     for (const sp of sps) {
       const who = sp.local_only ? "only on this computer" : sp.members?.length ? sp.members.join(", ") : sp.members === null ? "GitHub members" : "only you";
       sel.append(h("option", { value: sp.id }, `${sp.name} (${who})`));
     }
     sel.closest("label").hidden = sps.length < 2;
+    if (sps.length === 1) f.querySelector(".form-actions").before(h("small", {}, "Create in ", h("bdi", {}, sps[0].name)));
     const b = f.querySelector(".form-actions .btn.primary"); b.disabled = false; b.removeAttribute("title");
   }).catch(() => toast("Couldn't load the spaces, so the project can't be placed safely. Reload the page.", true));
 }
@@ -647,13 +759,14 @@ function viewNewProject() {
   const f = h("form", { class: "form-card", onsubmit: async e => {
     e.preventDefault(); if (needName()) return;
     const data = Object.fromEntries(new FormData(e.target));
-    try { const pr = await api("/api/projects", data); S = await loadState(); toast(`Created ${pr.name}`); location.hash = R("home", pr.slug); }
+    if (!data.space) { toast("Choose a space first."); return; }
+    try { const pr = await api("/api/projects", data); if (!f.isConnected) return; toast(`Created ${pr.name}`); location.hash = R("home", pr.slug); }
     catch (err) { toast(err.message); }
   } },
-    h("label", {}, "Name", h("input", { name: "name", required: true, maxlength: 60, placeholder: "e.g. Community Garden" })),
+    h("label", {}, "Name", h("input", { name: "name", dir: "auto", required: true, maxlength: 60, placeholder: "e.g. Community Garden" })),
     h("label", {}, "Short id", h("input", { name: "slug", maxlength: 40, pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "garden (letters, digits, -)" }),
       h("small", {}, "Used in links and folder names. Leave empty to make one from the name.")),
-    h("label", {}, "What it's about", h("input", { name: "description", maxlength: 200, placeholder: "One sentence" })),
+    h("label", {}, "What it's about", h("input", { name: "description", dir: "auto", maxlength: 200, placeholder: "One sentence" })),
     spacePicker(),
     h("div", { class: "form-actions" }, h("button", { class: "btn primary", disabled: true, title: "Loading the spaces…" }, "Create project"),
       h("a", { class: "btn", href: R("home") }, "Cancel")),
@@ -663,9 +776,10 @@ function viewNewProject() {
   fillSpaces(f);
 }
 function viewNewChannel() {
+  const current = viewGuard(), proj = P;
   const f = h("form", { class: "form-card", onsubmit: async e => {
     e.preventDefault(); if (needName()) return;
-    try { const c = await api("/api/channels", Object.fromEntries(new FormData(e.target))); S = await loadState(); location.hash = R("c/" + c.name); }
+    try { const c = await api("/api/channels", Object.fromEntries(new FormData(e.target)), proj); if (!current() || !(await reloadState())) return; location.hash = R("c/" + c.name); }
     catch (err) { toast(err.message); }
   } },
     h("label", {}, "Name", h("div", { class: "prefix" }, h("span", {}, "#"), h("input", { name: "name", required: true, maxlength: 40, pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "design" }))),
@@ -678,9 +792,11 @@ function viewNewChannel() {
 // ---------- channel ----------
 let replyTo = null, showThread = null;
 async function viewChannel(name) {
+  const current = viewGuard(), proj = P;
   const c = S.channels.find(x => x.name === name);
   if (!c) return frame("No such channel", "", scroll(page("", h("p", { class: "muted" }, "Pick a channel in the sidebar."))));
   const msgs = await api("/api/channel/" + encodeURIComponent(name));
+  if (!current()) return;
   const seenBefore = seen[seenKey(name)];   // new since the last visit (none marked on a first visit)
   markSeen(name, msgs.length); drawNav();
   const hit = (location.search.match(/[?&]m=(\d+)/) || [])[1];
@@ -716,8 +832,8 @@ async function viewChannel(name) {
           h("time", { class: "time", datetime: m.at.replace(" ", "T"), title: m.at }, isReply && day(m.at) !== day(byKey.get(m.thread).at) ? `${dayLabel(day(m.at))} ${time(m.at)}` : time(m.at))),
         quote, h("div", { class: "md", html: md(text) }), reactionRow(name, m)),
       h("div", { class: "actions write" },
-        h("button", { onclick: () => react(name, m, "👍"), title: "Like", "aria-label": "Like" }, "👍"),
-        h("button", { onclick: e => emojiPicker(e.currentTarget, em => react(name, m, em)), title: "Add a reaction", "aria-label": "Add a reaction" }, "☺+"),
+        h("button", { onclick: () => react(proj, name, m, "👍"), title: "Like", "aria-label": "Like" }, "👍"),
+        h("button", { onclick: e => emojiPicker(e.currentTarget, em => react(proj, name, m, em)), title: "Add a reaction", "aria-label": "Add a reaction" }, "☺+"),
         isReply ? null : h("button", { onclick: () => { replyTo = m; drawComposer(); } }, "Reply"),
         h("button", { onclick: () => navigator.clipboard?.writeText(text).then(() => toast("Copied")) }, "Copy"))));
     prev = m;
@@ -740,6 +856,7 @@ async function viewChannel(name) {
 }
 
 function reactionRow(channel, m) {
+  const proj = P;
   const r = m.reactions || {};
   const keys = Object.keys(r);
   if (!keys.length) return null;
@@ -747,35 +864,41 @@ function reactionRow(channel, m) {
   return h("div", { class: "reacts" }, keys.map(e => h("button", {
     type: "button", class: "react" + (r[e].includes(mine) ? " mine" : ""), disabled: !LIVE,
     title: r[e].join(", "), "aria-label": `${e} from ${r[e].join(", ")}`, "aria-pressed": String(r[e].includes(mine)),
-    onclick: () => react(channel, m, e, !r[e].includes(mine)),
+    onclick: () => react(proj, channel, m, e, !r[e].includes(mine)),
   }, e, h("span", {}, String(r[e].length)))));
 }
-async function react(channel, m, emoji, on = true) {
-  if (needName()) return;
-  try { await api("/api/react", { channel, key: m.key, emoji, on }); editing = false; await refresh(true); }
+async function react(proj, channel, m, emoji, on = true) {
+  const current = viewGuard();
+  if (proj !== P || needName()) return;
+  try { await api("/api/react", { channel, key: m.key, emoji, on }, proj); if (!current()) return; editing = false; await refresh(true); }
   catch (e) { toast(e.message); }
 }
 
 function composerFor(name) {
   const wrap = h("div", { class: "composer write", id: "composer" });
   wrap.dataset.channel = name;
+  wrap.dataset.project = P;
   drawComposer(wrap);
   return wrap;
 }
 function drawComposer(wrap = $("#composer")) {
   if (!wrap) return;
-  const name = wrap.dataset.channel;
+  const name = wrap.dataset.channel, proj = wrap.dataset.project;
   const old = wrap.querySelector("textarea");
   const ta = h("textarea", { rows: 1, placeholder: `Message #${name}`, "aria-label": `Message #${name}`, dir: "auto" });
-  const dk = `multaqa-msg:${P}:${name}`;   // an unsent message is kept on this device, per channel
-  ta.addEventListener("input", () => ta.value ? localStorage.setItem(dk, ta.value) : localStorage.removeItem(dk));
+  const dk = `multaqa-msg:${proj}:${name}`;   // an unsent message is kept on this device, per channel
+  let edits = 0;
+  ta.addEventListener("input", () => {
+    edits++;
+    if (ta.value) localStorage.setItem(dk, ta.value); else localStorage.removeItem(dk);
+  });
   ta.value = old ? old.value : (localStorage.getItem(dk) || "");
   const send = h("button", { class: "send", type: "button", title: "Send (Enter)", "aria-label": "Send" }, "Send");
-  const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(240, ta.scrollHeight) + "px"; send.disabled = !ta.value.trim(); };
+  const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(240, ta.scrollHeight) + "px"; send.disabled = !!doSend.busy || !ta.value.trim(); };
   const wrapSel = (a, b = a) => {
     const s = ta.selectionStart, e = ta.selectionEnd, v = ta.value;
     ta.value = v.slice(0, s) + a + v.slice(s, e) + b + v.slice(e);
-    ta.focus(); ta.selectionStart = s + a.length; ta.selectionEnd = e + a.length; grow();
+    ta.focus(); ta.selectionStart = s + a.length; ta.selectionEnd = e + a.length; ta.dispatchEvent(new Event("input"));
   };
   const doSend = async () => {
     if (needName()) return;
@@ -785,17 +908,32 @@ function drawComposer(wrap = $("#composer")) {
     if (replyTo?.key) showThread = replyTo.thread || replyTo.key;
     send.disabled = true;
     if (doSend.busy) return; doSend.busy = true;   // a second Enter while sending doesn't post twice
-    try { await api("/api/channel/" + encodeURIComponent(name), replyTo?.key ? { text, reply_to: replyTo.key } : { text }); ta.value = ""; localStorage.removeItem(dk); replyTo = null; await refresh(true); }
-    catch (e) { toast(e.message); send.disabled = false; showThread = null; }
-    finally { doSend.busy = false; }
+    const sent = ta.value, revision = edits, reply = replyTo;
+    try {
+      await api("/api/channel/" + encodeURIComponent(name), reply?.key ? { text, reply_to: reply.key } : { text }, proj);
+      if (edits === revision && localStorage.getItem(dk) === sent) localStorage.removeItem(dk);
+      if (!ta.isConnected) return;
+      if (edits === revision && ta.value === sent) ta.value = "";
+      if (replyTo === reply) replyTo = null;
+      await refresh(true);
+    } catch (e) { toast(e.message); if (ta.isConnected) showThread = null; }
+    finally { doSend.busy = false; grow(); }
   };
   ta.addEventListener("input", grow);
   ta.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !coarse.matches) { e.preventDefault(); doSend(); } });
-  const addIns = ins => { ta.value += (ta.value && !ta.value.endsWith("\n") ? "\n" : "") + ins; grow(); };
-  ta.addEventListener("paste", e => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); uploadAll(fs, addIns); } });
-  wrap.addEventListener("dragover", e => { e.preventDefault(); wrap.classList.add("drop"); });
-  wrap.addEventListener("dragleave", () => wrap.classList.remove("drop"));
-  wrap.addEventListener("drop", e => { e.preventDefault(); wrap.classList.remove("drop"); uploadAll([...e.dataTransfer.files], addIns); });
+  const addIns = ins => {
+    // The composer may have been redrawn or closed while the file uploaded.
+    const box = $("#composer");
+    const target = box?.dataset.project === proj && box.dataset.channel === name ? $("textarea", box) : null;
+    const v = target ? target.value : localStorage.getItem(dk) || "";
+    const next = v + (v && !v.endsWith("\n") ? "\n" : "") + ins;
+    if (target) { target.value = next; target.dispatchEvent(new Event("input")); }
+    else localStorage.setItem(dk, next);
+  };
+  ta.addEventListener("paste", e => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); uploadAll(fs, addIns, proj); } });
+  wrap.ondragover = e => { e.preventDefault(); wrap.classList.add("drop"); };
+  wrap.ondragleave = () => wrap.classList.remove("drop");
+  wrap.ondrop = e => { e.preventDefault(); wrap.classList.remove("drop"); uploadAll([...e.dataTransfer.files], addIns, proj); };
   send.addEventListener("click", doSend);
   const b = (label, title, fn) => h("button", { type: "button", title, "aria-label": title, onclick: fn }, label);
   wrap.replaceChildren(h("div", { class: "box" },
@@ -803,7 +941,7 @@ function drawComposer(wrap = $("#composer")) {
       h("button", { type: "button", onclick: () => { replyTo = null; drawComposer(); }, "aria-label": "Cancel reply" }, "Cancel")) : null,
     ta,
     h("div", { class: "send-row" },
-      h("div", { class: "fmt" }, b("📎", "Attach a file", () => pickFiles(ins => { ta.value += (ta.value && !ta.value.endsWith("\n") ? "\n" : "") + ins; grow(); ta.focus(); })),
+      h("div", { class: "fmt" }, b("📎", "Attach a file", () => pickFiles(ins => { addIns(ins); ta.focus(); }, proj)),
         b("☺", "Emoji", e => emojiPicker(e.currentTarget, em => wrapSel(em, ""))),
         b(h("b", {}, "B"), "Bold", () => wrapSel("**")), b(h("i", {}, "I"), "Italic", () => wrapSel("*")),
         b(h("code", {}, "</>"), "Code", () => wrapSel("`")), b("Link", "Link", () => wrapSel("[", "](https://)")),
@@ -819,11 +957,10 @@ async function uploadOne(file, proj) {
   const data = await new Promise((ok, bad) => {
     const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] || ""); r.onerror = () => bad(new Error("Couldn't read " + file.name)); r.readAsDataURL(file);
   });
-  return api(`/api/upload?p=${encodeURIComponent(proj)}`, { name: file.name, data });   // the server reads the first p: the project the upload started in
+  return api("/api/upload", { name: file.name, data }, proj);
 }
-async function uploadAll(files, onInsert) {
+async function uploadAll(files, onInsert, proj = P) {
   if (!files.length || needName()) return;
-  const proj = P;   // fixed now: switching projects mid-upload must not send files to the other project
   for (const f of files) {
     try {
       toast("Uploading " + f.name + "…");
@@ -833,14 +970,15 @@ async function uploadAll(files, onInsert) {
       toast("Attached " + label);
     } catch (e) { toast(e.message); }
   }
-  S = await loadState(); drawNav();
+  if (P === proj && await reloadState()) drawNav();
 }
-function pickFiles(onInsert) {
+function pickFiles(onInsert, proj = P) {
   const inp = h("input", { type: "file", multiple: true, accept: ".png,.jpg,.jpeg,.gif,.webp,.pdf,.md,.html,.htm,.txt,.csv" });
-  inp.addEventListener("change", () => uploadAll([...inp.files], onInsert || (ins => { toast("Uploaded. Link: " + ins); })));
+  inp.addEventListener("change", () => uploadAll([...inp.files], onInsert || (ins => { toast("Uploaded. Link: " + ins); }), proj));
   inp.click();
 }
 async function viewFile(name) {
+  const current = viewGuard();
   const f = (S.files || []).find(x => x.name === name);
   if (!f) return frame("File not found", "", scroll(page("", h("p", { class: "muted" }, "It may have been renamed. See Files in the sidebar."))));
   const url = fileUrl(name), label = name.replace(/^\d{8}-\d{4}-/, "");
@@ -861,6 +999,7 @@ async function viewFile(name) {
     const text = await (await fetch(url)).text();
     body = scroll(page("", f.kind === "md" ? h("article", { class: "doc md", html: md(text) }) : h("pre", { class: "plain-text" }, text)));
   }
+  if (!current()) return;
   frame(label, `${{ image: "Image", pdf: "PDF", html: "Web page (shown safely: no scripts)", md: "Markdown", text: "Text" }[f.kind]}, ${size}`, body, tools);
 }
 function viewFiles() {
@@ -890,7 +1029,9 @@ function emojiPicker(anchor, onPick) {
 // ---------- TODO ----------
 let todoFilter = "open", openComments = new Set();
 async function viewTodo() {
+  const current = viewGuard(), proj = P;
   const items = await api("/api/todo");
+  if (!current()) return;
   const who = me().toLowerCase();
   const shown = items.filter(t => todoFilter === "all" || (todoFilter === "open" && !t.done) || (todoFilter === "done" && t.done) ||
     (todoFilter === "mine" && !t.done && who && (t.who || "").toLowerCase().includes(who)));
@@ -906,7 +1047,7 @@ async function viewTodo() {
 
   const addForm = h("form", { class: "quick-add write", onsubmit: async e => {
     e.preventDefault(); if (needName()) return;
-    try { await api("/api/todo", Object.fromEntries(new FormData(e.target))); e.target.reset(); await refresh(true); } catch (err) { toast(err.message); }
+    try { await api("/api/todo", Object.fromEntries(new FormData(e.target)), proj); if (!current()) return; e.target.reset(); await refresh(true); } catch (err) { toast(err.message); }
   } },
     h("input", { name: "text", placeholder: "Add an item", required: true, "aria-label": "New item" }),
     h("input", { name: "who", placeholder: "Who", size: 9, "aria-label": "Who" }), h("input", { name: "group", placeholder: "Group or day", size: 12, "aria-label": "Group or day" }),
@@ -918,7 +1059,7 @@ async function viewTodo() {
     const input = h("input", { placeholder: "Write a comment", "aria-label": "Comment", onfocus: () => editing = true, onblur: () => editing = false });
     const addC = async () => {
       if (needName() || !input.value.trim()) return;
-      try { await api(`/api/todo/${encodeURIComponent(t.id)}/comment`, { text: input.value }); openComments.add(t.id); editing = false; await refresh(true); }
+      try { await api(`/api/todo/${encodeURIComponent(t.id)}/comment`, { text: input.value }, proj); if (!current()) return; openComments.add(t.id); editing = false; await refresh(true); }
       catch (e) { toast(e.message); }
     };
     input.addEventListener("keydown", e => { if (e.key === "Enter") addC(); });
@@ -928,7 +1069,7 @@ async function viewTodo() {
         h("input", { type: "checkbox", class: "check", checked: t.done, disabled: !LIVE, "aria-label": "Done: " + t.text.replace(/\*/g, ""),
           onchange: async e => {
             if (needName()) { e.target.checked = !e.target.checked; return; }
-            try { await api(`/api/todo/${encodeURIComponent(t.id)}/done`, { done: e.target.checked }); await refresh(true); } catch (err) { toast(err.message); }
+            try { await api(`/api/todo/${encodeURIComponent(t.id)}/done`, { done: e.target.checked }, proj); if (!current()) return; await refresh(true); } catch (err) { toast(err.message); }
           } }),
         h("button", { class: "task-text", onclick: toggle, "aria-expanded": String(open) }, h("span", { html: inline(t.text) })),
         h("span", { class: "task-meta" },
@@ -953,10 +1094,11 @@ async function viewTodo() {
 }
 
 function editTodo(box, t) {
+  const current = viewGuard(), proj = P;
   editing = true;
   const f = h("form", { class: "quick-add edit-form", onsubmit: async ev => {
     ev.preventDefault(); if (needName()) return;
-    try { await api(`/api/todo/${encodeURIComponent(t.id)}/edit`, changedOnly(Object.fromEntries(new FormData(ev.target)), t)); editing = false; openComments.add(t.id); await refresh(true); toast("Item changed"); }
+    try { await api(`/api/todo/${encodeURIComponent(t.id)}/edit`, changedOnly(Object.fromEntries(new FormData(ev.target)), t), proj); if (!current()) return; editing = false; openComments.add(t.id); await refresh(true); toast("Item changed"); }
     catch (err) { toast(err.message); }
   } },
     h("input", { name: "text", value: t.text, required: true, "aria-label": "Item" }),
@@ -990,13 +1132,15 @@ function calByDay(evs, from, to) {
 }
 
 async function viewCal() {
+  const current = viewGuard(), proj = P;
   const evs = await api("/api/calendar");
+  if (!current()) return;
   const today = localISO();
   CAL.at ||= today; CAL.pick ||= today;
   const view = calView();
   const form = h("form", { class: "quick-add write cal-add", hidden: view !== "agenda" && !CAL.adding, onsubmit: async e => {
     e.preventDefault(); if (needName()) return;
-    try { await api("/api/calendar", Object.fromEntries(new FormData(e.target))); CAL.adding = false; e.target.reset(); await refresh(true); toast("Event added"); } catch (err) { toast(err.message); }
+    try { await api("/api/calendar", Object.fromEntries(new FormData(e.target)), proj); if (!current()) return; CAL.adding = false; e.target.reset(); await refresh(true); toast("Event added"); } catch (err) { toast(err.message); }
   } },
     h("label", { class: "dl" }, "From", h("input", { name: "start", type: "date", required: true, value: CAL.pick })), h("label", { class: "dl" }, "To (optional)", h("input", { name: "end", type: "date" })),
     h("input", { name: "time", type: "time", title: "Time, for a meeting (optional)", "aria-label": "Time" }),
@@ -1136,12 +1280,13 @@ async function viewCal() {
 }
 
 function editEvent(box, e) {
+  const current = viewGuard(), proj = P;
   editing = true;
   const f = h("form", { class: "quick-add edit-form", onsubmit: async ev => {
     ev.preventDefault(); if (needName()) return;
     const data = Object.fromEntries(new FormData(ev.target));
     if (data.duration) data.duration = Number(data.duration);
-    try { await api(`/api/calendar/${encodeURIComponent(e.id)}/edit`, changedOnly(data, e)); editing = false; await refresh(true); toast("Event changed"); }
+    try { await api(`/api/calendar/${encodeURIComponent(e.id)}/edit`, changedOnly(data, e), proj); if (!current()) return; editing = false; await refresh(true); toast("Event changed"); }
     catch (err) { toast(err.message); }
   } },
     h("label", { class: "dl" }, "From", h("input", { name: "start", type: "date", value: e.start, required: true })),
@@ -1407,9 +1552,10 @@ function drawStaticBoard(pane, view, b, els) {
   } else start();
 }
 function viewNewBoard() {
+  const current = viewGuard(), proj = P;
   const f = h("form", { class: "form-card", onsubmit: async e => {
     e.preventDefault(); if (needName()) return;
-    try { const b = await api("/api/boards", Object.fromEntries(new FormData(e.target))); S = await loadState(); location.hash = R("board/" + b.name); }
+    try { const b = await api("/api/boards", Object.fromEntries(new FormData(e.target)), proj); if (!current() || !(await reloadState())) return; location.hash = R("board/" + b.name); }
     catch (err) { toast(err.message); }
   } },
     h("label", {}, "Name", h("input", { name: "title", required: true, maxlength: 60, placeholder: "e.g. Garden layout" })),
@@ -1420,7 +1566,9 @@ function viewNewBoard() {
 
 // ---------- docs ----------
 async function viewDoc(path) {
+  const current = viewGuard();
   const d = await api("/api/doc?path=" + encodeURIComponent(path));
+  if (!current()) return;
   const tools = h("span", { class: "write btn-row" },
     h("button", { class: "btn", onclick: () => location.hash = R("edit/" + path) }, "Edit"),
     h("button", { class: "btn", onclick: () => moveDoc(path) }, "Move or rename"));
@@ -1428,10 +1576,11 @@ async function viewDoc(path) {
     scroll(page("", h("div", { class: "edit-bar", id: "movebar" }), h("article", { class: "doc md", html: md(d.text) }))), tools);
 }
 function moveDoc(path) {
+  const current = viewGuard(), proj = P;
   const inp = h("input", { value: path, size: 40, "aria-label": "New path" });
   $("#movebar").replaceChildren(h("span", {}, "New path in docs/"), inp,
     h("button", { class: "btn primary", onclick: async () => {
-      try { await api("/api/doc/move", { from: path, to: inp.value.trim() }); S = await loadState(); location.hash = R("doc/" + inp.value.trim()); }
+      try { await api("/api/doc/move", { from: path, to: inp.value.trim() }, proj); if (!current() || !(await reloadState())) return; location.hash = R("doc/" + inp.value.trim()); }
       catch (e) { toast(e.message); }
     } }, "Move"), h("button", { class: "btn", onclick: render }, "Cancel"));
   inp.focus();
@@ -1474,12 +1623,14 @@ function continueList(ta, e) {   // Enter inside a list starts the next item; on
   const next = m[3] ? `${+m[3] + 1}. ` : m[2].replace("[x]", "[ ]");
   insert(ta, "\n" + m[1] + next);
 }
-const draftKey = path => `multaqa-draft:${P}:${path || "new"}`;
 
 async function viewEdit(path) {
+  const current = viewGuard(), proj = P;
   const G = path === "@guide";   // the project's CLAUDE.md
-  const load = () => G ? api("/api/guide") : api("/api/doc?path=" + encodeURIComponent(path));
+  const key = `multaqa-draft:${proj}:${path || "new"}`;
+  const load = () => api(G ? "/api/guide" : "/api/doc?path=" + encodeURIComponent(path), undefined, proj);
   const d = path ? await load() : { text: "# New doc\n\n", mtime: null };
+  if (!current()) return;
   if (G && !d.text) d.text = "# " + (S.project?.name || "") + ": notes for AIs\n\n";
   editing = true;
   let base = d.mtime, savedText = d.text, theirs = null;
@@ -1487,10 +1638,12 @@ async function viewEdit(path) {
   const ta = h("textarea", { class: "md-src", spellcheck: "true", "aria-label": "Markdown", dir: "auto" });
   // a draft remembers which saved version it started from, so an old draft never quietly replaces newer text
   let draft = null, stale = false;
-  try { const raw = localStorage.getItem(draftKey(path)); draft = raw && (raw.startsWith("{") ? JSON.parse(raw) : { text: raw, base: null }); } catch { draft = null; }
+  try { const raw = localStorage.getItem(key); draft = raw && (raw.startsWith("{") ? JSON.parse(raw) : { text: raw, base: null }); } catch { draft = null; }
   if (draft && draft.text !== d.text) { ta.value = draft.text; stale = path && String(draft.base) !== String(d.mtime); }
   else { draft = null; ta.value = d.text; }
-  const proj = P;
+  // The saved revision is used only for an explicit replacement. Keep the draft's original
+  // base on disk until that save succeeds, even after choosing Keep mine.
+  let draftBase = stale ? draft.base : base;
   const preview = h("article", { class: "doc md md-preview", "aria-label": "Preview" });
   const status = h("span", { class: "ed-status" });
   const banner = h("div", { class: "ed-banner", hidden: true });
@@ -1506,7 +1659,7 @@ async function viewEdit(path) {
   const upd = (e) => {
     cancelAnimationFrame(raf);
     raf = requestAnimationFrame(() => { preview.innerHTML = md(ta.value); showStatus(); });
-    if (dirty()) localStorage.setItem(draftKey(path), JSON.stringify({ text: ta.value, base })); else localStorage.removeItem(draftKey(path));
+    if (dirty()) localStorage.setItem(key, JSON.stringify({ text: ta.value, base: draftBase })); else localStorage.removeItem(key);
     clearTimeout(autoT);
     if (e && auto() && dirty()) autoT = setTimeout(() => save(true), 1500);   // only after real typing
   };
@@ -1515,7 +1668,7 @@ async function viewEdit(path) {
     banner.replaceChildren(h("span", {}, stale
       ? "Your unsaved draft from last time is back, but someone changed this doc since. Autosave is paused: check it, then Save (⌘S) to use your draft."
       : "Your unsaved draft from last time is back."),
-      h("button", { class: "btn", onclick: () => { ta.value = d.text; savedText = d.text; stale = false; localStorage.removeItem(draftKey(path)); banner.hidden = true; upd(); } }, "Throw the draft away"),
+      h("button", { class: "btn", onclick: () => { ta.value = d.text; savedText = d.text; draftBase = base; stale = false; localStorage.removeItem(key); banner.hidden = true; upd(); } }, "Throw the draft away"),
       h("button", { class: "btn", onclick: () => { banner.hidden = true; } }, "Keep it"));
     banner.hidden = false;
   }
@@ -1533,17 +1686,21 @@ async function viewEdit(path) {
   const save = async (quiet) => {
     if (P !== proj || !document.body.contains(ta)) { clearTimeout(autoT); return false; }   // editor closed or project changed
     if (quiet === true ? !dirty() || saving || !auto() : needName()) return false;
-    if (saving) return false;
+    if (saving || (stale && quiet === undefined)) return false;   // Ask AI cannot approve replacing a newer doc
     const p = path || pathIn.value.trim(), sent = ta.value;
     saving = true; showStatus();
     try {
-      const r = G ? await api("/api/guide", { text: sent, base_mtime: base }) : await api("/api/doc", { path: p, text: sent, base_mtime: base });
-      base = r.mtime; stale = false;
-      if (ta.value === sent) { savedText = r.text; if (ta.value !== r.text) ta.value = r.text; localStorage.removeItem(draftKey(path)); }
-      else savedText = sent === r.text ? r.text : savedText;   // they kept typing: the rest goes in the next save
+      const stored = localStorage.getItem(key);
+      const r = await api(G ? "/api/guide" : "/api/doc", { ...(G ? {} : { path: p }), text: sent, base_mtime: base }, proj);
+      draftBase = base = r.mtime; stale = false; savedText = r.text;
+      if (ta.value === sent) {
+        ta.value = r.text;
+        if (localStorage.getItem(key) === stored) localStorage.removeItem(key);
+      } else if (ta.isConnected) upd();   // the rest goes in the next save
+      if (!current() || !ta.isConnected) return true;
       saving = false; banner.hidden = true; showStatus(); if (quiet !== true) toast("Saved");
       if (dirty() && auto()) { clearTimeout(autoT); autoT = setTimeout(() => save(true), 1500); }
-      if (!path) { editing = false; S = await loadState(); location.hash = R("edit/" + p); }
+      if (!path && await reloadState() && current()) { editing = false; location.hash = R("edit/" + p, proj); }
       return true;
     } catch (e) {
       saving = false; showStatus();
@@ -1555,7 +1712,7 @@ async function viewEdit(path) {
   edState.save = save; edState.path = path; edState.dirty = dirty;
   ta.addEventListener("keydown", e => {
     const mod = e.metaKey || e.ctrlKey;
-    if (mod && e.key === "s") { e.preventDefault(); save(); }
+    if (mod && e.key === "s") { e.preventDefault(); save(e); }
     else if (mod && e.key === "b") { e.preventDefault(); wrap(ta, "**", "**", "bold"); }
     else if (mod && e.key === "i") { e.preventDefault(); wrap(ta, "*", "*", "italic"); }
     else if (mod && e.key === "k") { e.preventDefault(); e.stopPropagation(); wrap(ta, "[", "](https://)", "link text"); }
@@ -1572,9 +1729,9 @@ async function viewEdit(path) {
   async function checkRemote(force) {
     if (!path || !document.body.contains(ta)) return;
     const r = await load().catch(() => null);
-    if (!r || r.mtime === base) return;
+    if (!ta.isConnected || !r || saving || r.mtime === base) return;
     if (!dirty() && !force) {
-      const at = ta.selectionStart; ta.value = r.text; savedText = r.text; base = r.mtime; ta.setSelectionRange(at, at); upd();
+      const at = ta.selectionStart; ta.value = r.text; savedText = r.text; draftBase = base = r.mtime; ta.setSelectionRange(at, at); upd();
       toast("Updated with the latest changes"); flash(preview); return;
     }
     theirs = r; stale = true; clearTimeout(autoT); showStatus();   // no autosave until they choose
@@ -1587,9 +1744,9 @@ async function viewEdit(path) {
     banner.replaceChildren(h("span", {}, "Someone changed this doc while you were editing. Autosave is paused until you choose."), peekBtn,
       h("button", { class: "btn", onclick: () => {
         const mine = ta.value;
-        localStorage.setItem(`multaqa-replaced:${P}:${path}`, mine);   // your text isn't thrown away
+        localStorage.setItem(`multaqa-replaced:${proj}:${path}`, mine);   // your text isn't thrown away
         navigator.clipboard?.writeText(mine).catch(() => {});
-        ta.value = theirs.text; savedText = theirs.text; base = theirs.mtime; stale = false; banner.hidden = true; upd(); flash(preview);
+        ta.value = theirs.text; savedText = theirs.text; draftBase = base = theirs.mtime; stale = false; banner.hidden = true; upd(); flash(preview);
         toast("Now showing their version. Your text is copied, so you can paste parts of it back.");
       } }, "Use theirs"),
       h("button", { class: "btn", onclick: () => {
@@ -1618,7 +1775,8 @@ async function viewEdit(path) {
     if (dirty() && auto()) { clearTimeout(autoT); if (!(await save(true)) && dirty() && !confirmLeave()) return; }   // autosave on: save, then close
     else if (dirty() && !confirm("Close and throw away your unsaved changes? They aren't saved anywhere.")) return;
     clearTimeout(autoT);
-    editing = false; localStorage.removeItem(draftKey(path)); location.hash = G ? R("home") : path ? R("doc/" + path) : R("home");
+    if (!current()) return;
+    editing = false; localStorage.removeItem(key); location.hash = G ? R("home") : path ? R("doc/" + path) : R("home");
   };
   frame(G ? "AI guide" : path ? (S.docs.find(x => x.path === path)?.title || path) : "New doc",
     G ? "CLAUDE.md: what every AI reads first in this project. Keep it short." : path ? "docs/" + path : "Write in Markdown; the page shows beside it",
@@ -1637,7 +1795,9 @@ function flash(el) { el.classList.remove("flash"); void el.offsetWidth; el.class
 window.addEventListener("beforeunload", e => { if (editing && edState.dirty && edState.dirty()) { e.preventDefault(); e.returnValue = ""; } });
 
 async function viewHistory(name) {
+  const current = viewGuard();
   const d = await api("/api/history?name=" + encodeURIComponent(name));
+  if (!current()) return;
   frame("Chat with Claude", name.replace(/\.md$/, ""), scroll(page("", h("article", { class: "doc md", html: md(d.text) }))));
 }
 
@@ -1653,27 +1813,28 @@ function snippet(text, q) {
   return (s ? "…" : "") + text.slice(s, s + 220).replace(/\s+/g, " ") + (text.length > s + 220 ? "…" : "");
 }
 async function viewSearch(q, all) {
+  const current = viewGuard();
   q = q.trim();
   const scope = all ? "all projects" : S.project.name;
   frame("Search", `Searching ${scope}…`, scroll(page("", h("p", { class: "muted pad" }, h("span", { class: "shimmer" }, "Searching…")))));
   // one request: the server searches messages, TODO, docs, calendar and whiteboards (Arabic marks ignored)
   const hits = q ? await api(`/api/search?q=${encodeURIComponent(q)}&n=60` + (all ? "&p=*" : "")).catch(() => []) : [];
+  if (!current()) return;
   const where = x => {
     if (all) {   // links into the hit's own project
-      const keep = P; P = x.project;
-      try { const w = whereIn(x); return { ...w, kind: (S.projects.find(p => p.slug === x.project)?.name || x.project) + " · " + w.kind }; }
-      finally { P = keep; }
+      const w = whereIn(x, x.project);
+      return { ...w, kind: (S.projects.find(p => p.slug === x.project)?.name || x.project) + " · " + w.kind };
     }
     return whereIn(x);
   };
-  const whereIn = x => {
+  const whereIn = (x, project = P) => {
     const ch = (x.where.match(/^#([^ ]+)/) || [])[1];
-    if (x.kind === "message") return { kind: "#" + (x.channel || ch), href: x.id != null ? RQ("m=" + x.id, "c/" + (x.channel || ch)) : R("c/" + (x.channel || ch)) };
-    if (x.kind === "todo") return { kind: "TODO", href: RQ("t=" + x.where, "todo") };
-    if (x.kind === "doc") return { kind: "Doc", href: R("doc/" + x.where) };
-    if (x.kind === "event") return { kind: "Calendar", href: R("cal") };
+    if (x.kind === "message") return { kind: "#" + (x.channel || ch), href: x.id != null ? RQ("m=" + x.id, "c/" + (x.channel || ch), project) : R("c/" + (x.channel || ch), project) };
+    if (x.kind === "todo") return { kind: "TODO", href: RQ("t=" + x.where, "todo", project) };
+    if (x.kind === "doc") return { kind: "Doc", href: R("doc/" + x.where, project) };
+    if (x.kind === "event") return { kind: "Calendar", href: R("cal", project) };
     const b = x.where.split(" ")[0];
-    return { kind: "Whiteboard", href: b === P ? R("board") : R("board/" + b) };
+    return { kind: "Whiteboard", href: b === project ? R("board", project) : R("board/" + b, project) };
   };
   const found = hits.map(x => ({ ...where(x), by: x.at ? dayLabel(day(x.at)) : "", text: x.snippet }));
   const body = scroll(page("", found.length ? h("ul", { class: "results" }, found.map(f => h("li", {}, h("a", { href: f.href },
@@ -1766,13 +1927,16 @@ function colorMenu() {
 
 // ---------- refresh ----------
 async function refresh(force) {
+  if (location.hash !== shownView || boardHolds) return;
+  const current = viewGuard();
   if (LIVE && !force) {
     const v = await api("/api/version").catch(() => null);
-    if (!v || v.version === S.version) return;
-    // someone is typing (or editing a doc): update the sidebar counts now, the page when they leave the field
-    if (editing || typingNow()) { S = await loadState(); drawNav(); drawRail(); if (!editing || !parseHash().view.startsWith("edit")) pendingRender = true; return; }
+    if (!current() || !v || v.version === S.version) return;
   }
-  S = await loadState();
+  if (!(await reloadState()) || !current()) return;
+  if (editingDoc() || (!force && (editing || typingNow()))) {
+    drawNav(); drawRail(); pendingRender = !editingDoc(); return;
+  }
   await render();
 }
 
@@ -1809,10 +1973,12 @@ async function init() {
   }
   const projects = await api("/api/projects");
   const fromHash = parseHash().slug;
-  P = projects.some(p => p.slug === fromHash) ? fromHash
+  const initial = projects.some(p => p.slug === fromHash) ? fromHash
     : projects.some(p => p.slug === localStorage.getItem("multaqa-project")) ? localStorage.getItem("multaqa-project") : (projects[0] || { slug: "" }).slug;
   if (fromHash && !projects.some(p => p.slug === fromHash) && !["new-project", "spaces"].includes(parseHash().view)) history.replaceState(null, "", location.pathname + location.search + "#/");   // unknown project: home
 
+  S = initial ? await loadState(initial) : emptyState(projects);
+  P = initial;
   $("#me").value = localStorage.getItem("multaqa-me") || "";
   $("#me").addEventListener("change", () => { localStorage.setItem("multaqa-me", me()); render(); });
   $("#q").addEventListener("keydown", e => { if (e.key === "Enter") location.hash = atHome() ? "#/search-all/" + encodeURIComponent($("#q").value) : R("search/" + encodeURIComponent($("#q").value)); });
@@ -1844,12 +2010,9 @@ async function init() {
     }
     viewBoard.came = !!(e.oldURL && e.oldURL.includes("#/"));   // came from another page of Multaqa: Close goes back to it
     edState.flush?.();   // leaving the editor by any link: send the pending autosave first
-    editing = false; replyTo = null;
     if (location.search) history.replaceState(null, "", location.pathname + location.hash);
     render();
-    if (document.body.classList.contains("ai-open")) drawAI();   // the AI follows the page you're on
   });
-  S = await loadState();
   $("#ai-btn").hidden = atHome() || !aiOn();
   if (LIVE) { drawAbout(); setInterval(drawAbout, 60 * 1000); }
   await render();
@@ -2005,6 +2168,7 @@ function aiParts(it) {   // older saved answers kept steps and texts apart
   return [...(it.steps || []).map(s => ({ k: "s", ...s })), ...(it.texts || []).map(t => ({ k: "t", text: t }))];
 }
 function aiMsg(it, live, last, prev) {
+  const proj = P;
   if (it.role === "user") return h("div", { class: "ai-u" },
     it.images?.length ? h("div", { class: "ai-imgs" }, it.images.map(n => h("a", { href: fileUrl(n), target: "_blank", rel: "noopener", title: "Open full size" },
       h("img", { src: fileUrl(n), alt: "Attached picture", loading: "lazy" })))) : null,
@@ -2038,7 +2202,7 @@ function aiMsg(it, live, last, prev) {
       const b = e.currentTarget;
       navigator.clipboard?.writeText(text).then(() => { b.innerHTML = ICON.check; b.title = "Copied"; setTimeout(() => { b.innerHTML = ICON.copy; b.title = "Copy"; }, 1500); });
     }) : null,
-    last && prev ? iconBtn("again", it.error ? "Try again" : "Ask again", () => aiSend(prev.text, prev.images)) : null,
+    last && prev ? iconBtn("again", it.error ? "Try again" : "Ask again", () => aiSend(prev.text, prev.images, proj)) : null,
     it.seconds ? h("span", { class: "ai-time", title: "Time for this answer" }, `${it.seconds} s`) : null) : null;
   return h("div", { class: "ai-a" + (live ? " live" : "") },
     ...out,
@@ -2051,10 +2215,10 @@ function aiMsg(it, live, last, prev) {
 
 function drawAI() {
   if (DEMO_AI) return drawDemoAI();
-  const el = aiPanel(), c = aiConv(), here = aiHere();
+  const el = aiPanel(), c = aiConv(), here = aiHere(), proj = P;
   // keep what they're typing, focus and reading position across redraws while an answer streams in
   const old = $("#ai-in"), oldLog = el.querySelector(".ai-log");
-  const keep = old ? { v: old.value, focus: document.activeElement === old, a: old.selectionStart, b: old.selectionEnd } : null;
+  const keep = old && old.dataset.project === P ? { v: old.value, focus: document.activeElement === old, a: old.selectionStart, b: old.selectionEnd } : null;
   const pinned = !oldLog || oldLog.scrollHeight - oldLog.scrollTop - oldLog.clientHeight < 80;
   const top = oldLog?.scrollTop || 0;
   const log = h("div", { class: "ai-log", role: "log", "aria-label": "Conversation with the AI" });
@@ -2066,20 +2230,20 @@ function drawAI() {
       h("div", { class: "ai-chips" }, (AI_SUGGEST[here.kind] || AI_SUGGEST.project).map(t =>
         h("button", { type: "button", class: "ai-chip", onclick: () => openAI(t) }, t)))));
   } else c.items.forEach((it, k) => log.append(aiMsg(it, AI.busy && k === c.items.length - 1, k === c.items.length - 1, c.items[k - 1])));
-  const inp = h("textarea", { id: "ai-in", rows: 1, placeholder: AI.busy ? "Working…" : "Ask or tell the AI what to change", "aria-label": "Message to the AI", dir: "auto",
+  const inp = h("textarea", { id: "ai-in", "data-project": P, rows: 1, placeholder: AI.busy ? "Working…" : "Ask or tell the AI what to change", "aria-label": "Message to the AI", dir: "auto",
     title: coarse.matches ? "" : "Enter sends · Shift+Enter makes a new line" });
   inp.addEventListener("input", () => { inp.style.height = "auto"; inp.style.height = Math.min(160, inp.scrollHeight) + "px"; });
   if (keep) inp.value = keep.v;
   inp.addEventListener("keydown", e => {
     // on a phone Return is a new line (Send is the button); on a computer Enter sends
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !coarse.matches) { e.preventDefault(); aiSend(inp.value); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !coarse.matches) { e.preventDefault(); aiSend(inp.value, null, proj); }
     if (e.key === "ArrowUp" && !inp.value) {   // bring back the last question
       const lastQ = [...c.items].reverse().find(x => x.role === "user" && x.text);
       if (lastQ) { e.preventDefault(); inp.value = lastQ.text; }
     }
     if (e.key === "Escape") closeAI();
   });
-  inp.addEventListener("paste", e => { const f = [...(e.clipboardData?.files || [])].filter(x => x.type.startsWith("image/")); if (f.length) { e.preventDefault(); aiAttach(f); } });
+  inp.addEventListener("paste", e => { const f = [...(e.clipboardData?.files || [])].filter(x => x.type.startsWith("image/")); if (f.length) { e.preventDefault(); aiAttach(f, proj); } });
   const thumbs = h("div", { class: "ai-pending" }, AI.pending.map((n, k) => h("span", { class: "thumb" },
     h("img", { src: fileUrl(n), alt: "" }), h("button", { type: "button", "aria-label": "Remove picture", onclick: () => { AI.pending.splice(k, 1); drawAI(); } }, "×"))));
   const model = h("select", { class: "ai-model", "aria-label": "AI model", title: "Sonnet answers fast; Opus thinks harder (slower)", disabled: AI.busy,
@@ -2090,15 +2254,15 @@ function drawAI() {
     h("div", { class: "ai-box-row" },
       iconBtn("plus", "Attach a picture", () => {
         const f = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp", multiple: true });
-        f.addEventListener("change", () => aiAttach([...f.files])); f.click();
+        f.addEventListener("change", () => aiAttach([...f.files], proj)); f.click();
       }, "round", { disabled: AI.busy }),
       model,
       h("span", { class: "ai-hint" }, coarse.matches ? "" : "Enter sends · Shift+Enter new line"),
       AI.busy ? iconBtn("stop", "Stop", () => AI.ctl?.abort(), "send stop")
-        : iconBtn("up", "Send", () => aiSend(inp.value), "send")));
+        : iconBtn("up", "Send", () => aiSend(inp.value, null, proj), "send")));
   box.addEventListener("dragover", e => { e.preventDefault(); box.classList.add("drop"); });
   box.addEventListener("dragleave", () => box.classList.remove("drop"));
-  box.addEventListener("drop", e => { e.preventDefault(); box.classList.remove("drop"); aiAttach([...e.dataTransfer.files].filter(x => x.type.startsWith("image/"))); });
+  box.addEventListener("drop", e => { e.preventDefault(); box.classList.remove("drop"); aiAttach([...e.dataTransfer.files].filter(x => x.type.startsWith("image/")), proj); });
   const latest = h("button", { type: "button", class: "ai-latest", hidden: true, "aria-label": "Go to the latest", title: "Latest", html: ICON.down,
     onclick: () => { log.scrollTo({ top: log.scrollHeight, behavior: "smooth" }); } });
   el.replaceChildren(
@@ -2118,7 +2282,8 @@ function drawAI() {
   if (keep) { inp.dispatchEvent(new Event("input")); if (keep.focus) { inp.focus(); inp.setSelectionRange(keep.a, keep.b); } }
 }
 
-async function aiAttach(files) {
+async function aiAttach(files, proj = P) {
+  if (proj !== P) return;
   const imgs = files.filter(f => f.type.startsWith("image/"));
   if (imgs.length < files.length) toast("Only pictures can go to the AI (png, jpg, gif, webp).");
   if (!imgs.length || needName()) return;
@@ -2126,15 +2291,15 @@ async function aiAttach(files) {
   if (imgs.length > room) toast(room ? `Up to 4 pictures per message: the first ${room} are added.` : "Up to 4 pictures per message.");
   if (!localStorage.getItem("multaqa-ai-pics-told")) { toast("Pictures you give the AI are saved in this project's Files, so the team can see them too."); localStorage.setItem("multaqa-ai-pics-told", "1"); }
   files = imgs;
-  const proj = P;
   for (const f of files.slice(0, room)) {
     if (f.size > 5e6) { toast(f.name + " is over 5 MB"); continue; }
-    try { const r = await uploadOne(f, proj); if (r.kind === "image") AI.pending.push(r.name); } catch (e) { toast(e.message); }
+    try { const r = await uploadOne(f, proj); if (P === proj && r.kind === "image") AI.pending.push(r.name); } catch (e) { toast(e.message); }
   }
-  S = await loadState(); drawNav(); drawAI();
+  if (P === proj && await reloadState()) { drawNav(); drawAI(); }
 }
 
-async function aiSend(text, again) {
+async function aiSend(text, again, proj = P) {
+  if (P !== proj || parseHash().slug !== proj) return;
   if (!LIVE) { toast(READ_ONLY); return; }
   text = String(text || "").trim();
   if (again) AI.pending = [...again];
@@ -2143,7 +2308,8 @@ async function aiSend(text, again) {
     if (!(await edState.save())) { toast("Your doc couldn't be saved, so the message wasn't sent. Check the note above the editor.", true); return; }
     toast("Saved your doc first, so the AI sees your latest text");
   }
-  const key = aiKey(), proj = P, c = aiConv(), images = AI.pending.splice(0);   // this run belongs to this project
+  if (P !== proj || parseHash().slug !== proj) return;
+  const key = aiKey(), c = aiConv(), images = AI.pending.splice(0);   // this run belongs to this project
   c.items.push({ role: "user", text, images });
   const it = { role: "ai", parts: [] };
   let open = null;   // the text part being written
@@ -2198,8 +2364,8 @@ async function aiSend(text, again) {
   AI.busy = false; AI.ctl = null;
   AI.said = it.error ? "The AI stopped: " + it.error : "The AI answered.";
   redraw(true);
-  if (changed) {
-    S = await loadState(); drawNav();
+  if (changed && P === proj && await reloadState()) {
+    drawNav();
     if (editing && edState.check) edState.check(false); else if (!editing) render();
   }
 }
@@ -2406,7 +2572,7 @@ function drawDemoAI() {
     h("p", {}, "Pick a question below. Each answer is put together from this project's channels, TODO list, calendar, docs and whiteboard.")));
   for (const it of conv) log.append(daiUser(it), daiAnswerEl(it));
   const chips = daiPresets(D).map(p => h("button", { type: "button", class: "ai-chip", onclick: () => { if (!DAI.busy) daiAsk(p.label, p.run); } }, p.label));
-  const inp = h("textarea", { id: "ai-in", rows: 1, placeholder: "Pick a question above", "aria-label": "Type a question (the demo only answers the questions above)", dir: "auto" });
+  const inp = h("textarea", { id: "ai-in", "data-project": P, rows: 1, placeholder: "Pick a question above", "aria-label": "Type a question (the demo only answers the questions above)", dir: "auto" });
   inp.addEventListener("input", () => { inp.style.height = "auto"; inp.style.height = Math.min(160, inp.scrollHeight) + "px"; });
   inp.addEventListener("keydown", e => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !coarse.matches) { e.preventDefault(); daiFree(inp.value); }

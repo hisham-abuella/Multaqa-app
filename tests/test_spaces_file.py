@@ -142,12 +142,32 @@ class SpacesFile(unittest.TestCase):
                 self.tmp / "nope.json")
         self.assertEqual(r.stdout.strip(), "refused", r.stderr)
 
+    def test_phone_summary_does_not_publish_other_logins(self):
+        self.write([{"id": "main", "path": str(self.repo), "phone": ["one@example.com", "two@example.com"]}])
+        r = run(f"""
+            import sys, types
+            sys.path.insert(0, {str(ROOT)!r})
+            import server, hub
+            handler = object.__new__(server.Handler)
+            handler.server = types.SimpleNamespace(via_ts=True, ts_owner="one@example.com")
+            handler.headers = {{"Tailscale-User-Login": "two@example.com"}}
+            sp = hub.get_space("main")
+            print(handler.visible(sp), handler.space_info(sp)["phone_access"])
+            handler.server.via_ts = False
+            print(handler.space_info(sp)["phone_access"])
+        """, self.file)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        phone, desktop = r.stdout.splitlines()
+        self.assertEqual(phone, "True Selected phone users")
+        self.assertIn("one@example.com", desktop)
+        self.assertIn("two@example.com", desktop)
+
     def test_register_keeps_entries_with_missing_folders(self):
         gone = self.tmp / "gone"
         self.write([{"id": "main", "path": str(self.repo)}, {"id": "old", "path": str(gone), "phone": ["a@example.com"]}])
         r = run(f"import hub; hub._register_space('two', {str(self.tmp)!r}, 'Two')", self.file)
         ids = [(e["id"], e.get("phone")) for e in json.loads(self.file.read_text())]
-        self.assertEqual(ids, [("main", None), ("old", ["a@example.com"]), ("two", None)], r.stderr)
+        self.assertEqual(ids, [("main", None), ("old", ["a@example.com"]), ("two", [])], r.stderr)
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

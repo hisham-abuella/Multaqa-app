@@ -11,12 +11,15 @@ look at: `python3 tools/make-demo.py ../Multaqa-demo` (a community garden and a 
 without it, the one data folder above is the only space). Each space is a private GitHub repo (or a folder that
 stays on that computer) with its own projects; who can see a project is who can read its space's repo on GitHub.
 Saves, Sync and the write lock work per space; project ids are unique across spaces. `hub.spaces()`,
-`Project.space`, `hub.add_space(kind, name, url)`; the Spaces page is `#/spaces`; Ask AI has `list_spaces`.
+`Project.space`, `hub.add_space(kind, name, url, owner=login)`; the Spaces page is `#/spaces`; Ask AI has `list_spaces`.
 Moving a project to another space does not remove it from the old repo's history: to make a project private,
 create it in a private space from the start.
-From a phone (Tailscale), a space that stays on the computer opens only for the owner (the first
-`--tailscale-allow` login); a shared space opens for every allowed login. To choose, give the space a
-`"phone": ["login", ...]` list in `local/spaces.json`. Sync refuses incoming Git rule files (`.gitattributes`,
+New spaces added in Multaqa, including cloned and new GitHub repos, get an explicit
+`"phone": ["owner-login"]` in `local/spaces.json`. The owner is the first `--tailscale-allow` login.
+With no owner configured, the list starts empty (all phones blocked). To opt in, list each desired
+login there and on the host allow list. Keep existing entries intact. Without a list, shared spaces
+still open for all allowed logins and computer-only spaces for the owner. GitHub access is separate.
+Sync refuses incoming Git rule files (`.gitattributes`,
 `.gitignore`, `.gitmodules`) and files over the size limits, and never pushes to a repo that has become public.
 `tools/build-site.py` (a static export) exports only the spaces named with `--space`.
 
@@ -91,7 +94,9 @@ the files directly (keep the JSON valid; run `python3 tools/make-ics.py` after a
 
 If your user has added the Multaqa MCP server (`tools/mcp_server.py`, see the README), use its tools
 instead: they do the same, with no delete tools (document rewrites can remove text, and Git keeps every
-version). MCP clients should call `read_project_guide` before making bigger changes. Don't delete messages,
+version). MCP clients should call `read_project_guide` before making bigger changes.
+For replacements and item edits, pass the original read's `rev` as `base`, or use the whiteboard
+item's `expect` values for every changed field. After a conflict, read again and reconcile changes. Don't delete messages,
 items, events, docs or whiteboard elements by editing files either, unless your own user asks.
 
 ### Edits over the HTTP API

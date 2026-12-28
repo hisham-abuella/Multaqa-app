@@ -1046,6 +1046,65 @@ async function runPass(label, cdp, opts, stack) {
       await waitMainContains(p, tok);
     });
 
+    await check(`${label}: typing and formatting during a send keep the next draft`, async () => {
+      const sent = `delayed-${stamp}`;
+      await p.evalJS(`(() => {
+        const real = window.fetch;
+        window.fetch = (url, options) => {
+          if (!String(url).includes("/api/channel/") || !options?.body) return real(url, options);
+          window.fetch = real;
+          return new Promise(resolve => { window.finishPost = () => resolve(real(url, options)); });
+        };
+        const ta = document.querySelector("#composer textarea");
+        ta.value = ${q(sent)}; ta.dispatchEvent(new Event("input"));
+        document.querySelector("#composer .send").click();
+        ta.value = "التالي"; ta.dispatchEvent(new Event("input")); ta.select();
+        document.querySelector('#composer [title="Bold"]').click();
+        window.finishPost();
+      })()`);
+      await waitMainContains(p, sent);
+      assert(await p.evalJS(`localStorage.getItem("multaqa-msg:alpha:general") === "**التالي**" &&
+        document.querySelector("#composer textarea").value === "**التالي**"`), "next draft lost");
+      await p.evalJS(`(() => { const ta = document.querySelector("#composer textarea"); ta.value = ""; ta.dispatchEvent(new Event("input")); })()`);
+    });
+
+    await check(`${label}: delayed and failed project switches never retarget a composer`, async () => {
+      await p.evalJS(`(() => {
+        const real = window.fetch;
+        window.fetch = (url, options) => {
+          if (String(url).includes("/api/state?p=beta")) {
+            return new Promise((resolve, reject) => { window.finishSwitch = fail => {
+              window.fetch = real; delete window.finishSwitch;
+              if (fail) reject(new Error("test load failed")); else resolve(real(url, options));
+            }; });
+          }
+          if (String(url).includes("/api/channel/") && options?.body) {
+            window.postTarget = url;
+            return Promise.resolve(new Response("{}"));
+          }
+          return real(url, options);
+        };
+      })()`);
+      await go(p, "#/beta/home", "!!window.finishSwitch");
+      await p.evalJS(`(() => { const ta = document.querySelector("#composer textarea");
+        ta.value = "original project"; ta.dispatchEvent(new Event("input")); document.querySelector("#composer .send").click();
+      })()`);
+      assert(await p.evalJS(`P === "alpha" && S.project.slug === P && window.postTarget.endsWith("?p=alpha")`), "composer retargeted");
+      await go(p, "#/alpha/todo", '!!document.querySelector(".task")');
+      await p.evalJS("window.finishSwitch(false)");
+      await sleep(300);
+      assert(await p.evalJS('P === "alpha" && !!document.querySelector(".task")'), "late view replaced TODO");
+      await p.evalJS(`(() => {
+        const real = window.fetch;
+        window.fetch = (u, o) => {
+          if (!String(u).includes("/api/state?p=beta")) return real(u, o);
+          window.fetch = real; return Promise.reject(new Error("test load failed"));
+        };
+      })()`);
+      await go(p, "#/beta/home", 'location.hash === "#/alpha/home" && P === "alpha" && S.project.slug === P');
+      await go(p, "#/alpha/c/general", '!!document.querySelector("#composer")');
+    });
+
     const replyTo = async (needle, tok) => {
       const idx = await p.evalJS(`[...document.querySelectorAll(".msg")].findIndex(m => m.innerText.includes(${q(needle)}))`);
       assert(idx >= 0, `no message with ${needle}`);
@@ -1122,6 +1181,7 @@ async function runPass(label, cdp, opts, stack) {
       })()`);
       await waitFor(() => p.evalJS(`document.querySelector("#composer textarea").value.includes("](file:")`), { msg: "the link to the uploaded file was not inserted" });
       const val = await p.evalJS(`document.querySelector("#composer textarea").value`);
+      assert(await p.evalJS(`localStorage.getItem("multaqa-msg:alpha:general")`) === val, "attachment missing from draft");
       uploaded = (val.match(/\(file:([^)]+)\)/) || [])[1];
       assert(uploaded && uploaded.endsWith(`upload-${stamp}.txt`), `link: ${val}`);
       await p.evalJS(`(() => { const ta = document.querySelector("#composer textarea"); ta.value = ""; ta.dispatchEvent(new Event("input")); })()`);
@@ -1408,6 +1468,39 @@ async function runPass(label, cdp, opts, stack) {
       await waitFor(() => p.evalJS(`(() => { const b = document.querySelector(".ed-banner"); return b && !b.hidden && /Someone changed this doc/.test(b.innerText); })()`), { msg: "conflict banner did not appear" });
     };
 
+    await check(`${label}: reopening a stale draft twice keeps its original base`, async () => {
+      const key = "multaqa-draft:alpha:notes/conflict.md";
+      await go(p, "#/alpha/home", '!!document.querySelector(".overview")');
+      await p.evalJS(`localStorage.setItem(${q(key)}, JSON.stringify({text:"Old draft", base:"123"}))`);
+      for (let i = 0; i < 2; i++) {
+        await go(p, "#/alpha/edit/notes/conflict.md", '!!document.querySelector(".md-src")');
+        await p.evalJS(`(() => { const t = document.querySelector(".md-src"); t.value += "!"; t.dispatchEvent(new Event("input")); })()`);
+        assert(await p.evalJS(`JSON.parse(localStorage.getItem(${q(key)})).base === "123" &&
+          /paused/.test(document.querySelector(".ed-banner").textContent)`), "stale draft became current");
+        await go(p, "#/alpha/home", '!!document.querySelector(".overview")');
+      }
+      await p.evalJS(`localStorage.removeItem(${q(key)})`);
+    });
+
+    await check(`${label}: late autosave cannot clear another project's draft`, async () => {
+      await go(p, "#/alpha/edit/notes/plan.md", '!!document.querySelector(".md-src")');
+      await p.evalJS(`(() => {
+        localStorage.removeItem("multaqa-autosave");
+        localStorage.setItem("multaqa-draft:beta:notes/plan.md", "Beta draft");
+        const real = window.fetch;
+        window.fetch = (u, o) => {
+          if (!String(u).startsWith("/api/doc?") || !o?.body) return real(u, o);
+          window.fetch = real;
+          return new Promise(resolve => { window.finishDoc = () => resolve(real(u, o)); });
+        };
+        const ta = document.querySelector(".md-src"); ta.value += "More"; ta.dispatchEvent(new Event("input"));
+      })()`);
+      await go(p, "#/beta/home", 'P === "beta" && !!window.finishDoc');
+      await p.evalJS("window.finishDoc()");
+      await waitFor(() => p.evalJS('!localStorage.getItem("multaqa-draft:alpha:notes/plan.md")'));
+      assert(await p.evalJS('localStorage.getItem("multaqa-draft:beta:notes/plan.md") === "Beta draft"'), "deleted Beta draft");
+    });
+
     await check(`${label}: docs conflict, Use theirs keeps my text on this device`, async () => {
       await openConflictDoc("My local edit one\n", "# Conflict doc\n\nTheir edit one.\n");
       await p.evalJS(`[...document.querySelectorAll(".ed-banner button")].find(b => b.textContent === "See their version").click()`);
@@ -1587,6 +1680,30 @@ async function runPass(label, cdp, opts, stack) {
         window.fetch = (u, o) => { if (String(u).includes("/api/batch")) { window.__sent.push(o && o.body); if (window.__fail === "bad") return Promise.resolve(new Response(JSON.stringify({ error: "no such element (test)" }), { status: 400, headers: { "Content-Type": "application/json" } })); if (window.__fail) return Promise.reject(new Error("offline (test)")); } return window.__realFetch(u, o); }; }
       window.__fail = ${JSON.stringify(on)};
     })()`);
+    await check(`${label}: rejected multi-item undo and redo keep history and teammate changes`, async () => {
+      const a = `ua-${label}`, b = `ub-${label}`;
+      await boardOps(stack, [a, b].map(id => ({ op: "add", element: sticky(id, "start") })));
+      await openBoard(c, a);
+      await p.boardEval(`updateFields([[${q(a)}, {x: 210}], [${q(b)}, {w: 260}]]); settled()`);
+      for (const action of ["undo", "redo"]) {
+        const stackName = action + "Stack";
+        const expected = await p.boardEval(`${stackName}.at(-1).${action === "undo" ? "inverse" : "ops"}[1].expect.w`);
+        const width = expected + 50;
+        await boardOps(stack, [{ op: "update", id: b, set: { w: width } }]);
+        await p.withAllowedNetwork(/status of 409/, async () => {
+          await p.boardEval(`${action}(); settled()`);
+          await waitFor(() => p.boardEval('!!document.querySelector("#conflict")'));
+        });
+        assert(await p.boardEval(`${stackName}.length === 1`), "lost history");
+        assert((await boardElements(stack)).find(e => e.id === b).w === width, "changed teammate width");
+        await p.boardEval('document.querySelector("#conflict .cancel").click()');
+        await boardOps(stack, [{ op: "update", id: b, set: { w: expected } }]);
+        await p.boardEval(`${action}(); settled()`);
+        assert(await p.boardEval(`${stackName}.length === 0`), "history retry failed");
+      }
+      await closeBoard(p);
+    });
+
     await check(`${label}: whiteboard Close retries a save that failed earlier and then reports saved`, async () => {
       const id = `rt-${label}`;
       await boardOps(stack, [{ op: "add", element: sticky(id, "retry original") }]);
@@ -1722,6 +1839,18 @@ async function runPass(label, cdp, opts, stack) {
       assert(rows[1].includes("Just me") && /only on this computer/i.test(rows[1]) && rows[1].includes("secret"), rows[1]);
     });
 
+    await check(`${label}: pasted link selects join and refresh keeps it`, async () => {
+      assert(await p.evalJS(`(() => {
+        const f = document.querySelector(".create-space");
+        if (f.elements.url.required || f.elements.url.getClientRects().length) return false;
+        const dt = new DataTransfer(); dt.setData("text/plain", "github.com/team/repo");
+        f.elements.name.dispatchEvent(new ClipboardEvent("paste", {clipboardData: dt, bubbles:true, cancelable:true}));
+        return f.elements.kind.value === "clone" && f.elements.url.required;
+      })()`), "paste did not select join");
+      await p.evalJS("refresh(true)");
+      assert(await p.evalJS('document.querySelector(".create-space").elements.url.value === "github.com/team/repo" && document.querySelector("[value=clone]").checked'), "lost join mode");
+    });
+
     let scratchId = "";
     await check(`${label}: add a space that stays on this computer`, async () => {
       await clearToast(p);
@@ -1745,6 +1874,10 @@ async function runPass(label, cdp, opts, stack) {
         const f = document.querySelector("form.form-card");
         f.name.value = "Gamma Plan"; f.description.value = "made by the UI test";
         f.space.value = ${q(scratchId)};
+      })()`);
+      await p.evalJS("refresh(true)");
+      await p.evalJS(`(() => {
+        const f = document.querySelector("form.form-card");
         f.requestSubmit();
       })()`);
       await waitFor(() => p.evalJS(`location.hash === "#/gamma-plan/home"`), { msg: "did not open the new project" });
@@ -1778,6 +1911,26 @@ async function runEmptyPass(cdp, stack) {
     p.clearErrors();
     await check("empty: the page says there are no projects yet and offers to create one", async () => {
       await waitFor(() => p.evalJS(`document.querySelector("#main h1")?.textContent.includes("No projects yet") && !!document.querySelector("form.first-project")`), { msg: "empty state missing" });
+    });
+    await check("empty: join asks for a name and keeps errors and progress in the form", async () => {
+      await p.evalJS('document.querySelector(".join-link a").click()');
+      await waitFor(() => p.evalJS('!!document.querySelector(".create-space")'));
+      assert(await p.evalJS(`(() => {
+        const f = document.querySelector(".create-space"), real = window.fetch;
+        if (!f.elements.who.required || !f.elements.url.required || f.elements.kind.value !== "clone") return false;
+        window.fetch = (u, o) => {
+          if (!String(u).startsWith("/api/spaces") || !o?.body) return real(u, o);
+          window.fetch = real;
+          window.joinBody = JSON.parse(o.body);
+          return Promise.resolve(new Response(JSON.stringify({error:"Check access"}), {status:400, headers:{"Content-Type":"application/json"}}));
+        };
+        f.elements.url.value = "github.com/team/notes"; f.elements.who.value = "أمل"; f.elements.name.value = "Team";
+        f.requestSubmit();
+        return f.querySelector("button").disabled && f.querySelector("[role=status]").textContent.includes("cloning");
+      })()`), "missing name, link or progress");
+      await waitFor(() => p.evalJS('document.querySelector(".create-space [role=alert]").textContent === "Check access"'));
+      assert(await p.evalJS('window.joinBody.kind === "clone" && window.joinBody.by === "أمل"'), "wrong join request");
+      await go(p, "#/", '!!document.querySelector("form.first-project") && !!document.querySelector("select[name=space]").value');
     });
     await check("empty: other addresses lead back to the start page", async () => {
       await p.setHash("#/nothing/todo");

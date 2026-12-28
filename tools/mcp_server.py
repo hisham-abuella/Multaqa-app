@@ -122,6 +122,21 @@ def fmt_messages(msgs):
 P = {"type": "string", "description": "Project id, e.g. garden (list_projects shows them). Default: MULTAQA_PROJECT, else the first project."}
 S = lambda d: {"type": "string", "description": d}
 TOOLS = {}
+BASE = S("Copy rev from the last read of this item. Read again after a conflict.")
+
+
+def revision(a, reader):
+    base = a.get("base")
+    if not isinstance(base, str) or not base.strip():
+        raise Fail(f"Call {reader} again and pass its rev as base.")
+    return base
+
+
+def guarded_post(reader, path, body, **kwargs):
+    try:
+        return http("POST", path, body, **kwargs)
+    except Fail as e:
+        raise Fail(f"{e} Call {reader} again and check the latest version before retrying.") from e
 
 
 def tool(name, description, props, required=()):
@@ -161,15 +176,16 @@ def _(a):
       "Read it before bigger work in a project.", {"project": P})
 def _(a):
     g = http("GET", "/api/guide" + qp(a.get("project")))
-    return WARNING + (g.get("text") or "This project has no CLAUDE.md yet.")
+    return WARNING + f"rev: {g['mtime'] or 'missing'}\n" + (g.get("text") or "This project has no CLAUDE.md yet.")
 
 
 @tool("update_project_guide", "Replace the project's CLAUDE.md (the AI guide). Keep it short; only when asked or "
       "when something it says is clearly out of date. The old version stays in Git.",
-      {"project": P, "text": S("the complete new Markdown")}, ["text"])
+      {"project": P, "text": S("the complete new Markdown"), "base": BASE}, ["text", "base"])
 def _(a):
-    g = http("GET", "/api/guide" + qp(a.get("project")))
-    http("POST", "/api/guide" + qp(a.get("project")), {"text": a["text"], "base_mtime": g.get("mtime")})
+    base = revision(a, "read_project_guide")
+    guarded_post("read_project_guide", "/api/guide" + qp(a.get("project")),
+                 {"text": a["text"], "base_mtime": "" if base == "missing" else base})
     return "Updated the project's CLAUDE.md."
 
 
@@ -225,7 +241,7 @@ def _(a):
         if show == "open" and t.get("done") or show == "done" and not t.get("done"):
             continue
         meta = ", ".join(x for x in [t.get("group"), t.get("who"), t.get("ref")] if x)
-        lines.append(f"- [{'x' if t.get('done') else ' '}] {t['id']}: {t['text']}" + (f" ({meta})" if meta else ""))
+        lines.append(f"- [{'x' if t.get('done') else ' '}] {t['id']} (rev: {t['rev']}): {t['text']}" + (f" ({meta})" if meta else ""))
         lines += [f"    {c['at']} {c['by']}: {c['text'][:300]}" for c in t.get("comments", [])[-2:]]
     return WARNING + ("\n".join(lines) or "(nothing)")
 
@@ -240,10 +256,11 @@ def _(a):
 
 @tool("edit_todo", "Change a TODO item's text, who, group or ref (only the fields you give). The old values are kept in a comment.",
       {"project": P, "id": S("item id, e.g. t1"), "text": S("new text"), "who": S("new who"), "group": S("new group or day"),
-       "ref": S("new reference")}, ["id"])
+       "ref": S("new reference"), "base": BASE}, ["id", "base"])
 def _(a):
-    t = http("POST", f"/api/todo/{urllib.parse.quote(a['id'])}/edit" + qp(a.get("project")),
-             {k: a[k] for k in ("text", "who", "group", "ref") if k in a})
+    ch = {k: a[k] for k in ("text", "who", "group", "ref") if k in a}
+    ch["base"] = revision(a, "list_todo")
+    t = guarded_post("list_todo", f"/api/todo/{urllib.parse.quote(a['id'])}/edit" + qp(a.get("project")), ch)
     return f"{t['id']} is now: {t['text']}"
 
 
@@ -264,7 +281,7 @@ def _(a):
 def _(a):
     evs = http("GET", "/api/calendar" + qp(a.get("project")))
     return WARNING + "\n".join(
-        f"- {e['id']}: {e['start']}{' to ' + e['end'] if e.get('end') else ''}"
+        f"- {e['id']} (rev: {e['rev']}): {e['start']}{' to ' + e['end'] if e.get('end') else ''}"
         f"{' ' + e['time'] + ' (' + str(e.get('duration', 60)) + ' min)' if e.get('time') else ''} {e['title']}"
         + "".join(f"; {k}: {e[k]}" for k in ("who", "where", "notes") if e.get(k)) for e in evs) or "(no events)"
 
@@ -291,12 +308,14 @@ def _(a):
 
 @tool("edit_event", "Change an event or meeting (only the fields you give): move it, retitle it, change time, length, who or where.",
       {"project": P, "id": S("event id from list_events"), "start": S("YYYY-MM-DD"), "end": S("YYYY-MM-DD"), "time": S("HH:MM"),
-       "duration_minutes": {"type": "integer"}, "title": S("title"), "who": S("who"), "where": S("where"), "notes": S("notes")}, ["id"])
+       "duration_minutes": {"type": "integer"}, "title": S("title"), "who": S("who"), "where": S("where"), "notes": S("notes"),
+       "base": BASE}, ["id", "base"])
 def _(a):
     ch = {k: a[k] for k in ("start", "end", "time", "title", "who", "where", "notes") if k in a}
     if "duration_minutes" in a:
         ch["duration"] = a["duration_minutes"]
-    e = http("POST", f"/api/calendar/{urllib.parse.quote(a['id'])}/edit" + qp(a.get("project")), ch)
+    ch["base"] = revision(a, "list_events")
+    e = guarded_post("list_events", f"/api/calendar/{urllib.parse.quote(a['id'])}/edit" + qp(a.get("project")), ch)
     return f"{e['id']} changed: {e['start']}{' ' + e['time'] if e.get('time') else ''} {e['title']}"
 
 
@@ -308,7 +327,8 @@ def _(a):
 
 @tool("read_doc", "Read a doc.", {"project": P, "path": S("e.g. team/how-we-work.md")}, ["path"])
 def _(a):
-    return WARNING + http("GET", "/api/doc" + qp(a.get("project"), path=a["path"]))["text"]
+    d = http("GET", "/api/doc" + qp(a.get("project"), path=a["path"]))
+    return WARNING + f"rev: {d['mtime']}\n" + d["text"]
 
 
 @tool("create_doc", "Write a new doc (Markdown). Refuses to replace a doc that exists; use append_to_doc for those.",
@@ -358,12 +378,12 @@ def _(a):
 
 @tool("rewrite_doc", "Replace a whole doc with new text, for when most of it changes. Prefer edit_doc for smaller "
       "changes. The old version stays in the Git history.",
-      {"project": P, "path": S("doc path"), "text": S("the complete new Markdown")}, ["path", "text"])
+      {"project": P, "path": S("doc path"), "text": S("the complete new Markdown"), "base": BASE}, ["path", "text", "base"])
 def _(a):
-    d = http("GET", "/api/doc" + qp(a.get("project"), path=a["path"]))
+    base = revision(a, "read_doc")
     if not a["text"].strip():
         raise Fail("The new text is empty; nothing was changed.")
-    http("POST", "/api/doc" + qp(a.get("project")), {"path": a["path"], "text": a["text"], "base_mtime": d.get("mtime")})
+    guarded_post("read_doc", "/api/doc" + qp(a.get("project")), {"path": a["path"], "text": a["text"], "base_mtime": base})
     return f"Rewrote docs/{a['path']}."
 
 
@@ -373,11 +393,17 @@ def _(a):
     return "\n".join(f"- {b['name']}: {b['title']}" for b in st.get("boards", []))
 
 
-@tool("read_whiteboard", "A whiteboard as text: frames, notes, shapes, arrows, with element ids.",
+BOARD_FIELDS = ("text", "x", "y", "w", "h", "color", "label")
+
+
+@tool("read_whiteboard", "Board with element ids. For edits copy the old values from expect, including null for absent fields.",
       {"project": P, "board": S("board name from list_whiteboards (default: the main board)")})
 def _(a):
     name = board_name(a)
-    return WARNING + http("GET", "/api/board.md?b=" + urllib.parse.quote(name), base=board_base(a.get("project") or resolve_project(None)), raw=True)
+    board = http("GET", "/api/board?b=" + urllib.parse.quote(name), base=board_base(a.get("project") or resolve_project(None)))
+    items = [{**{k: v for k, v in e.items() if k not in BOARD_FIELDS and k != "points"},
+              "expect": {k: e.get(k) for k in BOARD_FIELDS}} for e in board["elements"]]
+    return WARNING + json.dumps({"board": name, "version": board["version"], "elements": items}, ensure_ascii=False)
 
 
 @tool("create_whiteboard", "Make a new whiteboard in a project.", {"project": P, "title": S("its name")}, ["title"])
@@ -412,14 +438,20 @@ def _(a):
 
 @tool("edit_whiteboard_item", "Change a whiteboard item: move it, resize it, recolour it or change its text. Items can't be removed here.",
       {"project": P, "board": S("board name (default: the main board)"), "id": S("item id from read_whiteboard"),
-       "changes": {"type": "object", "description": "fields to set: text, x, y, w, h, color, label"}}, ["id", "changes"])
+       "changes": {"type": "object", "description": "fields to set: text, x, y, w, h, color, label"},
+       "expect": {"type": "object", "description": "Old values of the fields being changed, from read_whiteboard."}},
+      ["id", "changes", "expect"])
 def _(a):
     name = board_name(a)
-    ch = {k: v for k, v in (a.get("changes") or {}).items() if k in ("text", "x", "y", "w", "h", "color", "label")}
+    ch = {k: v for k, v in (a.get("changes") or {}).items() if k in BOARD_FIELDS}
     if not ch or any(v is None for v in ch.values()):
         raise Fail("changes: give fields to set (text, x, y, w, h, color, label); none may be null")
-    http("POST", "/api/batch?b=" + urllib.parse.quote(name), {"ops": [{"op": "update", "id": a["id"], "set": ch}]},
-         base=board_base(a.get("project") or resolve_project(None)))
+    expect = a.get("expect")
+    if not isinstance(expect, dict) or not ch.keys() <= expect.keys():
+        raise Fail("Call read_whiteboard again and pass expect for every field you change.")
+    op = {"op": "update", "id": a["id"], "set": ch, "expect": {k: expect[k] for k in ch}}
+    guarded_post("read_whiteboard", "/api/batch?b=" + urllib.parse.quote(name), {"ops": [op]},
+                 base=board_base(a.get("project") or resolve_project(None)))
     return f"Changed {a['id']} on {name}."
 
 

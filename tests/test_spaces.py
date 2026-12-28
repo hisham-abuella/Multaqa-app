@@ -155,6 +155,12 @@ class Spaces(unittest.TestCase):
         st, sp = self.call("POST", "/api/spaces", {"kind": "local", "name": "Family"})
         self.assertEqual(st, 200, sp)
         self.assertTrue(sp["local_only"])
+        self.assertEqual(sp["phone_access"], "Owner only")
+        self.assertEqual(hub.get_space("family").phone, [OWNER])
+        self.assertNotIn("family", [s["id"] for s in self.phone("/api/spaces", FRIEND)[1]])
+        visible = self.phone("/api/spaces", OWNER)[1]
+        self.assertIn("family", [s["id"] for s in visible])
+        self.assertNotIn(OWNER, json.dumps(visible))
         st, pr = self.call("POST", "/api/projects", {"name": "Trip", "slug": "trip", "space": "family"})
         self.assertEqual(st, 200, pr)
         time.sleep(1.5)   # the whiteboard server restarted with the new space's boards folder

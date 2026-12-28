@@ -279,7 +279,13 @@ ol.timeline { list-style: none; margin: 0; padding: 0; }
 .form-card { display: grid; gap: var(--s4); }
 .form-card label { display: grid; gap: 5px; font-weight: 800; font-size: 14px; }
 .form-card small { font-weight: 600; color: var(--mute); font-size: 13px; }
-.form-actions { display: flex; gap: var(--s2); }
+.form-card [hidden], .create-space p:empty { display: none; }
+.form-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.form-card, .form-card label, .space-kinds, .space-row { min-width: 0; overflow-wrap: anywhere; }
+.form-card select { max-width: 100%; }
+.create-space { margin-block-end: var(--s5); }
+.create-space [role=alert] { font-weight: 800; }
+.join-link .btn, .form-actions .btn { white-space: normal; }
 .prefix { display: flex; align-items: center; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--card); }
 .prefix span { padding: 0 2px 0 10px; color: var(--mute); }
 .prefix input { border: 0; flex: 1; }

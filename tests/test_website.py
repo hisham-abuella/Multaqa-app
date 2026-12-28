@@ -194,7 +194,7 @@ class StaticMode(unittest.TestCase):
         """The prepared-answer Ask AI exists only in a marked static export; live mode keeps the real /api/ask path."""
         self.assertIn("const DEMO_AI = FORCED_STATIC;", self.APP)
         self.assertIn("const aiOn = () => DEMO_AI || !!(S && S.ai && LIVE);", self.APP)
-        send = block(self.APP, "async function aiSend(text, again) {", "\n  text = String")
+        send = block(self.APP, "async function aiSend(text, again, proj = P) {", "\n  text = String")
         self.assertIn("if (!LIVE) { toast(READ_ONLY); return; }", send)   # the mock never goes through aiSend
         self.assertIn("fetch(`/api/ask?p=${encodeURIComponent(proj)}`", self.APP)
         self.assertEqual(self.APP.count("/api/ask"), 1)

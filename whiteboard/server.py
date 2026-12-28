@@ -302,6 +302,8 @@ class Board:
                         hint = fields.pop("in", None)
                         el = clean(fields, new=True)
                         if "id" in el and el["id"] in els:
+                            if "expect" in op and op["expect"] is None:
+                                raise Conflict("an item with this id already exists", els[el["id"]])
                             raise ValueError(f"id {el['id']} already exists")
                         el.setdefault("id", self.next_id(els))
                         el.setdefault("by", by)
@@ -334,7 +336,8 @@ class Board:
                         expect = op.get("expect")
                         if isinstance(expect, dict):   # made from this text: refuse if someone changed it since
                             for k, v in expect.items():
-                                if (els[eid].get(k) or None) != (v or None):
+                                actual = els[eid].get(k)
+                                if actual != v and not (k in ("text", "label") and actual in ("", None) and v in ("", None)):
                                     raise Conflict(f"someone changed this {k} while you were editing it", dict(els[eid]))
                         fields = clean(fields, new=False)
                         if "id" in fields and fields["id"] != eid or "type" in fields and fields["type"] != els[eid]["type"]:
@@ -350,6 +353,18 @@ class Board:
                         ids.append(eid)
                     elif kind == "delete":
                         eid = op.get("id")
+                        expect = op.get("expect")
+                        if isinstance(expect, dict):
+                            current = els.get(eid)
+                            if not current:
+                                raise Conflict("someone deleted this item", None)
+                            expected = clean(expect, new=True)
+                            if "by" in current:
+                                expected.setdefault("by", by)
+                            if expected != current:
+                                raise Conflict("someone changed this item", current)
+                            if any(e["type"] == "arrow" and eid in (e.get("from"), e.get("to")) for e in els.values()):
+                                raise Conflict("someone attached an arrow to this item", current)
                         if eid in els:
                             gone = {eid} | {k for k, e in els.items()
                                             if e["type"] == "arrow" and eid in (e.get("from"), e.get("to"))}

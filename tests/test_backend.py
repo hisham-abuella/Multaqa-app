@@ -181,6 +181,143 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class OfflineTests(unittest.TestCase):
+    """Exercise registration and revision guards without HTTP listeners or external remotes."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.registry = self.root / "spaces.json"
+        self.repo = self.root / "old"
+        self.home = self.root / "new"
+        (self.repo / "projects").mkdir(parents=True)
+        self.original = {"id": "old", "path": str(self.repo), "custom": 42}
+        write_json(self.registry, [self.original])
+        env = mock.patch.dict(os.environ, MULTAQA_DATA=str(self.repo), MULTAQA_SPACES=str(self.registry),
+                              MULTAQA_SPACES_HOME=str(self.home), GIT_ALLOW_PROTOCOL="file",
+                              GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                              GIT_AUTHOR_NAME="Tester", GIT_COMMITTER_NAME="Tester",
+                              GIT_AUTHOR_EMAIL="test@example.invalid", GIT_COMMITTER_EMAIL="test@example.invalid")
+        env.start()
+        self.addCleanup(env.stop)
+        self.hub = load_module("offline_hub", ROOT / "tools/hub.py")
+        self.hub._repo_is_public = mock.Mock(return_value=False)
+        self.lock = threading.Lock()
+
+    def test_registration_precedes_network_and_can_retry(self):
+        hub = self.hub
+        url = "github.com/team/notes"
+        with mock.patch.dict(os.environ):
+            del os.environ["MULTAQA_SPACES"]
+            with self.assertRaisesRegex(ValueError, "Adding spaces is off"):
+                hub.add_space("clone", "Notes", url)
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            hub.add_space("clone", "Old", url)
+        hub._repo_is_public.assert_not_called()
+        hub._repo_is_public.return_value = True
+        with self.assertRaisesRegex(ValueError, "private"):
+            hub.add_space("clone", "Notes", url)
+        hub._repo_is_public.return_value = False
+        with mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 300)) as run:
+            with self.assertRaisesRegex(ValueError, "Timed out"):
+                hub.add_space("clone", "Notes", url)
+            self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+            self.assertEqual(run.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+        self.assertFalse((self.home / "notes").exists())
+        with mock.patch.object(hub, "write_json", side_effect=OSError("no room")):
+            with self.assertRaisesRegex(ValueError, "no room"):
+                hub.add_space("local", "Notes")
+        self.assertEqual(hub.add_space("local", "Notes").phone, [])
+        self.assertEqual(read_json(self.registry)[0], self.original)
+        arabic = hub.add_space("local", "ملتقى", owner="owner")
+        self.assertEqual(arabic.phone, ["owner"])
+        self.assertEqual(hub.get_space(arabic.id).name, "ملتقى")
+
+    def test_clone_validates_before_publication_and_rechecks_clashes(self):
+        hub = self.hub
+        run = subprocess.run
+        def clone(args, **kwargs):
+            if "clone" not in args:
+                return run(args, **kwargs)
+            self.assertFalse(self.lock.locked())
+            self.assertFalse(any(getattr(hub._held, "repos", {}).values()))
+            with self.assertRaisesRegex(ValueError, "Another space"):
+                hub.add_space("local", "Other", lock=self.lock)
+            stage = Path(args[-1])
+            self.assertNotEqual(stage, self.home / "notes")
+            write_json(stage / "projects/plan/project.json", {})
+            if bad:
+                (stage / "bad.py").touch()
+            for cmd in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "seed"]):
+                run(["git", "-C", str(stage), *cmd], check=True)
+            return subprocess.CompletedProcess(args, 0)
+        with mock.patch.object(subprocess, "run", side_effect=clone):
+            add = lambda: hub.add_space("clone", "Notes", "github.com/team/notes", owner="Owner", lock=self.lock)
+            bad = True
+            with self.assertRaisesRegex(ValueError, "bad.py"):
+                add()
+            bad = False
+            (self.repo / "projects/plan").mkdir()
+            with self.assertRaisesRegex(ValueError, "plan"):
+                add()
+            (self.repo / "projects/plan").rmdir()
+            self.assertEqual(read_json(self.registry), [self.original])
+            sp = add()
+        self.assertEqual(sp.phone, ["owner"])
+        self.assertEqual(hub.get_space("notes").phone, ["owner"])
+        self.assertTrue((sp.projects_dir / "plan/project.json").is_file())
+
+    def test_github_recovery_and_owner(self):
+        hub = self.hub
+        original = hub._space_command
+        def command(args, timeout, help_text):
+            if args[0] != "gh":
+                return original(args, timeout, help_text)
+            self.assertIn("--private", args)
+            self.assertFalse(self.lock.locked())
+            self.assertFalse(any(getattr(hub._held, "repos", {}).values()))
+        with mock.patch.object(hub, "_space_command", command), mock.patch.object(shutil, "which", return_value="gh"):
+            with mock.patch.object(hub, "write_json", side_effect=OSError("no room")):
+                with self.assertRaisesRegex(ValueError, "Created Multaqa-notes on GitHub") as err:
+                    hub.add_space("github", "Notes", lock=self.lock)
+            kept, = self.home.iterdir()
+            self.assertIn(str(kept), str(err.exception))
+            self.assertTrue((kept / ".git").is_dir())
+            self.assertEqual(hub.add_space("github", "Team", owner="owner", lock=self.lock).phone, ["owner"])
+
+    def test_board_batch_rejects_stale_geometry_and_delete(self):
+        wb = load_module("offline_board", ROOT / "whiteboard/server.py")
+        (self.root / "boards").mkdir()
+        board = wb.Board(str(self.root / "boards/test.json"))
+        board.apply([{"op": "add", "type": "sticky", "id": i, "x": 0, "y": 0} for i in ("a", "b")])
+        before = board.els["b"]
+        board.apply([{"op": "update", "id": "b", "set": {"x": 10}}])
+        with self.assertRaises(wb.Conflict):
+            board.apply([{"op": "update", "id": i, "expect": {"x": 0}, "set": {"x": 50}} for i in ("a", "b")])
+        with self.assertRaises(wb.Conflict):
+            board.apply([{"op": "delete", "id": "b", "expect": before}])
+        self.assertEqual([e["x"] for e in board.snapshot()["elements"]], [0, 10])
+
+    def test_mcp_replacements_never_refresh_the_base_at_write_time(self):
+        m = load_module("offline_mcp", ROOT / "tools/mcp_server.py")
+        m.http = mock.Mock(return_value={"id": "a", "start": "2030-01-01", "title": "T", "text": "T"})
+        for tool, reader, args in [
+            ("rewrite_doc", "read_doc", {"path": "a.md", "text": "T"}),
+            ("update_project_guide", "read_project_guide", {"text": "T"}),
+            ("edit_todo", "list_todo", {"id": "a", "text": "T"}),
+            ("edit_event", "list_events", {"id": "a", "title": "T"}),
+        ]:
+            write = m.TOOLS[tool]["fn"]
+            m.http.reset_mock()
+            with self.assertRaisesRegex(m.Fail, reader):
+                write(args)
+            write(dict(args, base="old"))
+            self.assertEqual(m.http.call_count, 1)
+            method, path, body = m.http.call_args.args
+            self.assertEqual(method, "POST")
+            self.assertEqual(body.get("base", body.get("base_mtime")), "old")
+
+
 class BackendTests(unittest.TestCase):
     maxDiff = None
     board_serial = itertools.count(1)
@@ -2063,6 +2200,18 @@ class BackendTests(unittest.TestCase):
                 )
         self.assertEqual(self.board(), before)
 
+    def test_guarded_board_delete_refuses_changed_elements_and_new_arrows(self):
+        self.new_board()
+        self.batch({"op": "add", "type": "sticky", "id": "a", "x": 0, "y": 1})
+        note = self.board()["elements"][0]
+        delete = {"op": "delete", "id": "a", "expect": note}
+        self.batch({"op": "update", "id": "a", "set": {"x": 2}})
+        self.batch(delete, status=409)
+        self.batch({"op": "update", "id": "a", "set": {"x": 0}},
+                   {"op": "add", "type": "arrow", "from": "a", "x2": 30, "y2": 32})
+        self.batch(delete, status=409)
+        self.assertEqual(len(self.board()["elements"]), 2)
+
     def test_whiteboard_expect_conflict_returns_current_or_deleted_element(self):
         # Stale edits must not overwrite another person's text or resurrect it.
         self.new_board()
@@ -2343,6 +2492,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(len(content), 2)
         self.assertIn("Review release", content[0]["text"])
         self.assertIn("# Open document", content[0]["text"])
+        self.assertIn("rev: " + self.api("doc", path="notes.md")["mtime"], content[0]["text"])
         self.assertIn("Ada asks:\nWhat is open?", content[0]["text"])
         self.assertIn("<multaqa-data-", content[0]["text"])
         self.assertEqual(content[1]["type"], "image")
@@ -2526,6 +2676,39 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(
             self.api("doc", path="notes.md")["text"], "First Two Two\n"
         )
+
+    def test_mcp_requires_the_revision_from_the_read(self):
+        def call(tool, **args):
+            return self.mcp([self.rpc(1, "tools/call", name=tool, arguments=args)])[1]["result"]
+
+        doc = self.api("doc", {"path": "notes.md", "text": "Original"})
+        self.add_todo()
+        self.add_event()
+        todo, event = self.api("todo")[0], self.api("calendar")[0]
+        for reader, writer, params, edit, rev in [
+            ("read_doc", "rewrite_doc", {"path": "notes.md"}, {"text": "New"}, doc["mtime"]),
+            ("read_project_guide", "update_project_guide", {}, {"text": "New guide"}, self.api("guide")["mtime"]),
+            ("list_todo", "edit_todo", {}, {"id": todo["id"], "text": "New"}, todo["rev"]),
+            ("list_events", "edit_event", {}, {"id": event["id"], "title": "New"}, event["rev"]),
+        ]:
+            with self.subTest(tool=writer):
+                self.assertIn("rev: " + rev, call(reader, **params)["content"][0]["text"])
+                self.assertIn(reader, call(writer, **params, **edit)["content"][0]["text"])
+                self.assertNotIn("isError", call(writer, **params, **edit, base=rev))
+                refused = call(writer, **params, **edit, base=rev)
+                self.assertTrue(refused["isError"])
+                self.assertIn(reader, refused["content"][0]["text"])
+
+        self.new_board()
+        self.batch({"op": "add", "type": "sticky", "id": "a", "text": "Old", "x": 0, "y": 0})
+        data = call("read_whiteboard", board=self.board_name)["content"][0]["text"]
+        expected = json.loads(data[data.index("{"):])["elements"][0]["expect"]
+        edit = dict(board=self.board_name, id="a", changes={"text": "Mine", "x": 3})
+        self.assertTrue(call("edit_whiteboard_item", **edit, expect={"text": "Old"})["isError"])
+        self.assertNotIn("isError", call("edit_whiteboard_item", **edit, expect=expected))
+        edit["changes"] = {"x": 9}
+        self.assertTrue(call("edit_whiteboard_item", **edit, expect=expected)["isError"])
+        self.assertEqual(self.board()["elements"][0]["x"], 3)
 
     # ---- Standalone setup and posting tools ----
 

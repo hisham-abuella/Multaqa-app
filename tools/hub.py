@@ -1078,7 +1078,7 @@ class Project:
         text = str(text or "").replace("\r\n", "\n")
         if not text.strip() or len(text) > 40_000:
             raise ValueError("The guide needs text (at most 40,000 characters).")
-        if f.exists() and str(base_mtime or "") != str(f.stat().st_mtime_ns):
+        if str(base_mtime or "") != (str(f.stat().st_mtime_ns) if f.exists() else ""):
             raise ValueError("Someone changed this doc since you opened it. Reload it, then edit again.")
         atomic_write(f, text if text.endswith("\n") else text + "\n")
         return self.guide_doc()
@@ -1396,7 +1396,8 @@ def members(sp, ttl=600):
     def api(path, jq):
         try:
             r = subprocess.run([gh, "api", f"repos/{repo[0]}/{repo[1]}/{path}?per_page=100", "--jq", jq],
-                               capture_output=True, text=True, timeout=20)
+                               capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+                               env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1"))
         except (OSError, subprocess.SubprocessError):
             return None
         return [x for x in r.stdout.split() if re.fullmatch(r"[A-Za-z0-9-]{1,39}", x)] if r.returncode == 0 else None
@@ -1406,28 +1407,36 @@ def members(sp, ttl=600):
     return out
 
 
-def _register_space(sid, path, name):
-    """Add a space to local/spaces.json (keeping the current spaces, the default data folder first)."""
-    if SPACES_OFF:
-        raise ValueError("Adding spaces is switched off here (MULTAQA_SPACES is empty or NUL).")
-    if _spaces_cache.get("broken") or (SPACES_FILE.is_file() and spaces_file_problem()) \
-            or (not SPACES_FILE.is_file() and _spaces_cache.get("from_file")):
+def _registration_entries(sid, path):
+    if not _file_in_use():
+        raise ValueError("Adding spaces is off. Check MULTAQA_SPACES and MULTAQA_DATA on this computer.")
+    if _spaces_cache.get("broken") or spaces_file_problem() or SPACES_FILE.is_symlink() or (
+            not SPACES_FILE.is_file() and (_spaces_cache.get("from_file") or SPACES_FILE.exists())):
         raise ValueError(f"{SPACES_FILE} has problems; fix it before adding a space.")
-    # from the file's own entries (folders missing for now included), so no entry or phone rule is lost
-    src = parse_spaces_file()[0] if SPACES_FILE.is_file() else spaces()
-    cur = [dict({"id": s.id, "path": str(s.path), "name": s.name}, **({"phone": s.phone} if s.phone is not None else {}))
-           for s in src]
-    if any(e["id"] == sid for e in cur):
+    # Preserve even missing folders, extra fields and the exact phone rules on older spaces.
+    if SPACES_FILE.is_file():
+        cur = json.loads(SPACES_FILE.read_text(encoding="utf-8"))
+    else:
+        cur = [{"id": s.id, "path": str(s.path), "name": s.name} for s in spaces()]
+    if any(str(e["id"]) == sid or pathlib.Path(e["path"]).expanduser().resolve() == pathlib.Path(path).resolve() for e in cur):
         raise ValueError(f"a space called {sid} already exists")
-    cur.append({"id": sid, "path": str(path), "name": name})
+    return cur
+
+
+def _register_space(sid, path, name, owner=""):
+    cur = _registration_entries(sid, path)
+    sp = Space(sid, path, name, [owner] if owner else [])
+    cur.append({"id": sid, "path": str(sp.path), "name": name, "phone": sp.phone})
     SPACES_FILE.parent.mkdir(parents=True, exist_ok=True)
     write_json(SPACES_FILE, cur)
     _spaces_cache["key"] = None
-    return get_space(sid)
+    return sp
 
 
 def _space_id(name):
     sid = re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")[:40].strip("-")
+    if not sid and any(c.isalnum() for c in name):   # e.g. an Arabic name, with no ASCII letters for the folder
+        sid = "space-" + hashlib.sha256(name.encode()).hexdigest()[:10]
     if not SPACE_ID_RE.match(sid or ""):
         raise ValueError("Give the space a name (letters or digits).")
     return sid
@@ -1435,7 +1444,8 @@ def _space_id(name):
 
 def _new_space_folder(sid):
     d = SPACES_HOME / sid
-    if d.exists():
+    _registration_entries(sid, d)
+    if d.exists() or d.is_symlink():
         raise ValueError(f"{d} already exists")
     return d
 
@@ -1477,52 +1487,98 @@ def write_data_skeleton(d, name):
     atomic_write(d / "boards" / ".gitkeep", "")
 
 
-def add_space(kind, name, url=""):
-    """kind "local": a new space that stays on this computer (a Git repo with no remote);
-    "github": a new private GitHub repo (made with gh); "clone": an existing GitHub repo (url).
-    Returns the new Space. Making or cloning the repo is the only thing that leaves this computer."""
-    name = one_line(name, 60)
-    sid = _space_id(name)
-    if any(s.id == sid for s in spaces()):
-        raise ValueError(f"a space called {sid} already exists")
-    d = _new_space_folder(sid)
+def _space_command(args, timeout, help_text):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
+    r = subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=timeout)
+    if r.returncode:
+        raise ValueError(help_text + " " + (r.stderr or r.stdout).strip()[-300:])
+
+
+def _prepare_space(kind, name, url, d):
     if kind == "clone":
         m = GITHUB_RE.match(str(url or "").strip())
         if not m:
             raise ValueError("Paste the GitHub repo address, like https://github.com/you/repo")
-        if _repo_is_public(m.group(1), m.group(2)):
-            raise ValueError("That repo is public: anyone could read what is synced to it. Make it private on GitHub first.")
-        d.parent.mkdir(parents=True, exist_ok=True)
-        r = subprocess.run(["git", "-c", "core.symlinks=false", "clone", "-q", "--", f"https://github.com/{m.group(1)}/{m.group(2)}.git", str(d)],
-                           capture_output=True, text=True, timeout=300)
-        if r.returncode:
-            raise ValueError("Couldn't get that repo (do you have access?): " + (r.stderr or r.stdout).strip()[-300:])
-        subprocess.run(["git", "-C", str(d), "config", "core.symlinks", "false"], capture_output=True)
-        bad = data_tree_problem("HEAD", d) if (d / ".git").is_dir() and git("rev-parse", "HEAD", data=d).returncode == 0 else ""
+        if _repo_is_public(*m.groups()):
+            raise ValueError("Anyone can read that repo. Make it private on GitHub first.")
+        _space_command(["git", "-c", "core.symlinks=false", "clone", "-q", "--",
+                        f"https://github.com/{m.group(1)}/{m.group(2)}.git", str(d)], 300,
+                       "Couldn't clone. Accept the invitation and sign in to GitHub for Git on this computer.")
+        steps = [["config", "core.symlinks", "false"]]
+    else:
+        write_data_skeleton(d, name)
+        steps = [["init", "-q", "-b", "main"], ["config", "core.symlinks", "false"], ["add", "-A"],
+                 ["commit", "-q", "-m", f"New Multaqa space: {name}"]]
+    for args in steps:
+        if args[0] != "init" and not (d / ".git").is_dir():
+            raise ValueError("No Git repo found in the new folder.")
+        _space_command(["git", "-C", str(d), *args], 60, f"git {args[0]} failed. Check your Git name and email.")
+    has_head = git("rev-parse", "--verify", "HEAD", data=d).returncode == 0
+    if has_head:
+        bad = data_tree_problem("HEAD", d)
         if bad:
-            raise ValueError(f"That repo holds something that isn't Multaqa data ({bad}); it was left in {d} for a look.")
-        clash = slug_clash("HEAD", Space(sid, d, name)) if git("rev-parse", "HEAD", data=d).returncode == 0 else ""
-        if clash:
-            raise ValueError(f"That repo has a project called {clash}, and a space here already has one with that name "
-                             f"(or the name isn't allowed). Not added; the copy is in {d} for a look.")
-        (d / "projects").mkdir(exist_ok=True)
-        (d / "boards").mkdir(exist_ok=True)
-        return _register_space(sid, d, name)
-    if kind not in ("local", "github"):
+            raise ValueError(f"That repo holds something that isn't Multaqa data ({bad}).")
+    if any(p.is_symlink() and ".git" not in p.parts for p in d.rglob("*")):
+        raise ValueError("Multaqa refuses links in the data folder.")
+    for folder in ("projects", "boards"):
+        (d / folder).mkdir(exist_ok=True)
+    return has_head
+
+
+def add_space(kind, name, url="", *, owner="", lock=None):
+    """Prepare one new repo at a time. Only publication needs the existing spaces' write locks."""
+    name = one_line(name, 60)
+    sid = _space_id(name)
+    if kind not in ("local", "github", "clone"):
         raise ValueError("kind: local, github or clone")
-    if kind == "github" and not shutil.which("gh"):
-        raise ValueError("Making a GitHub repo needs the gh CLI, logged in (brew install gh; gh auth login).")
-    d.mkdir(parents=True)
-    write_data_skeleton(d, name)
-    for args in (["init", "-q", "-b", "main"], ["config", "core.symlinks", "false"], ["add", "-A"],
-                 ["commit", "-q", "-m", f"New Multaqa space: {name}"]):
-        r = git(*args, data=d)
-        if r.returncode:
-            raise ValueError("git " + args[0] + " failed: " + (r.stderr or r.stdout).strip()[-300:])
-    if kind == "github":
-        r = subprocess.run(["gh", "repo", "create", f"Multaqa-{sid}", "--private", "--source", str(d), "--remote", "origin", "--push"],
-                           capture_output=True, text=True, timeout=120)
-        if r.returncode:
-            raise ValueError("gh repo create failed (the space was made on this computer only; it is in "
-                             f"{d}): " + (r.stderr or r.stdout).strip()[-300:])
-    return _register_space(sid, d, name)
+    if kind != "clone" and str(url or "").strip():
+        raise ValueError("Choose Join to use a GitHub link.")
+    if not _file_in_use():
+        raise ValueError("Adding spaces is off. Check MULTAQA_SPACES and MULTAQA_DATA on this computer.")
+    try:
+        SPACES_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with multaqa_lock.locked(SPACES_FILE.with_suffix(".add.lock"), timeout=0):
+            dest = _new_space_folder(sid)
+            # Registration uses a temp file and atomic replacement in this directory.
+            if SPACES_FILE.exists() and not os.access(SPACES_FILE, os.W_OK):
+                raise ValueError(f"Can't write {SPACES_FILE}.")
+            with tempfile.NamedTemporaryFile(dir=SPACES_FILE.parent):
+                pass
+            if kind == "github" and not shutil.which("gh"):
+                raise ValueError("Install GitHub CLI and run gh auth login on this computer.")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            stage = pathlib.Path(tempfile.mkdtemp(prefix=f".{sid}-", dir=dest.parent))
+            remote = ""
+            try:
+                has_head = _prepare_space(kind, name, url, stage)
+                if kind == "github":
+                    repo = f"Multaqa-{sid}"
+                    # gh can create the remote even when the subsequent push fails or times out.
+                    remote = f"GitHub may have created {repo}. Check GitHub before retrying."
+                    _space_command(["gh", "repo", "create", repo, "--private", "--source", str(stage),
+                                    "--remote", "origin", "--push"], 120, "Run gh auth login and check your access.")
+                    remote = f"Created {repo} on GitHub. Join it using its link."
+                with (lock if lock is not None else contextlib.nullcontext()), all_data_locks():
+                    clash = slug_clash("HEAD", Space(sid, stage, name)) if has_head else ""
+                    if clash:
+                        raise ValueError(f"Project ID {clash} is already in use or isn't allowed.")
+                    _new_space_folder(sid)   # an entry or folder may have appeared during the clone
+                    stage.rename(dest)
+                    try:
+                        return _register_space(sid, dest, name, owner)
+                    except Exception:
+                        dest.rename(stage)
+                        raise
+            except Exception as e:
+                if remote:
+                    kept = stage if stage.exists() else dest
+                    why = "The command timed out." if isinstance(e, subprocess.TimeoutExpired) else str(e)
+                    raise ValueError(f"{remote} The local copy is in {kept}. {why}") from e
+                shutil.rmtree(stage, ignore_errors=True)
+                raise
+    except multaqa_lock.LockTimeout:
+        raise ValueError("Another space is being added. Try again in a moment.") from None
+    except subprocess.TimeoutExpired:
+        raise ValueError("Timed out. Check your connection and GitHub sign-in, then try again.") from None
+    except OSError as e:
+        raise ValueError(f"Couldn't add this space. {e}") from e

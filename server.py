@@ -128,6 +128,18 @@ class Handler(BaseHTTPRequestHandler):
             return login == self.server.ts_owner
         return True
 
+    def space_info(self, sp):
+        info = sp.info(people=True)
+        if sp.phone is None:
+            rule = "Owner only" if info["local_only"] else "All allowed phone users"
+        elif not sp.phone:
+            rule = "No phone access"
+        elif sp.phone == [self.server.ts_owner]:
+            rule = "Owner only"
+        else:
+            rule = "Selected phone users" if self.server.via_ts else "Allowed logins on this list — " + ", ".join(sp.phone)
+        return dict(info, phone_access=rule)
+
     def projects(self):
         return [x for x in hub.projects() if self.visible(hub.get_space(x["space"]))]
 
@@ -171,7 +183,7 @@ class Handler(BaseHTTPRequestHandler):
             elif p == "/api/projects":
                 self.send(200, self.projects())
             elif p == "/api/spaces":   # spaces with their projects and who can see them (GitHub access)
-                self.send(200, [sp.info(people=True) for sp in hub.spaces() if self.visible(sp)])
+                self.send(200, [self.space_info(sp) for sp in hub.spaces() if self.visible(sp)])
             elif p == "/api/home":   # the home page: a card per project
                 seen = {x["slug"] for x in self.projects()}
                 self.send(200, [c for c in hub.home_summary() if c["slug"] in seen])
@@ -305,20 +317,29 @@ class Handler(BaseHTTPRequestHandler):
             if p in ("/api/sync", "/api/update"):   # one at a time, but no file lock held during network work:
                 with LOCK:                           # sync_space takes each space's lock only for its local steps
                     return self.sync_or_update(p)
+            if p == "/api/spaces":
+                if self.server.via_ts:
+                    self.send(403, {"error": "Add spaces from the computer that runs Multaqa."})
+                    return
+                hub.clean_name(self.by(b))
+                sp = hub.add_space(str(b.get("kind", "")), b.get("name", ""), b.get("url", ""),
+                                   owner=self.server.ts_owner, lock=LOCK)
+                try:
+                    if self.server.ts_name:
+                        refresh_boards_rules(self.server)
+                    else:
+                        with _boards_rules["lock"]:
+                            restart_boards(self.server)
+                    info = self.space_info(sp)
+                except (OSError, subprocess.SubprocessError) as e:
+                    made = " Created the private GitHub repo." if b.get("kind") == "github" else ""
+                    self.send(500, {"error": f"Added {sp.name}.{made} Reload Spaces and check the whiteboard. {e}"})
+                    return
+                self.send(200, info)
+                return
             with LOCK, hub.all_data_locks():   # the whole read-change-save: no Sync from another process slips in
                 who, login = hub.clean_name(self.by(b)), self.login()
                 commit = lambda paths, msg: hub.commit(paths, msg, login)
-                if p == "/api/spaces":
-                    if self.server.via_ts:   # making or cloning repos happens only on the computer itself
-                        self.send(403, {"error": "Add spaces from the computer that runs Multaqa."})
-                        return
-                    sp = hub.add_space(str(b.get("kind", "")), b.get("name", ""), b.get("url", ""))
-                    bad = check_space(sp)
-                    if bad:
-                        raise ValueError(bad)
-                    restart_boards(self.server)
-                    self.send(200, sp.info(people=True))
-                    return
                 if p == "/api/projects":
                     sid = b.get("space") or None
                     if self.server.via_ts:   # from a phone: only into a space this login may open, named explicitly
@@ -442,7 +463,7 @@ def ai_context(pr, open_doc=None):
         try:
             d = pr.read_doc(str(open_doc))
             cut = len(d["text"]) > 16000
-            out += ["", f'The open doc, path "{d["path"]}", as saved' + (" (only its first 16,000 characters: read_doc "
+            out += ["", f'The open doc, path "{d["path"]}", as saved (rev: {d["mtime"]})' + (" (only its first 16,000 characters: read_doc "
                     "before changing it, and never rewrite_doc from this copy)" if cut else "") + ":",
                     "<<<", d["text"][:16000], ">>>"]
         except ValueError:
@@ -870,7 +891,7 @@ def restart_boards(srv, closed=False):
 
 
 def check_space(sp):
-    """"" if the space is plain Multaqa data, else what's wrong (startup and after adding a space)."""
+    """"" if the space is plain Multaqa data, else what's wrong (startup)."""
     sp.git("config", "core.symlinks", "false")   # a link pushed to the data repo checks out as a plain file
     if not sp.projects_dir.is_dir():
         if not (sp.path / ".git").exists():

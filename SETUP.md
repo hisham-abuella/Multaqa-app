@@ -100,7 +100,12 @@ python3 tools/setup.py init --github https://github.com/you/our-team-data --git-
 This makes the data folder, its first commit, and pushes it to your private repo. If the push fails, the
 folder and the commit are kept: fix the access, then run `git push -u origin main` in the data folder.
 
-**C. Join an existing team.** The owner of the team's private data repo invites your GitHub account
+**C. Join an existing team.** If Multaqa is already running, open Projects on the host computer
+and choose **Join your team's repo**. Accept the invitation and sign in to GitHub first. Paste the
+private repo link, give the space a name, and enter your display name if asked. The new space keeps
+its own Git folder. Set your Git name and email there as in step 4 if needed.
+
+For an initial setup from the terminal, the owner of the team's private data repo invites your GitHub account
 (Settings, Collaborators on their repo). Accept the e-mail invitation, and sign in to GitHub as above.
 Then:
 
@@ -260,10 +265,15 @@ goes on the public internet, and only the Tailscale logins you allow get in.
    (`https://your-computer.tail1234.ts.net:8460`). In Safari, tap Share, then **Add to Home Screen**.
 
 Only the Tailscale logins you allow (by default your own) can open Multaqa. **The first login in the
-allow list is the owner.** What each login sees from a phone: a space that lives on GitHub (shared) is open
-to every allowed login; a space that stays only on your computer ("computer-only") is open to the owner
-alone. To choose per space, give it a `"phone": ["login", ...]` list in `local/spaces.json` (an empty list
-shuts phones out of that space). Whoever writes from a phone has their verified login stored with their
+allow list is the owner.** New spaces added from the app, including GitHub repos you join,
+start with only that login in their `phone` list. If no owner is configured when you add a space, its
+list starts empty. To allow access later, put the desired logins, including your own, in that space's
+entry in `local/spaces.json`, for example `"phone": ["amira@example.com", "sam@example.com"]`.
+Each login must also be on the host allow list. An empty list blocks all phones.
+
+Existing entries keep their settings. Without a list, a shared space opens for all allowed logins
+and a computer-only space opens for the owner. GitHub membership is separate from phone access.
+Whoever writes from a phone has their verified login stored with their
 messages and commits in the **private data repo**, so anyone who can read that repo can see it. If you already run the Mac login app (step 9), restart it after
 phone setup; if you started Multaqa by hand, stop that one first (Ctrl-C) so two do not run at once.
 
