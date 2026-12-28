@@ -83,6 +83,7 @@ function toast(msg, error) {   // errors and long notes stay long enough to read
   t.onclick = () => t.classList.remove("show");
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), ms);
 }
+const phoneWidth = () => matchMedia("(max-width: 760px)").matches;
 const coarse = matchMedia("(pointer: coarse)");   // touch screen: Return makes a new line
 function me() { return ($("#me").value || "").trim(); }
 function needName() {
@@ -102,6 +103,7 @@ function fileUrl(name) {
 }
 const GLOBAL = ["/api/projects", "/api/version", "/api/sync"];
 const READ_ONLY = "This is a read-only demo: nothing can be changed here. Run Multaqa on your computer to try that.";
+let lastContact;
 async function api(path, body, project = P) {
   if (!LIVE) {
     if (body !== undefined) { toast(READ_ONLY); throw new Error(READ_ONLY); }   // never a fake success
@@ -112,7 +114,19 @@ async function api(path, body, project = P) {
     method: "POST", headers: { "Content-Type": "application/json" },   // the name goes in the body: headers can't carry Arabic
     body: JSON.stringify({ by: me(), ...body }),
   };
-  const r = await fetch(path, opt);
+  const banner = $("#disconnected");
+  let r;
+  const poll = path === "/api/version" ? new AbortController() : null;
+  const timer = poll && setTimeout(() => poll.abort(), 10000);
+  try {
+    r = await fetch(path, poll ? { signal: poll.signal } : opt);
+    lastContact = new Date();
+    banner.hidden = true;
+  } catch (e) {
+    banner.textContent = "Lost connection to the computer." + (lastContact ? " Last contact at " + lastContact.toLocaleTimeString() + "." : "");
+    banner.hidden = false;
+    throw e;
+  } finally { clearTimeout(timer); }
   const ct = r.headers.get("Content-Type") || "";
   const data = ct.includes("json") ? await r.json() : await r.text();
   if (!r.ok && data.saved && data.committed === false) {
@@ -169,7 +183,7 @@ function daysSince(built, today) {
 
 // <search>
 // Local search over the exported data: messages, TODO, docs, calendar and the whiteboards' text (Arabic marks ignored).
-const foldText = s => String(s || "").normalize("NFKD").replace(/[\u064B-\u065F\u0670\u0640]/g, "").toLowerCase();
+const foldText = s => String(s || "").normalize("NFKD").replace(/[\u064B-\u065F\u0670\u0640\u06D6-\u06ED]/g, "").replace(/ى/g, "ي").replace(/ة/g, "ه").toLowerCase();
 function staticSearch(query, limit, all) {
   const words = foldText(query).split(/\s+/).filter(Boolean);
   if (!words.length) return [];
@@ -186,8 +200,13 @@ function staticSearch(query, limit, all) {
     for (const t of D.todo) look("todo", t.id, [t.text, t.who, t.group, ...(t.comments || []).map(c => c.text)].join(" "));
     for (const [path, d] of Object.entries(D.docs)) look("doc", path, d.text);
     for (const e of D.calendar) look("event", e.id, [e.title, e.who, e.where, e.notes].join(" "), e.start);
-    const b = ((D.state.boards || [])[0] || {}).name || slug;
-    for (const line of String(D.board || "").split("\n")) if (line.trim()) look("whiteboard", `${b} line`, line.replace(/^[#>*\-\s]+/, ""));
+    let board = D.state.boards?.[0]?.name || slug;
+    for (const line of String(D.board || "").split("\n")) {
+      if (!line.trim()) continue;
+      board = line.match(/^# Board '([^']+)'/)?.[1] || board;
+      const id = line.match(/^(?:## Frame |- )(\S+) /)?.[1];
+      look("whiteboard", `${board} line`, line.replace(/^[#>*\-\s]+/, ""), "", { board, id });
+    }
   }
   hits.sort((a, b) => (b.at || "").localeCompare(a.at || ""));
   return hits.slice(0, limit);
@@ -275,6 +294,11 @@ function md(src) {
 // ---------- unread (per browser, per project) ----------
 const seen = JSON.parse(localStorage.getItem("multaqa-seen2") || "{}");
 const seenKey = (ch, slug = P) => slug + "/" + ch;
+function updateBadges(vname) {
+  const unreadAll = (S.channels || []).reduce((n, c) => n + unread(c), 0);
+  document.title = (unreadAll ? `(${unreadAll}) ` : "") + [vname, S.project?.name, "Multaqa"].filter(Boolean).join(" – ");
+  if (navigator.setAppBadge) (unreadAll ? navigator.setAppBadge(unreadAll) : navigator.clearAppBadge?.())?.catch?.(() => {});   // home-screen app icon
+}
 function markSeen(ch, count) { seen[seenKey(ch)] = count; localStorage.setItem("multaqa-seen2", JSON.stringify(seen)); }
 function unread(c, slug = P) { return Math.max(0, (c.count || 0) - (seen[seenKey(c.name, slug)] ?? 0)); }
 
@@ -359,7 +383,7 @@ function drawNav() {
   if (sec("boards", "Whiteboards", plus("New whiteboard", "new-board")))
     for (const b of S.boards || []) nav.append(item(b.name === P ? "board" : "board/" + b.name, "✎", b.title));
   if (sec("ch", "Channels", plus("New channel", "new-channel"))) for (const c of S.channels) {
-    const n = cur === "c/" + c.name ? 0 : unread(c);
+    const n = unread(c);
     nav.append(item("c/" + c.name, "#", c.name, { unread: n > 0, badge: n || null, title: c.topic }));
   }
   if (sec("docs", "Docs", plus("New doc", "newdoc"))) {
@@ -403,7 +427,7 @@ const fieldKey = (el, k) => `${el.tagName}:${el.name || el.getAttribute("aria-la
 function typedFields() {
   const out = {}, seen = {};
   for (const el of $("#main").querySelectorAll("input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]), textarea")) {
-    if (el.closest("#composer, .editor")) continue;   // these have their own project-specific drafts
+    if (el.closest("#composer, .editor, .addc, .edit-form")) continue;   // these have their own project-specific drafts
     const base = fieldKey(el, ""); const k = fieldKey(el, seen[base] = (seen[base] || 0) + 1);
     if (el.value && el.value !== el.defaultValue) out[k] = el.value;
   }
@@ -412,7 +436,7 @@ function typedFields() {
 function refill(saved) {
   const seen = {};
   for (const el of $("#main").querySelectorAll("input, textarea")) {
-    if (el.closest("#composer, .editor")) continue;   // these have their own project-specific drafts
+    if (el.closest("#composer, .editor, .addc, .edit-form")) continue;   // these have their own project-specific drafts
     const base = fieldKey(el, ""); const k = fieldKey(el, seen[base] = (seen[base] || 0) + 1);
     if (saved[k] != null && (!el.value || el.value === el.defaultValue)) { el.value = saved[k]; el.dispatchEvent(new Event("input")); }
   }
@@ -465,7 +489,6 @@ async function render() {
       const state = await loadState(slug);
       if (!current()) return;
       if (state.project.slug !== slug) throw new Error("Couldn't open this project.");
-      AI.pending = [];
       S = state; P = slug;
       localStorage.setItem("multaqa-project", P);
     } catch (err) {
@@ -493,6 +516,7 @@ async function renderView(current) {
   if (!P && !home) { location.hash = "#/"; return; }
   document.body.classList.toggle("at-home", home);
   if (!/^board(\/|$)/.test(view) || !LIVE || home) document.body.classList.remove("board-full");   // viewBoard turns it on when a board is shown
+  $("#q").setAttribute("aria-label", home ? "Search all projects" : "Search this project");
   $("#q").placeholder = matchMedia("(max-width: 760px)").matches ? "Search" : home ? "Search all projects" : "Search this project";
   $("#ai-btn").hidden = home || !aiOn();   // the AI works inside one project
   if (home && !LIVE && view.startsWith("spaces")) { toast(READ_ONLY); location.replace(location.pathname + location.search + "#/"); return; }
@@ -506,9 +530,7 @@ async function renderView(current) {
   const VIEW = { home: "Overview", todo: "TODO", cal: "Calendar", files: "Files", board: "Whiteboard", guide: "AI guide", newdoc: "New doc" };
   const vname = VIEW[view] || (view.startsWith("c/") ? "#" + view.slice(2) : view.startsWith("doc/") || view.startsWith("edit/") ? (S.docs.find(d => d.path === view.replace(/^(doc|edit)\//, ""))?.title || "Doc")
     : view.startsWith("search/") ? "Search" : view.startsWith("board/") ? "Whiteboard" : "");
-  const unreadAll = (S.channels || []).reduce((n, c) => n + unread(c), 0);
-  document.title = (unreadAll ? `(${unreadAll}) ` : "") + [vname, S.project?.name, "Multaqa"].filter(Boolean).join(" – ");
-  if (navigator.setAppBadge) (unreadAll ? navigator.setAppBadge(unreadAll) : navigator.clearAppBadge?.())?.catch?.(() => {});   // home-screen app icon
+  updateBadges(vname);
   if (!LIVE && /^(new-project|new-channel|new-board|newdoc|guide|edit\/)/.test(view)) {   // read-only: no create or edit pages
     toast(READ_ONLY);
     location.replace(location.pathname + location.search + R("home"));
@@ -821,6 +843,8 @@ function viewNewChannel() {
 
 // ---------- channel ----------
 let replyTo = null, showThread = null;
+const checkRead = () => $("#main .scroll")?.checkRead?.();
+document.addEventListener("visibilitychange", checkRead);
 async function viewChannel(name) {
   const current = viewGuard(), proj = P;
   const c = S.channels.find(x => x.name === name);
@@ -828,8 +852,10 @@ async function viewChannel(name) {
   const msgs = await api("/api/channel/" + encodeURIComponent(name));
   if (!current()) return;
   const seenBefore = seen[seenKey(name)];   // new since the last visit (none marked on a first visit)
-  markSeen(name, msgs.length); drawNav();
-  const hit = (location.search.match(/[?&]m=(\d+)/) || [])[1];
+  c.count = msgs.length;
+  drawNav(); updateBadges("#" + name);
+  const params = new URLSearchParams(location.search);
+  const hit = params.has("key") ? msgs.find(m => m.key === params.get("key"))?.id?.toString() : params.get("m");
 
   const list = scroll(h("div", { class: "intro" }, h("p", { class: "big" }, "#" + name), h("p", { class: "muted" }, c.topic)));
   // replies sit under their top message, one level deep, in time order; a reply whose top message is gone stays in place
@@ -874,15 +900,40 @@ async function viewChannel(name) {
   const old = $("#main .scroll"), same = old && old.dataset.chan === name;
   const wasBottom = !same || old.scrollHeight - old.scrollTop - old.clientHeight < 80, top = same ? old.scrollTop : 0;
   list.dataset.chan = name;
-  frame("#" + name, c.topic, list, null, composerFor(name));
+  const nextUnread = () => document.getElementById("m" + (seen[seenKey(name, proj)] || 0));
+  const jump = h("button", { class: "btn jump-new", type: "button", hidden: true,
+    onclick: () => nextUnread()?.scrollIntoView({ block: "center" }) }, "New messages");
+  frame("#" + name, c.topic, list, jump, composerFor(name));
   const firstNew = !same && !hit ? list.querySelector(".msg.new") : null;
-  if (hit) { showThread = null; $("#m" + hit)?.scrollIntoView({ block: "center" }); }
+  if (hit) { showThread = null; document.getElementById("m" + hit)?.scrollIntoView({ block: "center" }); }
   else if (!same && !showThread && firstNew && firstNew !== list.querySelector(".msg:last-of-type")) {
     firstNew.scrollIntoView({ block: "center" });   // a new reply to an older message: show it, not just the bottom
   }
   else if (showThread) { const k = showThread; showThread = null;   // just replied: show the reply under its message
     [...list.querySelectorAll(".msg")].filter(e => e.dataset.key === k || byKey.get(e.dataset.key)?.thread === k).pop()?.scrollIntoView({ block: "nearest" }); }
   else list.scrollTop = wasBottom ? list.scrollHeight : top;   // reading older messages: stay there
+  if (hit) history.replaceState(null, "", location.pathname + location.hash);
+
+  // Replies can sit far above the bottom. Advance in posting order only through messages in view.
+  const reached = () => {
+    if (!current() || !list.isConnected || document.hidden || !list.clientHeight) return;
+    if (phoneWidth() && document.body.matches(".ai-open, .nav-open")) return;
+    const before = seen[seenKey(name)];
+    let count = Math.min(before || 0, msgs.length);
+    const bounds = list.getBoundingClientRect();
+    // On a first visit the channel opens at the latest message. A search link can open anywhere.
+    if (before == null && !hit && list.scrollHeight - list.scrollTop - list.clientHeight < 2) count = msgs.length;
+    while (count < msgs.length) {
+      const rect = document.getElementById("m" + count).getBoundingClientRect();
+      if (rect.bottom <= bounds.top || rect.top >= bounds.bottom || Math.min(rect.bottom, bounds.bottom) - Math.max(rect.top, bounds.top) < Math.min(24, rect.height)) break;
+      count++;
+    }
+    jump.hidden = count >= msgs.length;
+    if (count !== before) { markSeen(name, count); drawNav(); updateBadges("#" + name); }
+  };
+  list.addEventListener("scroll", reached, { passive: true });
+  list.checkRead = reached;
+  reached();
 }
 
 function reactionRow(channel, m) {
@@ -994,21 +1045,23 @@ async function uploadOne(file, proj) {
 }
 async function uploadAll(files, onInsert, proj = P) {
   if (!files.length || needName()) return;
+  if (onInsert && !confirm(`Upload to ${proj} Files now? Everyone on this project can see the files before you send. Removing a link leaves the file there.`)) return;
   for (const f of files) {
     try {
       toast("Uploading " + f.name + "…");
       const r = await uploadOne(f, proj);
       // Keep a plain non-Latin name in the message, with the safe ASCII name as its link target.
       const label = /^[\p{L}\p{M}\p{N} ._-]+$/u.test(f.name) && /[^\x00-\x7f]/.test(f.name) ? f.name : r.name.replace(/^\d{8}-\d{4}-/, "");
-      if (onInsert) onInsert(r.kind === "image" ? `![${label}](file:${r.name})` : `[${label}](file:${r.name})`);
-      toast("Attached " + label);
+      const link = (r.kind === "image" ? "!" : "") + `[${label}](file:${r.name})`;
+      if (onInsert) onInsert(link);
+      toast(onInsert ? "Attached " + label : "Uploaded. Link: " + link);
     } catch (e) { toast(e.message); }
   }
   if (P === proj && await reloadState()) drawNav();
 }
 function pickFiles(onInsert, proj = P) {
   const inp = h("input", { type: "file", multiple: true, accept: ".png,.jpg,.jpeg,.gif,.webp,.pdf,.md,.html,.htm,.txt,.csv" });
-  inp.addEventListener("change", () => uploadAll([...inp.files], onInsert || (ins => { toast("Uploaded. Link: " + ins); }), proj));
+  inp.addEventListener("change", () => uploadAll([...inp.files], onInsert, proj));
   inp.click();
 }
 async function viewFile(name) {
@@ -1060,19 +1113,73 @@ function emojiPicker(anchor, onPick) {
   pop.querySelector("button").focus();
 }
 
+// Inline edits keep their original revision, even when a refresh brings a newer one.
+const inlineEdits = new Map();
+const editKey = (view, id) => P + "/" + view + "/" + id;
+function trackEdit(form, view, item) {
+  editing = true;
+  const proj = P, key = editKey(view, item.id);
+  const draft = inlineEdits.get(key) || { item, values: {} };
+  inlineEdits.set(key, draft);
+  for (const [name, value] of Object.entries(draft.values)) form.elements.namedItem(name).value = value;
+  const remember = () => {
+    draft.values = {};
+    for (const el of form.querySelectorAll("input")) if (el.value !== el.defaultValue) draft.values[el.name] = el.value;
+  };
+  form.addEventListener("input", remember, true);
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    if (draft.saving || needName()) return;
+    remember();
+    const sent = draft.values, data = Object.fromEntries(new FormData(form));
+    if (data.duration) data.duration = Number(data.duration);
+    const todo = view === "todo";
+    draft.saving = true;
+    try {
+      const saved = await api(`/api/${todo ? "todo" : "calendar"}/${encodeURIComponent(item.id)}/edit`, changedOnly(data, item), proj);
+      if (inlineEdits.get(key) !== draft) return;
+      if (draft.values === sent) inlineEdits.delete(key);
+      else {
+        // Keep edits made during the request, even if a field was changed back to its original value.
+        for (const name of Object.keys(sent)) if (!(name in draft.values)) draft.values[name] = item[name] ?? "";
+        draft.item = saved;
+      }
+      if (P !== proj || parseHash().view !== view) return;
+      editing = false; await refresh(true); toast(todo ? "Item changed" : "Event changed");
+    } catch (err) { toast(err.message); }
+    finally { draft.saving = false; }
+  });
+  $(".cancel-edit", form).onclick = () => {
+    remember();
+    if (Object.keys(draft.values).length && !confirm("Discard your changes?")) return;
+    inlineEdits.delete(key); editing = false; render();
+  };
+}
+window.addEventListener("beforeunload", e => {
+  if ([...inlineEdits.values()].some(d => Object.keys(d.values).length)) { e.preventDefault(); e.returnValue = ""; }
+});
+
 // ---------- TODO ----------
 let todoFilter = "open", openComments = new Set();
+const commentDrafts = new Map(), postingComments = new Set();
 async function viewTodo() {
   const current = viewGuard(), proj = P;
   const items = await api("/api/todo");
   if (!current()) return;
+  const hit = (location.search.match(/[?&]t=(t\d+)/) || [])[1];
   const who = me().toLowerCase();
-  const shown = items.filter(t => todoFilter === "all" || (todoFilter === "open" && !t.done) || (todoFilter === "done" && t.done) ||
-    (todoFilter === "mine" && !t.done && who && (t.who || "").toLowerCase().includes(who)));
+  const matches = t => todoFilter === "all" || (todoFilter === "open" && !t.done) || (todoFilter === "done" && t.done) ||
+    (todoFilter === "mine" && !t.done && who && (t.who || "").toLowerCase().includes(who));
+  const target = hit && items.find(t => t.id === hit);
+  if (target) {
+    if (!matches(target)) todoFilter = "all";
+    openComments.add(proj + "/" + hit);
+    history.replaceState(null, "", location.pathname + location.hash);
+  }
+  const shown = items.filter(matches);
   const groups = {};
   for (const t of shown) (groups[t.group || t.day || "Other"] ||= []).push(t);
   const done = items.filter(t => t.done).length;
-  const hit = (location.search.match(/[?&]t=(t\d+)/) || [])[1];
 
   const tabs = h("div", { class: "tabs", role: "group", "aria-label": "Show" },
     ...[["open", "Open", items.length - done], ["mine", "Mine", null], ["done", "Done", done], ["all", "All", items.length]].map(([f, label, n]) =>
@@ -1089,17 +1196,29 @@ async function viewTodo() {
 
   const row = t => {
     const cs = t.comments || [];
-    const open = openComments.has(t.id) || t.id === hit;
+    const key = proj + "/" + t.id;
+    const open = openComments.has(key) || t.id === hit;
     const input = countText(h("input", { placeholder: "Write a comment", "aria-label": "Comment", onfocus: () => editing = true, onblur: () => editing = false }), 5000);
+    input.value = commentDrafts.get(key) || "";
+    input.addEventListener("input", () => input.value ? commentDrafts.set(key, input.value) : commentDrafts.delete(key));
     const addC = async () => {
-      if (needName() || !input.value.trim() || !input.reportValidity() || input.disabled) return;
-      input.disabled = true;
-      try { await api(`/api/todo/${encodeURIComponent(t.id)}/comment`, { text: input.value }, proj); input.value = ""; if (!current()) return; openComments.add(t.id); editing = false; await refresh(true); }
-      catch (e) { toast(e.message); }
-      finally { input.disabled = false; }
+      const text = input.value;
+      if (needName() || !text.trim() || !input.reportValidity() || postingComments.has(key)) return;
+      postingComments.add(key);
+      commentDrafts.set(key, text);
+      try {
+        await api(`/api/todo/${encodeURIComponent(t.id)}/comment`, { text }, proj);
+        if (commentDrafts.get(key) === text) {
+          commentDrafts.delete(key);
+          const field = P === proj && $(".addc input", document.getElementById(t.id) || input);
+          if (field && field.value === text) field.value = "";
+        }
+        if (current()) { editing = false; await refresh(true); }
+      } catch (e) { toast(e.message); }
+      finally { postingComments.delete(key); }
     };
     input.addEventListener("keydown", e => { if (e.key === "Enter") addC(); });
-    const toggle = () => { openComments.has(t.id) ? openComments.delete(t.id) : openComments.add(t.id); render(); };
+    const toggle = () => { openComments.has(key) ? openComments.delete(key) : openComments.add(key); render(); };
     return h("li", { class: "task" + (t.done ? " done" : "") + (open ? " open" : "") + (t.id === hit ? " hit" : ""), id: t.id },
       h("div", { class: "task-row" },
         h("input", { type: "checkbox", class: "check", checked: t.done, disabled: !LIVE, "aria-label": "Done: " + t.text.replace(/\*/g, ""),
@@ -1131,23 +1250,22 @@ async function viewTodo() {
     shown.length ? null : h("div", { class: "empty-art" }, h("img", { src: "icons/empty-todo.jpg", alt: "" }),
       h("p", { class: "muted" }, todoFilter === "mine" ? (me() ? "Nothing open with your name on it." : "Add your name in the sidebar to see your items.") : "Nothing here yet. Add the first item above."))));
   frame("TODO", `${done} of ${items.length} done. Click an item to read and add comments.`, body);
+  for (const t of shown) {
+    const draft = inlineEdits.get(editKey("todo", t.id)), box = draft && $(".thread", document.getElementById(t.id));
+    if (box) editTodo(box, draft.item);
+  }
   if (hit) $("#" + hit)?.scrollIntoView({ block: "center" });
 }
 
 function editTodo(box, t) {
-  const current = viewGuard(), proj = P;
-  editing = true;
-  const f = h("form", { class: "quick-add edit-form", onsubmit: async ev => {
-    ev.preventDefault(); if (needName()) return;
-    try { await api(`/api/todo/${encodeURIComponent(t.id)}/edit`, changedOnly(Object.fromEntries(new FormData(ev.target)), t), proj); if (!current()) return; editing = false; openComments.add(t.id); await refresh(true); toast("Item changed"); }
-    catch (err) { toast(err.message); }
-  } },
+  const f = h("form", { class: "quick-add edit-form" },
     countText(h("input", { name: "text", value: t.text, required: true, "aria-label": "Item" }), 300),
     countText(h("input", { name: "who", value: t.who || "", placeholder: "Who", size: 12, "aria-label": "Who" }), 120),
     countText(h("input", { name: "group", value: t.group || "", placeholder: "Group or day", size: 12, "aria-label": "Group or day" }), 120),
     countText(h("input", { name: "ref", value: t.ref || "", placeholder: "Ref", size: 6, "aria-label": "Reference" }), 120),
-    h("button", { class: "btn primary" }, "Save"), h("button", { type: "button", class: "btn", onclick: () => { editing = false; render(); } }, "Cancel"),
+    h("button", { class: "btn primary" }, "Save"), h("button", { type: "button", class: "btn cancel-edit" }, "Cancel"),
     h("p", { class: "muted small" }, "The old values are kept in a comment."));
+  trackEdit(f, "todo", t);
   box.replaceChildren(f);
   f.querySelector("[name=text]").focus();
 }
@@ -1155,8 +1273,7 @@ function editTodo(box, t) {
 // ---------- calendar (timeline) ----------
 // ---------- calendar: Month, Week and Agenda views  ----------
 const CAL = { view: localStorage.getItem("multaqa-cal-view") || "", at: null, pick: null, adding: false };
-const calPhone = () => matchMedia("(max-width: 760px)").matches;
-const calView = () => CAL.view || (calPhone() ? "month" : "month");
+const calView = () => CAL.view || "month";
 const addDays = (d, n) => { const x = dt(d); x.setDate(x.getDate() + n); return localISO(x); };
 const weekStart = d => addDays(d, -((dt(d).getDay() + 6) % 7));   // weeks start on Monday
 const monthStart = d => d.slice(0, 8) + "01";
@@ -1177,6 +1294,9 @@ async function viewCal() {
   const evs = await api("/api/calendar");
   if (!current()) return;
   const today = localISO();
+  const eventId = new URLSearchParams(location.search).get("event");
+  const match = eventId && evs.find(e => e.id === eventId);
+  if (match) CAL.at = CAL.pick = match.start;
   CAL.at ||= today; CAL.pick ||= today;
   const view = calView();
   const form = h("form", { class: "quick-add write cal-add", hidden: view !== "agenda" && !CAL.adding, onsubmit: async e => {
@@ -1192,12 +1312,16 @@ async function viewCal() {
   const newOn = d => { CAL.pick = d; CAL.adding = true; form.hidden = false; form.start.value = d; form.title.focus(); };
 
   // event details, opened from Month or Week
-  const sheet = h("div", { class: "cal-sheet", hidden: true, onclick: e => { if (e.target === sheet) sheet.hidden = true; } });
+  const closeSheet = () => {
+    const cancel = $(".cancel-edit", sheet);
+    if (cancel) cancel.click(); else sheet.hidden = true;
+  };
+  const sheet = h("div", { class: "cal-sheet", hidden: true, onclick: e => { if (e.target === sheet) closeSheet(); } });
   const openEv = e => {
     const when = (e.end && e.end > e.start ? `${shortDate(e.start)} – ${shortDate(e.end)}` : shortDate(e.start)) + (e.time ? `, ${clock(hm(e.time))}–${clock(hm(e.time) + (e.duration || 60))}` : "");
     const card = h("div", { class: "cal-card " + evKind(e), role: "dialog", "aria-label": evName(e) },
       h("div", { class: "cal-card-top" }, h("span", { class: "cal-swatch" }), h("h2", { html: inline(evName(e)) }),
-        h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => { sheet.hidden = true; } }, "✕")),
+        h("button", { class: "icon-btn", "aria-label": "Close", onclick: closeSheet }, "✕")),
       h("p", { class: "cal-when" }, when),
       e.who ? h("p", {}, h("b", {}, "Who "), e.who) : null,
       e.where ? h("p", {}, h("b", {}, "Where "), h("span", { html: inline(e.where) })) : null,
@@ -1237,7 +1361,7 @@ async function viewCal() {
   let grid;
   if (view === "month") {
     const first = weekStart(monthStart(CAL.at)), last = addDays(first, 41), m = CAL.at.slice(0, 7);
-    const by = calByDay(evs, first, last), phone = calPhone(), max = phone ? 0 : 3;
+    const by = calByDay(evs, first, last), phone = phoneWidth(), max = phone ? 0 : 3;
     const cells = [];
     for (let i = 0; i < 42; i++) {
       const d = addDays(first, i), list = by[d] || [];
@@ -1261,7 +1385,7 @@ async function viewCal() {
       (by[CAL.pick] || []).length ? h("div", { class: "cal-list" }, ...(by[CAL.pick] || []).map(e => chip(e, CAL.pick)))
         : h("p", { class: "muted" }, "Nothing this day. ", h("button", { class: "linkish write", onclick: () => newOn(CAL.pick) }, "Add an event"))) : null;
     grid = h("div", { class: "cal-month" + (phone ? " compact" : "") }, h("div", { class: "cal-grid", role: "grid", "aria-label": title }, ...heads, ...cells), dayList);
-  } else if (view === "week" && calPhone()) {   // a phone is too narrow for 7 columns: the week as a list of days
+  } else if (view === "week" && phoneWidth()) {   // a phone is too narrow for 7 columns: the week as a list of days
     const first = weekStart(CAL.at), days = [...Array(7)].map((_, i) => addDays(first, i)), by = calByDay(evs, first, days[6]);
     grid = h("div", { class: "cal-weeklist" }, ...days.map(d => h("section", { class: "cal-wl-day" + (d === today ? " today" : "") + (d < today ? " past" : "") },
       h("h3", {}, h("span", { class: "cal-num" }, String(dt(d).getDate())), dt(d).toLocaleDateString(undefined, { weekday: "long" }), d === today ? h("span", { class: "tl-today" }, "Today") : null),
@@ -1273,7 +1397,7 @@ async function viewCal() {
     const allday = days.map(d => (by[d] || []).filter(e => !(e.time && e.start === d)));
     let h0 = 8, h1 = 20;
     for (const col of timed) for (const e of col) { h0 = Math.min(h0, Math.floor(hm(e.time) / 60)); h1 = Math.max(h1, Math.ceil((hm(e.time) + (e.duration || 60)) / 60)); }
-    const HOUR = calPhone() ? 52 : 56, top = mins => (mins - h0 * 60) / 60 * HOUR, nowM = hm(new Date().toTimeString().slice(0, 5));
+    const HOUR = phoneWidth() ? 52 : 56, top = mins => (mins - h0 * 60) / 60 * HOUR, nowM = hm(new Date().toTimeString().slice(0, 5));
     const col = (d, list) => {
       // side by side when they overlap
       const lanes = [], placed = list.map(e => { const a = hm(e.time), b = a + (e.duration || 60); let k = lanes.findIndex(end => end <= a); if (k < 0) { k = lanes.length; lanes.push(b); } else lanes[k] = b; return { e, a, b, k }; });
@@ -1298,7 +1422,7 @@ async function viewCal() {
     grid = keys.length ? h("ol", { class: "timeline" }, ...keys.map(d => h("li", { class: "tl" + (d === today ? " now" : "") + (d < today ? " past" : "") },
       h("div", { class: "tl-date" }, h("span", { class: "tl-day" }, String(dt(d).getDate())),
         h("span", { class: "tl-sub" }, dt(d).toLocaleDateString(undefined, { weekday: "short", month: "short" })), d === today ? h("span", { class: "tl-today" }, "Today") : null),
-      h("div", { class: "tl-events" }, days[d].map(e => h("div", { class: "ev" + (/milestone/i.test(e.title) ? " milestone" : "") },
+      h("div", { class: "tl-events" }, days[d].map(e => h("div", { "data-event": e.id, class: "ev" + (/milestone/i.test(e.title) ? " milestone" : "") },
         h("div", { class: "ev-title", html: inline(evName(e)) }),
         h("div", { class: "ev-meta" }, /milestone/i.test(e.title) ? h("span", { class: "chip ref" }, "Milestone") : null,
           e.time ? h("span", { class: "chip" }, `${clock(hm(e.time))}, ${e.duration || 60} min`) : null,
@@ -1312,7 +1436,20 @@ async function viewCal() {
   const body = scroll(page("cal-page", bar, form, grid), sheet);
   frame("Calendar", "Get the .ics file and open it to add these dates to Google or Apple Calendar", body,
     h("a", { class: "btn", href: LIVE ? `/api/calendar.ics?p=${encodeURIComponent(P)}` : `${P}.ics`, download: `${P}.ics` }, "Get .ics file"));
-  sheet.addEventListener("keydown", e => { if (e.key === "Escape") { e.stopPropagation(); sheet.hidden = true; } });
+  sheet.addEventListener("keydown", e => { if (e.key === "Escape") { e.stopPropagation(); closeSheet(); } });
+  for (const row of grid.querySelectorAll(".ev[data-event]")) {
+    const draft = inlineEdits.get(editKey("cal", row.dataset.event));
+    if (draft) editEvent(row, draft.item);
+  }
+  if ($(".edit-form", grid)) return;
+  if (view !== "agenda") {
+    const draft = evs.map(e => inlineEdits.get(editKey("cal", e.id))).find(Boolean);
+    if (draft) { openEv(draft.item); editEvent($(".cal-card", sheet), draft.item); return; }
+  }
+  if (match) {
+    history.replaceState(null, "", location.pathname + location.hash);
+    openEv(match); return;
+  }
   if (location.search) return;
   requestAnimationFrame(() => {
     if (view === "agenda") { const now = $("#main .tl.now") || [...document.querySelectorAll("#main .tl:not(.past)")][0]; now?.scrollIntoView({ block: "start" }); }
@@ -1321,15 +1458,7 @@ async function viewCal() {
 }
 
 function editEvent(box, e) {
-  const current = viewGuard(), proj = P;
-  editing = true;
-  const f = h("form", { class: "quick-add edit-form", onsubmit: async ev => {
-    ev.preventDefault(); if (needName()) return;
-    const data = Object.fromEntries(new FormData(ev.target));
-    if (data.duration) data.duration = Number(data.duration);
-    try { await api(`/api/calendar/${encodeURIComponent(e.id)}/edit`, changedOnly(data, e), proj); if (!current()) return; editing = false; await refresh(true); toast("Event changed"); }
-    catch (err) { toast(err.message); }
-  } },
+  const f = h("form", { class: "quick-add edit-form" },
     h("label", { class: "dl" }, "From", h("input", { name: "start", type: "date", value: e.start, required: true })),
     h("label", { class: "dl" }, "To", h("input", { name: "end", type: "date", value: e.end || "" })),
     h("input", { name: "time", type: "time", value: e.time || "", "aria-label": "Time" }),
@@ -1338,7 +1467,8 @@ function editEvent(box, e) {
     countText(h("input", { name: "who", value: e.who || "", placeholder: "Who", "aria-label": "Who" }), 120),
     countText(h("input", { name: "where", value: e.where || "", placeholder: "Where or call link", "aria-label": "Where" }), 300),
     countText(h("input", { name: "notes", value: e.notes || "", placeholder: "Notes", "aria-label": "Notes" }), 2000),
-    h("button", { class: "btn primary" }, "Save"), h("button", { type: "button", class: "btn", onclick: () => { editing = false; render(); } }, "Cancel"));
+    h("button", { class: "btn primary" }, "Save"), h("button", { type: "button", class: "btn cancel-edit" }, "Cancel"));
+  trackEdit(f, "cal", e);
   box.replaceChildren(f);
   f.querySelector("[name=title]").focus();
 }
@@ -1388,7 +1518,8 @@ function boardForce(btn, on) {
 }
 function boardUrl(name) {
   const base = location.hostname.endsWith(".ts.net") ? S.board_base_ts : S.board_base;
-  return base ? `${base}/?b=${encodeURIComponent(name)}` : "";
+  const item = new URLSearchParams(location.search).get("item");
+  return base ? `${base}/?b=${encodeURIComponent(name)}` + (item ? "&item=" + encodeURIComponent(item) : "") : "";
 }
 function viewBoard(name) {
   const b = (S.boards || []).find(x => x.name === name);
@@ -1538,6 +1669,13 @@ function drawStaticBoard(pane, view, b, els) {
   };
   const start = () => {   // on a phone the whole board is too small to read: begin at a readable size, top left
     fit();
+    const item = new URLSearchParams(location.search).get("item");
+    if (nodes.has(item)) {
+      const r = rect(byId.get(item));
+      k = Math.min(1.25, (vw - 32) / r.w, (vh - 64) / r.h);
+      tx = vw / 2 - center(r).x * k; ty = vh / 2 - center(r).y * k;
+      nodes.get(item).classList.add("hit"); apply(); return;
+    }
     if (vw < 640 && k < .75) { k = .75; tx = 14 - box.x0 * k; ty = (vh - bh * k) / 2 - box.y0 * k; apply(); }
   };
   const btn = (t, name, fn) => h("button", { type: "button", class: "sb-btn", "aria-label": name, title: name, onclick: fn }, t);
@@ -1674,7 +1812,7 @@ async function viewEdit(path) {
   if (!current()) return;
   if (G && !d.text) d.text = "# " + (S.project?.name || "") + ": notes for AIs\n\n";
   editing = true;
-  let base = d.mtime, savedText = d.text, theirs = null;
+  let base = d.mtime, savedText = d.text, theirs = null, beforePeek = "";
   const pathIn = h("input", { value: path || "notes/new-doc.md", size: 30, disabled: !!path, "aria-label": "Path in docs/" });
   const ta = h("textarea", { class: "md-src", spellcheck: "true", "aria-label": "Markdown", dir: "auto" });
   // a draft remembers which saved version it started from, so an old draft never quietly replaces newer text
@@ -1686,22 +1824,33 @@ async function viewEdit(path) {
   // base on disk until that save succeeds, even after choosing Keep mine.
   let draftBase = stale ? draft.base : base;
   const preview = h("article", { class: "doc md md-preview", "aria-label": "Preview" });
-  const status = h("span", { class: "ed-status" });
+  const status = h("span", { class: "ed-status", role: "status" });
+  const backup = `multaqa-replaced:${proj}:${path}`;
+  const restore = h("button", { class: "btn", hidden: !path || localStorage.getItem(backup) === null, onclick: () => {
+    const mine = localStorage.getItem(backup);
+    if (mine === null || saving || (dirty() && !confirm("Replace your draft with your saved copy?"))) return;
+    ta.value = mine; stale = true; draftBase = null; upd();
+    toast("Your version is back. Check it, then press Save.");
+  } }, "Restore my version");
+  const retry = h("button", { class: "btn", hidden: true, onclick: () => save(false) }, "Retry");
   const banner = h("div", { class: "ed-banner", hidden: true });
   const dirty = () => ta.value !== savedText;
   const words = () => (ta.value.match(/\S+/g) || []).length;
-  let saving = false, autoT = 0;
+  let saving = false, failed = false, autoT = 0;
   const auto = () => path && !stale && localStorage.getItem("multaqa-autosave") !== "off";
   const showStatus = () => {
-    status.textContent = `${saving ? "Saving…" : dirty() ? (stale ? "Older draft: autosave paused" : auto() ? "Kept on this device · saving soon" : "Unsaved changes (kept on this device)") : "Saved"} · ${words()} words`;
-    status.classList.toggle("warn", dirty() && !auto() && !saving);
+    retry.hidden = !failed || !dirty() || saving || stale;
+    const label = saving ? "Saving…" : !dirty() ? "Saved" : stale ? "Older draft: autosave paused"
+      : failed ? "Save failed · kept on this device" : autoT ? "Kept on this device · saving soon" : "Unsaved changes (kept on this device)";
+    status.textContent = `${label} · ${words()} words`;
+    status.classList.toggle("warn", dirty() && (failed || !auto()) && !saving);
   };
   let raf = 0;
   const upd = (e) => {
     cancelAnimationFrame(raf);
-    raf = requestAnimationFrame(() => { preview.innerHTML = md(ta.value); showStatus(); });
+    raf = requestAnimationFrame(() => { preview.innerHTML = md(beforePeek ? theirs.text : ta.value); showStatus(); });
     if (dirty()) localStorage.setItem(key, JSON.stringify({ text: ta.value, base: draftBase })); else localStorage.removeItem(key);
-    clearTimeout(autoT);
+    clearTimeout(autoT); autoT = 0;
     if (e && auto() && dirty()) autoT = setTimeout(() => save(true), 1500);   // only after real typing
   };
   ta.addEventListener("input", upd); upd();
@@ -1729,11 +1878,11 @@ async function viewEdit(path) {
     if (quiet === true ? !dirty() || saving || !auto() : needName()) return false;
     if (saving || (stale && quiet === undefined)) return false;   // Ask AI cannot approve replacing a newer doc
     const p = path || pathIn.value.trim(), sent = ta.value;
-    saving = true; showStatus();
+    clearTimeout(autoT); autoT = 0; saving = true; showStatus();
     try {
       const stored = localStorage.getItem(key);
       const r = await api(G ? "/api/guide" : "/api/doc", { ...(G ? {} : { path: p }), text: sent, base_mtime: base }, proj);
-      draftBase = base = r.mtime; stale = false; savedText = r.text;
+      failed = false; draftBase = base = r.mtime; stale = false; savedText = r.text;
       if (ta.value === sent) {
         ta.value = r.text;
         if (localStorage.getItem(key) === stored) localStorage.removeItem(key);
@@ -1744,7 +1893,7 @@ async function viewEdit(path) {
       if (!path && await reloadState() && current()) { editing = false; location.hash = R("edit/" + p, proj); }
       return true;
     } catch (e) {
-      saving = false; showStatus();
+      saving = false; failed = true; showStatus();
       if (/changed this doc/.test(e.message)) { await checkRemote(true); } else toast(quiet === true ? "Autosave failed: " + e.message + " Your text is kept on this device." : e.message);
       return false;
     }
@@ -1770,28 +1919,36 @@ async function viewEdit(path) {
   async function checkRemote(force) {
     if (!path || !document.body.contains(ta)) return;
     const r = await load().catch(() => null);
-    if (!ta.isConnected || !r || saving || r.mtime === base) return;
+    if (!ta.isConnected || !r || saving || r.mtime === base || r.mtime === theirs?.mtime) return;
     if (!dirty() && !force) {
       const at = ta.selectionStart; ta.value = r.text; savedText = r.text; draftBase = base = r.mtime; ta.setSelectionRange(at, at); upd();
       toast("Updated with the latest changes"); flash(preview); return;
     }
     theirs = r; stale = true; clearTimeout(autoT); showStatus();   // no autosave until they choose
-    let peek = false;
+    const backToMine = () => {
+      if (beforePeek) setMode(beforePeek, false);
+      beforePeek = ""; preview.classList.remove("theirs"); preview.innerHTML = md(ta.value);
+    };
+    backToMine();
     const peekBtn = h("button", { class: "btn", onclick: () => {
-      peek = !peek; preview.innerHTML = md(peek ? theirs.text : ta.value); preview.classList.toggle("theirs", peek);
-      peekBtn.textContent = peek ? "Back to mine" : "See their version";
-      if (peek && grid.classList.contains("write")) setMode("split");
+      if (beforePeek) { backToMine(); peekBtn.textContent = "See their version"; return; }
+      beforePeek = modes.find(m => grid.classList.contains(m));
+      preview.innerHTML = md(theirs.text); preview.classList.add("theirs");
+      peekBtn.textContent = "Back to mine";
+      setMode(phoneWidth() || beforePeek === "preview" ? "preview" : "split", false);
     } }, "See their version");
     banner.replaceChildren(h("span", {}, "Someone changed this doc while you were editing. Autosave is paused until you choose."), peekBtn,
       h("button", { class: "btn", onclick: () => {
         const mine = ta.value;
-        localStorage.setItem(`multaqa-replaced:${proj}:${path}`, mine);   // your text isn't thrown away
-        navigator.clipboard?.writeText(mine).catch(() => {});
-        ta.value = theirs.text; savedText = theirs.text; draftBase = base = theirs.mtime; stale = false; banner.hidden = true; upd(); flash(preview);
-        toast("Now showing their version. Your text is copied, so you can paste parts of it back.");
+        localStorage.setItem(backup, mine); restore.hidden = false; failed = false;
+        backToMine(); ta.value = theirs.text; savedText = theirs.text; draftBase = base = theirs.mtime; stale = false; banner.hidden = true; upd(); flash(preview);
+        toast("Now showing their version. Yours is kept on this device.");
+        navigator.clipboard?.writeText(mine).then(() => {
+          if (current()) toast("Your version was copied and kept on this device.");
+        }).catch(() => {});
       } }, "Use theirs"),
       h("button", { class: "btn", onclick: () => {
-        base = theirs.mtime; banner.hidden = true; preview.innerHTML = md(ta.value); preview.classList.remove("theirs");
+        base = theirs.mtime; banner.hidden = true; backToMine();
         stale = true; showStatus();
         toast("Keeping yours. Autosave stays paused: press Save (⌘S) to replace their version.");
       } }, "Keep mine"));
@@ -1802,10 +1959,15 @@ async function viewEdit(path) {
 
   const modes = ["write", "split", "preview"];
   const grid = h("div", { class: "ed-grid split" }, h("div", { class: "ed-pane src" }, ta), h("div", { class: "ed-pane out" }, preview));
-  const setMode = m => { modes.forEach(x => grid.classList.toggle(x, x === m)); seg.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.m === m))); localStorage.setItem("multaqa-edmode", m); };
+  const setMode = (m, remember = true) => {
+    if (phoneWidth() && m === "split") m = "write";
+    modes.forEach(x => grid.classList.toggle(x, x === m));
+    seg.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.m === m)));
+    if (remember) localStorage.setItem("multaqa-edmode", m);
+  };
   const seg = h("div", { class: "seg", role: "group", "aria-label": "View" },
     ["Write", "Split", "Preview"].map((t, k) => h("button", { type: "button", "data-m": modes[k], onclick: () => setMode(modes[k]) }, t)));
-  setMode(matchMedia("(max-width: 760px)").matches && localStorage.getItem("multaqa-edmode") === "split" ? "write" : localStorage.getItem("multaqa-edmode") || "split");
+  setMode(localStorage.getItem("multaqa-edmode") || "split", false);
   const bar = h("div", { class: "ed-bar" },
     h("div", { class: "ed-toolbar", role: "toolbar", "aria-label": "Formatting" },
       MDTOOLS.map(t => t ? h("button", { type: "button", class: "tb", title: t[1], "aria-label": t[1], onmousedown: e => e.preventDefault(), onclick: () => t[2](ta) }, t[0]) : h("span", { class: "tb-sep" }))),
@@ -1823,7 +1985,7 @@ async function viewEdit(path) {
     G ? "CLAUDE.md: what every AI reads first in this project. Keep it short." : path ? "docs/" + path : "Write in Markdown; the page shows beside it",
     h("div", { class: "editor" },
       path ? null : h("div", { class: "edit-bar" }, h("span", {}, "docs/"), pathIn, h("span", { class: "muted" }, "Use / for folders, like plan/week-1.md")),
-      bar, banner, grid),
+      bar, banner, h("div", { class: "ed-recovery" }, retry, restore), grid),
     h("span", { class: "btn-row" }, status, S.ai && LIVE ? h("button", { class: "btn ai-mini", onclick: () => openAI("") }, "✦ Ask AI") : null,
       h("button", { class: "btn", onclick: cancel }, path ? "Close" : "Cancel"), h("button", { class: "btn primary", onclick: save }, "Save")));
   ta.focus(); ta.setSelectionRange(0, 0);
@@ -1843,15 +2005,27 @@ async function viewHistory(name) {
 }
 
 // ---------- search ----------
-function hl(text, q) {   // escaped text with the query marked
-  const e = esc(text), qe = esc(q);
-  if (!qe) return e;
-  return e.replace(new RegExp(qe.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), m => `<mark>${m}</mark>`);
-}
-function snippet(text, q) {
-  const i = Math.max(0, text.toLowerCase().indexOf(q.toLowerCase()));
-  const s = Math.max(0, i - 60);
-  return (s ? "…" : "") + text.slice(s, s + 220).replace(/\s+/g, " ") + (text.length > s + 220 ? "…" : "");
+function hl(text, q, ranges) {
+  const chars = [...text];
+  if (!ranges) {   // static export or older server
+    const offsets = chars.flatMap((ch, i) => foldText(ch).split("").map(() => i));
+    offsets.push(chars.length);
+    const folded = foldText(text);
+    ranges = [];
+    for (const word of foldText(q).split(/\s+/).filter(Boolean)) {
+      for (let i = folded.indexOf(word); i >= 0; i = folded.indexOf(word, i + word.length)) {
+        ranges.push([offsets[i], offsets[i + word.length]]);
+      }
+    }
+    ranges.sort((a, b) => a[0] - b[0]);
+  }
+  let out = "", pos = 0;
+  for (const [start, end] of ranges) {
+    if (end <= pos) continue;
+    out += esc(chars.slice(pos, start).join("")) + "<mark>" + esc(chars.slice(Math.max(pos, start), end).join("")) + "</mark>";
+    pos = end;
+  }
+  return out + esc(chars.slice(pos).join(""));
 }
 async function viewSearch(q, all) {
   const current = viewGuard();
@@ -1859,7 +2033,14 @@ async function viewSearch(q, all) {
   const scope = all ? "all projects" : S.project.name;
   frame("Search", `Searching ${scope}…`, scroll(page("", h("p", { class: "muted pad" }, h("span", { class: "shimmer" }, "Searching…")))));
   // one request: the server searches messages, TODO, docs, calendar and whiteboards (Arabic marks ignored)
-  const hits = q ? await api(`/api/search?q=${encodeURIComponent(q)}&n=60` + (all ? "&p=*" : "")).catch(() => []) : [];
+  const retry = h("button", { class: "btn", onclick: render }, "Retry");
+  let response;
+  try { response = q ? await api(`/api/search?q=${encodeURIComponent(q)}&n=61` + (all ? "&p=*&details=1" : "")) : []; }
+  catch (e) {
+    if (current()) frame("Search", scope, scroll(page("", h("p", { role: "alert" }, "Search failed. ", e.message, " ", retry))));
+    return;
+  }
+  const hits = response.hits || response;
   if (!current()) return;
   const where = x => {
     if (all) {   // links into the hit's own project
@@ -1870,17 +2051,25 @@ async function viewSearch(q, all) {
   };
   const whereIn = (x, project = P) => {
     const ch = (x.where.match(/^#([^ ]+)/) || [])[1];
-    if (x.kind === "message") return { kind: "#" + (x.channel || ch), href: x.id != null ? RQ("m=" + x.id, "c/" + (x.channel || ch), project) : R("c/" + (x.channel || ch), project) };
-    if (x.kind === "todo") return { kind: "TODO", href: RQ("t=" + x.where, "todo", project) };
-    if (x.kind === "doc") return { kind: "Doc", href: R("doc/" + x.where, project) };
-    if (x.kind === "event") return { kind: "Calendar", href: R("cal", project) };
-    const b = x.where.split(" ")[0];
-    return { kind: "Whiteboard", href: b === project ? R("board", project) : R("board/" + b, project) };
+    if (x.kind === "message") {
+      const channel = x.channel || ch, key = x.key || x.where.split(" key ").slice(1).join(" key ");
+      const target = key ? "key=" + encodeURIComponent(key) : "m=" + x.id;
+      return { kind: "#" + channel, href: RQ(target, "c/" + channel, project) };
+    }
+    if (x.kind === "todo") return { kind: "TODO", href: RQ("t=" + encodeURIComponent(x.id || x.where), "todo", project) };
+    if (x.kind === "doc") return { kind: "Doc", href: R("doc/" + (x.path || x.where), project) };
+    if (x.kind === "event") return { kind: "Calendar", href: RQ("event=" + encodeURIComponent(x.id || x.where), "cal", project) };
+    const b = x.board || x.where.split(" ")[0], item = x.id || x.where.split(" item ")[1];
+    const view = b === project ? "board" : "board/" + b;
+    return { kind: "Whiteboard", href: item ? RQ("item=" + encodeURIComponent(item), view, project) : R(view, project) };
   };
-  const found = hits.map(x => ({ ...where(x), by: x.at ? dayLabel(day(x.at)) : "", text: x.snippet }));
-  const body = scroll(page("", found.length ? h("ul", { class: "results" }, found.map(f => h("li", {}, h("a", { href: f.href },
-      h("div", { class: "r-meta" }, h("span", { class: "chip" }, f.kind), h("span", {}, f.by)), h("div", { html: hl(snippet(f.text, q), q) })))))
-    : h("p", { class: "muted pad" }, q ? `Nothing in ${scope} matches “${q}”.` : "Type in the search box at the top and press Enter.")));
+  const found = hits.slice(0, 60).map(x => ({ ...where(x), by: x.at ? dayLabel(day(x.at)) : "", text: x.snippet, ranges: x.ranges }));
+  const body = scroll(page("",
+    response.partial ? h("p", { role: "alert" }, "Some projects could not be searched. ", retry) : null,
+    hits.length > 60 ? h("p", { role: "status" }, "Showing the first 60 results. Add more words to narrow your search.") : null,
+    found.length ? h("ul", { class: "results" }, found.map(f => h("li", {}, h("a", { href: f.href },
+      h("div", { class: "r-meta" }, h("span", { class: "chip" }, f.kind), h("span", {}, f.by)), h("div", { dir: "auto", html: hl(f.text, q, f.ranges) })))))
+    : response.partial ? null : h("p", { class: "muted pad" }, q ? `Nothing in ${scope} matches “${q}”.` : "Type in the search box at the top and press Enter.")));
   frame("Search", `${found.length} ${found.length === 1 ? "result" : "results"} for “${q}” in ${scope}`, body);
 }
 
@@ -1976,7 +2165,9 @@ async function refresh(force) {
   }
   if (!(await reloadState()) || !current()) return;
   if (editingDoc() || (!force && (editing || typingNow()))) {
-    drawNav(); drawRail(); pendingRender = !editingDoc(); return;
+    drawNav(); drawRail();
+    if (parseHash().view.startsWith("c/")) updateBadges("#" + parseHash().view.slice(2));
+    pendingRender = !editingDoc(); return;
   }
   await render();
 }
@@ -1986,9 +2177,11 @@ async function init() {
   if (theme === "dark" || (!theme && matchMedia("(prefers-color-scheme: dark)").matches)) document.documentElement.classList.add("dark");
   applyColors(savedColors());
   const setNav = window.setNav = open => {
+    if (open && atHome()) return;
     const was = document.body.classList.contains("nav-open");
     document.body.classList.toggle("nav-open", open); $("#menu").setAttribute("aria-expanded", String(open));
     if (open && !was) setTimeout(() => ($("#side .on") || $("#side a, #side button"))?.focus({ preventScroll: true }), 50);
+    if (!open && was) checkRead();
     if (!open && was && document.activeElement?.closest("#side, #rail")) $("#menu").focus();
   };
   document.addEventListener("keydown", e => {
@@ -1996,6 +2189,7 @@ async function init() {
     if (document.body.classList.contains("nav-open")) setNav(false);
     else if (document.body.classList.contains("board-full")) $(".board-exit")?.click();
   });
+  $(".skip").addEventListener("click", e => { e.preventDefault(); $("#main").focus(); });
   $("#menu").addEventListener("click", () => setNav(!document.body.classList.contains("nav-open")));
   $("#scrim").addEventListener("click", () => setNav(false));
   window.addEventListener("hashchange", () => setNav(false));
@@ -2100,11 +2294,15 @@ init().catch(e => {   // e.g. the Mac is asleep, or Tailscale is off on this pho
 });
 
 // ---------- Ask AI: a side panel that runs Claude on this computer with Multaqa's tools only ----------
-const AI = { busy: false, ctl: null, pending: [] };
+const aiProjects = new Map();
+function aiState(proj = P) {
+  if (!aiProjects.has(proj)) aiProjects.set(proj, { text: "", busy: false, ctl: null, pending: [] });
+  return aiProjects.get(proj);
+}
 const aiKey = () => `multaqa-ai:${P}`;
 function aiConv() {
   let c; try { c = JSON.parse(localStorage.getItem(aiKey())) || { items: [] }; } catch { c = { items: [] }; }
-  if (!AI.busy) for (const it of c.items) for (const s of it.parts || it.steps || []) if ((s.k === "s" || !s.k) && (s.state || "run") === "run") s.state = "stop";
+  if (!aiState().busy) for (const it of c.items) for (const s of it.parts || it.steps || []) if ((s.k === "s" || !s.k) && (s.state || "run") === "run") s.state = "stop";
   return c;
 }
 function aiSave(c) { c.items = c.items.slice(-40); localStorage.setItem(aiKey(), JSON.stringify(c)); }
@@ -2170,12 +2368,12 @@ function openAI(prefill) {
   if (!fresh) drawAI();
   const inp = $("#ai-in");
   if (!inp) return;
-  if (prefill) inp.value = prefill;
+  if (prefill) { inp.value = prefill; inp.dispatchEvent(new Event("input")); }
   if (!coarse.matches) inp.focus();
   else if (prefill) setTimeout(() => inp.focus({ preventScroll: true }), 340);   // after the slide, so the keyboard doesn't fight it
   else $("#ai")?.focus({ preventScroll: true });
 }
-function closeAI() { document.body.classList.remove("ai-open"); $("#ai-btn")?.setAttribute("aria-expanded", "false"); $("#ai-btn")?.focus(); }
+function closeAI() { document.body.classList.remove("ai-open"); checkRead(); $("#ai-btn")?.setAttribute("aria-expanded", "false"); $("#ai-btn")?.focus(); }
 function toggleAI() { document.body.classList.contains("ai-open") ? closeAI() : openAI(""); }
 
 // An answer is a list of parts in the order they happened: text (growing as it is written) and steps.
@@ -2195,12 +2393,12 @@ const iconBtn = (name, label, onclick, cls = "", extra = {}) =>
   h("button", { type: "button", class: "ai-ib " + cls, title: label, "aria-label": label, onclick, html: ICON[name], ...extra });
 const aiModel = () => localStorage.getItem("multaqa-ai-model") === "opus" ? "opus" : "sonnet";
 
-function stepLink(name, i = {}) {
-  if (i.path) return { href: R("doc/" + i.path), label: "docs/" + i.path };
-  if (i.channel) return { href: R("c/" + i.channel), label: "#" + i.channel };
-  if (/todo/.test(name)) return { href: R("todo"), label: "TODO" + (i.id ? " " + i.id : "") };
-  if (/event|meeting/.test(name)) return { href: R("cal"), label: "Calendar" };
-  if (/whiteboard/.test(name)) return { href: i.board ? R("board/" + i.board) : R("board"), label: "Whiteboard" };
+function stepLink(name, i = {}, proj = P) {
+  if (i.path) return { href: R("doc/" + i.path, proj), label: "docs/" + i.path };
+  if (i.channel) return { href: R("c/" + i.channel, proj), label: "#" + i.channel };
+  if (/todo/.test(name)) return { href: R("todo", proj), label: "TODO" + (i.id ? " " + i.id : "") };
+  if (/event|meeting/.test(name)) return { href: R("cal", proj), label: "Calendar" };
+  if (/whiteboard/.test(name)) return { href: i.board ? R("board/" + i.board, proj) : R("board", proj), label: "Whiteboard" };
   return null;
 }
 function aiParts(it) {   // older saved answers kept steps and texts apart
@@ -2242,7 +2440,7 @@ function aiMsg(it, live, last, prev) {
       const b = e.currentTarget;
       navigator.clipboard?.writeText(text).then(() => { b.innerHTML = ICON.check; b.title = "Copied"; setTimeout(() => { b.innerHTML = ICON.copy; b.title = "Copy"; }, 1500); });
     }) : null,
-    last && prev ? iconBtn("again", it.error ? "Try again" : "Ask again", () => aiSend(prev.text, prev.images, proj)) : null,
+    last && prev ? iconBtn("again", it.error ? "Try again" : "Ask again", () => aiSend(prev.text, prev.images || [], proj)) : null,
     it.seconds ? h("span", { class: "ai-time", title: "Time for this answer" }, `${it.seconds} s`) : null) : null;
   return h("div", { class: "ai-a" + (live ? " live" : "") },
     ...out,
@@ -2255,7 +2453,7 @@ function aiMsg(it, live, last, prev) {
 
 function drawAI() {
   if (DEMO_AI) return drawDemoAI();
-  const el = aiPanel(), c = aiConv(), here = aiHere(), proj = P;
+  const el = aiPanel(), c = aiConv(), here = aiHere(), proj = P, AI = aiState();
   // keep what they're typing, focus and reading position across redraws while an answer streams in
   const old = $("#ai-in"), oldLog = el.querySelector(".ai-log");
   const keep = old && old.dataset.project === P ? { v: old.value, focus: document.activeElement === old, a: old.selectionStart, b: old.selectionEnd } : null;
@@ -2274,33 +2472,37 @@ function drawAI() {
     title: coarse.matches ? "" : "Enter sends · Shift+Enter makes a new line" });
   inp.addEventListener("input", () => { inp.style.height = "auto"; inp.style.height = Math.min(160, inp.scrollHeight) + "px"; });
   countText(inp, 4000);
-  if (keep) inp.value = keep.v;
+  inp.addEventListener("input", () => AI.text = inp.value);
+  inp.value = keep ? keep.v : AI.text;
   inp.addEventListener("keydown", e => {
     // on a phone Return is a new line (Send is the button); on a computer Enter sends
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !coarse.matches) { e.preventDefault(); aiSend(inp.value, null, proj); }
     if (e.key === "ArrowUp" && !inp.value) {   // bring back the last question
       const lastQ = [...c.items].reverse().find(x => x.role === "user" && x.text);
-      if (lastQ) { e.preventDefault(); inp.value = lastQ.text; }
+      if (lastQ) { e.preventDefault(); inp.value = lastQ.text; inp.dispatchEvent(new Event("input")); }
     }
     if (e.key === "Escape") closeAI();
   });
   inp.addEventListener("paste", e => { const f = [...(e.clipboardData?.files || [])].filter(x => x.type.startsWith("image/")); if (f.length) { e.preventDefault(); aiAttach(f, proj); } });
-  const thumbs = h("div", { class: "ai-pending" }, AI.pending.map((n, k) => h("span", { class: "thumb" },
-    h("img", { src: fileUrl(n), alt: "" }), h("button", { type: "button", "aria-label": "Remove picture", onclick: () => { AI.pending.splice(k, 1); drawAI(); } }, "×"))));
-  const model = h("select", { class: "ai-model", "aria-label": "AI model", title: "Sonnet answers fast; Opus thinks harder (slower)", disabled: AI.busy,
+  const thumbs = h("div", { class: "ai-pending" }, AI.pending.map((pic, k) => h("span", { class: "thumb" },
+    h("img", { src: pic.preview, alt: pic.file.name }), h("button", { type: "button", disabled: AI.uploading,
+      "aria-label": pic.name ? "Remove from message only" : "Remove picture", onclick: () => { AI.pending.splice(k, 1); drawAI(); } }, "×"))));
+  const model = h("select", { class: "ai-model", "aria-label": "AI model", title: "Sonnet answers fast; Opus thinks harder (slower)", disabled: AI.busy || AI.uploading,
     onchange: e => localStorage.setItem("multaqa-ai-model", e.target.value) },
     h("option", { value: "sonnet" }, "Sonnet · fast"), h("option", { value: "opus" }, "Opus · best"));
   model.value = aiModel();
-  const box = h("div", { class: "ai-box" + (AI.busy ? " busy" : "") }, thumbs, inp,
+  const box = h("div", { class: "ai-box" + (AI.busy ? " busy" : "") }, thumbs,
+    AI.pending.length ? h("small", { role: "status" }, AI.uploading ? "Uploading…" : AI.pending.some(pic => pic.name)
+      ? "Uploaded pictures stay in Files if removed here." : "Send shares pictures in this project’s Files.") : null, inp,
     h("div", { class: "ai-box-row" },
       iconBtn("plus", "Attach a picture", () => {
         const f = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp", multiple: true });
         f.addEventListener("change", () => aiAttach([...f.files], proj)); f.click();
-      }, "round", { disabled: AI.busy }),
+      }, "round", { disabled: AI.busy || AI.uploading }),
       model,
-      h("span", { class: "ai-hint" }, coarse.matches ? "" : "Enter sends · Shift+Enter new line"),
+      h("bdi", { class: "ai-hint destination", title: S.project.name }, S.project.name),
       AI.busy ? iconBtn("stop", "Stop", () => AI.ctl?.abort(), "send stop")
-        : iconBtn("up", "Send", () => aiSend(inp.value, null, proj), "send")));
+        : iconBtn("up", "Send", () => aiSend(inp.value, null, proj), "send", { disabled: AI.uploading })));
   box.addEventListener("dragover", e => { e.preventDefault(); box.classList.add("drop"); });
   box.addEventListener("dragleave", () => box.classList.remove("drop"));
   box.addEventListener("drop", e => { e.preventDefault(); box.classList.remove("drop"); aiAttach([...e.dataTransfer.files].filter(x => x.type.startsWith("image/")), proj); });
@@ -2311,7 +2513,7 @@ function drawAI() {
       h("div", { class: "ai-title" }, h("span", { class: "ai-mark", "aria-hidden": "true" }, "✦"), "Ask AI"),
       h("span", { class: "ai-here", title: "The AI knows you're looking at this" }, here.label),
       h("div", { class: "ai-pill" },
-        iconBtn("edit", "New chat (this one is cleared)", () => { if (c.items.length && !confirm("Start a new chat? This conversation will be cleared.")) return; localStorage.removeItem(aiKey()); AI.pending = []; drawAI(); }, "", { disabled: AI.busy }),
+        iconBtn("edit", "New chat (this one is cleared)", () => { if (c.items.length && !confirm("Start a new chat? This conversation will be cleared.")) return; localStorage.removeItem(aiKey()); AI.pending = []; drawAI(); }, "", { disabled: AI.busy || AI.uploading }),
         iconBtn("close", "Close", closeAI))),
     h("div", { class: "ai-logwrap" }, log, latest),
     ...(AI.busy ? [h("div", { class: "ai-status", role: "status" }, h("span", { class: "shimmer" }, "Working"), h("span", { id: "ai-elapsed" }, ""))] : []),
@@ -2320,7 +2522,8 @@ function drawAI() {
   log.scrollTop = pinned ? log.scrollHeight : top;
   latest.hidden = pinned;
   log.addEventListener("scroll", () => { latest.hidden = log.scrollHeight - log.scrollTop - log.clientHeight < 80; });
-  if (keep) { inp.dispatchEvent(new Event("input")); if (keep.focus) { inp.focus(); inp.setSelectionRange(keep.a, keep.b); } }
+  if (keep || inp.value) inp.dispatchEvent(new Event("input"));
+  if (keep?.focus) { inp.focus(); inp.setSelectionRange(keep.a, keep.b); }
 }
 
 async function aiAttach(files, proj = P) {
@@ -2328,15 +2531,18 @@ async function aiAttach(files, proj = P) {
   const imgs = files.filter(f => f.type.startsWith("image/"));
   if (imgs.length < files.length) toast("Only pictures can go to the AI (png, jpg, gif, webp).");
   if (!imgs.length || needName()) return;
-  const room = 4 - AI.pending.length;
+  const AI = aiState(proj), room = 4 - AI.pending.length;
   if (imgs.length > room) toast(room ? `Up to 4 pictures per message: the first ${room} are added.` : "Up to 4 pictures per message.");
-  if (!localStorage.getItem("multaqa-ai-pics-told")) { toast("Pictures you give the AI are saved in this project's Files, so the team can see them too."); localStorage.setItem("multaqa-ai-pics-told", "1"); }
-  files = imgs;
-  for (const f of files.slice(0, room)) {
+  for (const f of imgs.slice(0, room)) {
     if (f.size > 5e6) { toast(f.name + " is over 5 MB"); continue; }
-    try { const r = await uploadOne(f, proj); if (P === proj && r.kind === "image") AI.pending.push(r.name); } catch (e) { toast(e.message); }
+    if (!/\.(png|jpe?g|gif|webp)$/i.test(f.name)) { toast("Use PNG, JPG, GIF or WebP."); continue; }
+    const reader = new FileReader(), pic = { file: f };
+    AI.pending.push(pic);
+    reader.onload = () => { pic.preview = reader.result; if (P === proj) drawAI(); };
+    reader.onerror = () => { toast("Couldn’t preview " + f.name); };
+    reader.readAsDataURL(f);
   }
-  if (P === proj && await reloadState()) { drawNav(); drawAI(); }
+  drawAI();
 }
 
 async function aiSend(text, again, proj = P) {
@@ -2344,19 +2550,33 @@ async function aiSend(text, again, proj = P) {
   if (!LIVE) { toast(READ_ONLY); return; }
   text = String(text || "").trim();
   if ([...text].length > 4000) { toast("Use up to 4,000 characters.", true); return; }
-  if (again) AI.pending = [...again];
-  if (AI.busy || (!text && !AI.pending.length) || needName()) return;
-  if (editing && edState.dirty?.() && edState.save) {   // let the AI see what's in the editor
+  const AI = aiState(proj);
+  if (AI.busy || AI.uploading || (!text && !(again || AI.pending).length) || needName()) return;
+  const pictures = again ? [] : AI.pending.slice();
+  if (editingDoc() && edState.dirty?.() && edState.save) {   // let the AI see what's in the editor
     if (!(await edState.save())) { toast("Your doc couldn't be saved, so the message wasn't sent. Check the note above the editor.", true); return; }
     toast("Saved your doc first, so the AI sees your latest text");
   }
   if (P !== proj || parseHash().slug !== proj) return;
-  const key = aiKey(), c = aiConv(), images = AI.pending.splice(0);   // this run belongs to this project
+  if (AI.busy || AI.uploading || pictures.some(pic => !AI.pending.includes(pic))) return;
+  if (pictures.length) {
+    AI.uploading = true; drawAI();
+    try {
+      for (const pic of pictures) {
+        if (!pic.name) pic.name = (await uploadOne(pic.file, proj)).name;
+      }
+    } catch (e) { toast("Message not sent. " + e.message, true); return; }
+    finally { AI.uploading = false; if (P === proj) drawAI(); }
+    if (P !== proj || parseHash().slug !== proj) return;
+    AI.pending = AI.pending.filter(pic => !pictures.includes(pic));
+  }
+  const key = aiKey(), c = aiConv(), images = again || pictures.map(pic => pic.name);
   c.items.push({ role: "user", text, images });
   const it = { role: "ai", parts: [] };
   let open = null;   // the text part being written
   c.items.push(it); aiSave(c);
-  const inBox = $("#ai-in"); if (inBox && inBox.value.trim() === text) inBox.value = "";
+  const inBox = $("#ai-in");
+  if (!again && inBox?.dataset.project === proj && inBox.value.trim() === text) AI.text = inBox.value = "";
   AI.busy = true; AI.ctl = new AbortController(); drawAI();
   const lg = $("#ai .ai-log"); if (lg) lg.scrollTop = lg.scrollHeight;   // their own question: go to the bottom
   let changed = false;
@@ -2364,10 +2584,10 @@ async function aiSend(text, again, proj = P) {
   const redraw = now => {   // at most every 120 ms while words stream in
     c.items = c.items.slice(-40); localStorage.setItem(key, JSON.stringify(c));
     if (P !== proj) return;
-    if (now) { clearTimeout(rt); rt = 0; drawAI(); } else if (!rt) rt = setTimeout(() => { rt = 0; drawAI(); }, 120);
+    if (now) { clearTimeout(rt); rt = 0; drawAI(); } else if (!rt) rt = setTimeout(() => { rt = 0; if (P === proj) drawAI(); }, 120);
   };
   const t0 = Date.now();
-  const tick = setInterval(() => { const e = $("#ai-elapsed"); if (e) e.textContent = ` · ${Math.round((Date.now() - t0) / 1000)} s`; }, 1000);
+  const tick = setInterval(() => { const e = $("#ai-elapsed"); if (P === proj && e) e.textContent = ` · ${Math.round((Date.now() - t0) / 1000)} s`; }, 1000);
   try {
     const r = await fetch(`/api/ask?p=${encodeURIComponent(proj)}`, {
       method: "POST", signal: AI.ctl.signal, headers: { "Content-Type": "application/json" },
@@ -2388,7 +2608,7 @@ async function aiSend(text, again, proj = P) {
         else if (e.t === "text") { if (open) { open.text = e.text; open = null; } else it.parts.push({ k: "t", text: e.text }); }
         else if (e.t === "tool") {
           open = null;
-          const ln = stepLink(e.name, e.input || {});
+          const ln = stepLink(e.name, e.input || {}, proj);
           it.parts.push({ k: "s", id: e.id, text: stepText(e.name, e.input), state: "run", write: AI_WRITES.test(e.name), href: ln?.href, label: ln?.label });
         }
         else if (e.t === "tool_done") { const st = it.parts.find(x => x.k === "s" && x.id === e.id); if (st) { st.state = e.ok ? "ok" : "bad"; st.error = e.error || ""; } }
@@ -2408,7 +2628,7 @@ async function aiSend(text, again, proj = P) {
   redraw(true);
   if (changed && P === proj && await reloadState()) {
     drawNav();
-    if (editing && edState.check) edState.check(false); else if (!editing) render();
+    if (editingDoc() && edState.check) edState.check(false); else if (!editing) render();
   }
 }
 
@@ -2739,7 +2959,8 @@ function phoneGestures() {
       ptr.querySelector(".ptr-txt").textContent = pull >= 64 ? "Let go to get the latest" : "Pull to get the latest";
     }
   };
-  const cancelled = () => { const p = $("#ai"); if (p) { p.classList.remove("dragging"); p.style.transform = ""; } mode = ""; };
+  const clearPull = () => { ptr.classList.remove("ready", "busy", "on"); ptr.style.transform = ""; };
+  const cancelled = () => { clearPull(); const p = $("#ai"); if (p) { p.classList.remove("dragging"); p.style.transform = ""; } mode = ""; };
   const ended = async (x, y, ts) => {
     const dx = x - x0, dy = y - y0;
     const panel = $("#ai"), dragged = panel?.classList.contains("dragging");
@@ -2757,9 +2978,9 @@ function phoneGestures() {
       if (pull >= 64) {
         ptr.classList.add("busy"); ptr.querySelector(".ptr-txt").textContent = "Getting the latest…";
         ptr.style.transform = "translate(-50%, 16px)";
-        await syncNow();
-      }
-      ptr.classList.remove("ready", "busy", "on"); ptr.style.transform = "";
+        try { await syncNow(); }
+        finally { clearPull(); }
+      } else clearPull();
     }
     mode = "";
   };

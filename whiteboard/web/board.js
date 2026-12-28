@@ -248,6 +248,72 @@ function applyOps(ops) {
 let sendChain = Promise.resolve(), inflight = 0, writeGen = 0, unsaved = [];
 let lastStatus = ['connecting…', false];
 
+// Each open tab owns its copy. Only offer recovery after the server has allowed this board.
+// Never replay an old tab's work silently: a lost response may already have reached the board.
+const sending = new Set(), refused = [], recovered = [];
+let storageKey = '', storageFailed = false;
+const batchText = ops => ops.flatMap(o => [o.set?.text, o.set?.label, o.element?.text, o.element?.label]).filter(Boolean).join('\n');
+const draftText = () => editing && editing.value !== editing.before ? editing.value : undefined;
+function remember() {
+  if (!storageKey) return;
+  const batches = [...unsaved, ...sending].map(b => b.ops);
+  const texts = [...refused.map(b => batchText(b.ops)), draftText()].filter(Boolean);
+  try {
+    if (batches.length || texts.length) localStorage.setItem(storageKey, JSON.stringify({ batches, texts }));
+    else localStorage.removeItem(storageKey);
+    storageFailed = false;
+  } catch { storageFailed = true; paintStatus(); }
+}
+function recoverBoard(name) {
+  if (storageKey) return;
+  const prefix = 'wb-pending:' + encodeURIComponent(name) + ':';
+  storageKey = prefix + CID;
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(prefix) || key === storageKey) continue;
+    try {
+      const raw = localStorage.getItem(key), { batches, texts } = JSON.parse(raw);
+      if (Array.isArray(batches) && batches.every(b => Array.isArray(b) && b.length) && Array.isArray(texts))
+        recovered.push({ key, raw, batches, texts });
+    } catch { /* leave unreadable copies alone */ }
+  }
+  reviewChanges();
+}
+function reviewChanges() {
+  if ($('#conflict')) return;
+  const saved = recovered[0];
+  if (saved) {
+    const { key, raw, batches, texts } = saved;
+    const finish = retry => {
+      recovered.shift();
+      if (localStorage.getItem(key) === raw) {
+        if (retry) for (const ops of batches) send(ops);
+        if (retry && texts.length) {
+          saved.batches = [];
+          saved.raw = JSON.stringify({ batches: [], texts });
+          localStorage.setItem(key, saved.raw); recovered.unshift(saved);
+        } else if (!retry || !storageFailed) localStorage.removeItem(key);
+      } else toast('Another tab changed this copy.');
+      reviewChanges();
+    };
+    const text = [...batches.map(batchText), ...texts].filter(Boolean).join('\n');
+    showBatchConflict('Unsaved changes on this device.', batches.length ? 'Check the board before retrying.' : '',
+      text, () => finish(false), batches.length ? () => finish(true) : null);
+    return;
+  }
+  if (!refused.length) return;
+  const { ops, action, error, conflict, element } = refused[0];
+  const done = () => { refused.shift(); remember(); reviewChanges(); };
+  const op = ops[0], fields = Object.keys(op.set || {});
+  if (conflict && !action && ops.length === 1 && fields.length === 1 && ['text', 'label'].includes(fields[0]))
+    showConflict(op, element, done);
+  else showBatchConflict((action || 'Edit') + ' failed. Nothing in this change was saved.', error, batchText(ops), done);
+}
+window.addEventListener('beforeunload', e => {
+  if (inflight || unsaved.length || refused.length || recovered.length || draftText() !== undefined) {
+    e.preventDefault(); e.returnValue = '';
+  }
+});
+
 // Combine overlapping offline edits before sending, even if the first failure arrived after the
 // second edit was queued. Keep the first expectation for each field and the last intended value.
 function combineUpdates(ops) {
@@ -269,13 +335,17 @@ function combineUpdates(ops) {
 
 function paintStatus() {
   const s = $('#status'); if (!s) return;
+  if (storageFailed) { s.textContent = 'Local backup failed · keep open'; s.className = 'bad'; return; }
+  if (refused.length || recovered.length) { s.textContent = 'Not saved · review'; s.className = 'bad'; return; }
   if (unsaved.length) { s.textContent = 'Not saved · tap to retry'; s.className = 'bad'; s.style.cursor = 'pointer'; return; }
   s.style.cursor = ''; s.textContent = lastStatus[0]; s.className = lastStatus[1] ? 'bad' : (lastStatus[0] === 'live' ? 'live' : '');
 }
 function send(ops, history = null) {
+  const batch = { ops };
+  if (!history) { sending.add(batch); remember(); }
   inflight++;
   sendChain = sendChain.then(async () => {
-    if (!history) ops = combineUpdates(ops);
+    if (!history) { batch.ops = ops = combineUpdates(ops); remember(); }
     try {
       const body = JSON.stringify({ ops });
       const r = await fetch('/api/batch' + BQ, {
@@ -286,15 +356,9 @@ function send(ops, history = null) {
       if (r.status >= 500) throw new Error(j.error || r.status);
       if (!r.ok) {
         pending = true;
-        if (r.status === 409 && j.conflict) {
-          const op = ops[0], fields = Object.keys(op.set || {});
-          if (!history && ops.length === 1 && fields.length === 1 && ['text', 'label'].includes(fields[0]))
-            showConflict(op, j.element);
-          else showBatchConflict(history?.action || 'Edit', j.error);
-        } else if (j.too_big) {
-          const text = ops.flatMap(op => [op.set?.text, op.set?.label, op.element?.text, op.element?.label]).filter(Boolean);
-          showBatchConflict('Edit', j.error, text.join('\n'));
-        } else toast("Couldn't save: " + (j.error || r.status));
+        if (!j.conflict) toast("Couldn't save: " + (j.error || r.status));
+        refused.push({ ops, action: history?.action, error: j.error || String(r.status), conflict: j.conflict, element: j.element });
+        reviewChanges();
         return;
       }
       if (j.version !== version + 1) pending = true;
@@ -317,6 +381,7 @@ function send(ops, history = null) {
       unsaved.push({ ops });
       toast('Not saved: ' + err.message + ' (tap to retry)', true);
     } finally {
+      sending.delete(batch); remember();
       inflight--; writeGen++;
       paintStatus();
       if (!inflight && pending) reload();
@@ -366,35 +431,48 @@ function updateFields(changes, expect) {
   commit(ops);
 }
 
-function showBatchConflict(action, reason, text) {
+function showBatchConflict(message, reason, text, done, retry) {
   $('#conflict')?.remove();
   const box = document.createElement('div'), ok = document.createElement('button');
   box.id = 'conflict'; box.setAttribute('role', 'alertdialog');
-  box.textContent = action + ' failed. Nothing in this change was saved. ' + (reason || 'Someone changed the board.');
+  box.textContent = message + ' ' + reason;
   if (text) {
     const copy = document.createElement('textarea');
     copy.dir = 'auto'; copy.readOnly = true; copy.value = text;
     copy.setAttribute('aria-label', 'Unsaved text');
-    box.append('Copy your text before closing.', copy);
+    box.append('Copy any text you want to keep before discarding.', copy);
   }
-  ok.textContent = 'Show latest'; ok.className = 'cancel';
-  ok.onclick = () => { box.remove(); reload(); };
+  if (retry) {
+    const button = document.createElement('button');
+    button.textContent = 'Retry'; button.className = 'done';
+    button.onclick = () => { box.remove(); retry(); reload(); };
+    box.append(button);
+  }
+  ok.textContent = text || retry ? 'Discard' : 'Show latest'; ok.className = 'cancel';
+  ok.onclick = () => { box.remove(); done(); reload(); };
   box.append(ok); document.body.append(box); ok.focus();
 }
 
 // Someone else changed (or deleted) the text while it was being edited here: show both, let the person choose.
-function showConflict(op, theirs) {
+function showConflict(op, theirs, done) {
   const field = Object.keys(op.set)[0], mine = op.set[field] || '';
   document.querySelector('#conflict')?.remove();
   const box = document.createElement('div'); box.id = 'conflict'; box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', 'Edited by someone else');
   const p = (cls, text) => { const d = document.createElement('div'); d.className = cls; d.textContent = text; return d; };
-  const b = (label, cls, fn) => { const x = document.createElement('button'); x.type = 'button'; x.className = cls; x.textContent = label; x.addEventListener('click', () => { box.remove(); fn(); }); return x; };
+  const b = (label, cls, fn, close = true) => {
+    const x = document.createElement('button'); x.type = 'button'; x.className = cls; x.textContent = label;
+    x.addEventListener('click', () => { if (close) { box.remove(); done(); } fn(); });
+    return x;
+  };
   const row = document.createElement('div'); row.className = 'row';
   box.append(p('h', theirs ? 'Someone changed this while you were editing' : 'Someone deleted this while you were editing'));
   if (theirs) box.append(p('lbl', 'Their version'), p('txt', theirs[field] || '(empty)'));
   box.append(p('lbl', 'Yours'), p('txt mine', mine || '(empty)'));
   if (theirs) row.append(b('Use theirs', 'cancel', () => reload()), b('Keep mine', 'done', () => { reload().then(() => updateFields([[op.id, { [field]: mine || null }]], { [field]: theirs[field] ?? null })); }));   // expect = the version shown as theirs: a further change raises a new conflict
-  else row.append(b('Copy mine', 'cancel', () => navigator.clipboard?.writeText(mine).then(() => toast('Copied')).catch(() => {})),
+  else row.append(b('Discard', 'cancel', () => reload()), b('Copy mine', 'cancel', async () => {
+    try { await navigator.clipboard.writeText(mine); toast('Copied'); }
+    catch { toast('Could not copy. Select your text above.'); }
+  }, false),
     b('Add it as a new note', 'done', () => { const el = { type: 'sticky', x: (innerWidth / 2 - view.x) / view.z, y: (innerHeight / 2 - view.y) / view.z, w: 200, h: 140, text: mine, id: newId() }; addEls([el]); }));
   box.append(row);
   document.body.appendChild(box);
@@ -449,6 +527,7 @@ async function reload() {
     version = j.version;
     for (const batch of unsaved) applyOps(batch.ops);
     for (const id of [...sel]) if (!els.has(id)) sel.delete(id);
+    recoverBoard(j.board);
     document.title = j.board + ' · Whiteboard';
     render();
     paintStatus();
@@ -507,6 +586,7 @@ function startEdit(id, opts = {}) {
   editing = { id, node, field, before: 'before' in opts ? opts.before : (el[field] || ''), isNew: !!opts.isNew };
   node.dir = 'auto';
   const ed = editing;
+  ed.value = node.textContent;
   ed.limit = field === 'label' ? 300 : 4000;
   ed.counter = document.createElement('div'); ed.counter.className = 'edit-limit';
   ed.count = value => {
@@ -530,7 +610,7 @@ function startEdit(id, opts = {}) {
     if (ev.key === 'Escape' || (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey || el.type === 'frame' || el.type === 'arrow'))) { ev.preventDefault(); finishEdit(); }
   });
   node.addEventListener('blur', () => { if (!rendering && editing && editing.node === node) finishEdit(); });
-  node.addEventListener('input', () => { if (editing === ed) ed.count(ed.value = node.innerText); });
+  node.addEventListener('input', () => { if (editing === ed) ed.count(ed.value = node.innerText); remember(); });
 }
 
 // Phones: edit in a box at the top of the screen, in readable 17px text. Editing on the canvas made the phone
@@ -552,7 +632,7 @@ function editInSheet(el, node) {
   ed.sheet = sheet; ed.ta = ta;
   node.classList.add('editing');
   delBtn.hidden = true;
-  ta.addEventListener('input', () => { ed.value = ta.value; ed.count(ta.value); if (node.isConnected) node.textContent = ta.value; });   // the canvas shows it as you type
+  ta.addEventListener('input', () => { ed.value = ta.value; ed.count(ta.value); remember(); if (node.isConnected) node.textContent = ta.value; });   // the canvas shows it as you type
   ta.addEventListener('keydown', (ev) => {
     ev.stopPropagation();
     if (ev.key === 'Escape') { ev.preventDefault(); cancelEdit(); }
@@ -566,7 +646,7 @@ function editInSheet(el, node) {
 function cancelEdit() {
   const ed = editing; if (!ed) return;
   if (ed.isNew) {
-    editing = null; ed.counter.remove();
+    editing = null; ed.counter.remove(); remember();
     if (ed.sheet) { ed.ta.blur(); ed.sheet.remove(); }
     els.delete(ed.id); order = order.filter((o) => o !== ed.id); sel.delete(ed.id);
     render();
@@ -584,7 +664,7 @@ function finishEdit() {
     (ed.ta || ed.node).focus();
     return false;
   }
-  editing = null; ed.counter.remove();
+  editing = null; ed.counter.remove(); remember();
   if (ed.sheet) { ed.ta.blur(); ed.sheet.remove(); ed.node.classList.remove('editing'); }
   ed.node.contentEditable = 'false';
   if (ed.node.classList.contains('labeledit')) ed.node.remove();
@@ -865,9 +945,9 @@ function zoomAt(sx, sy, f) {
   applyView(); renderOverlay(); saveView();
 }
 
-function fit() {
+function fit(ids = order) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const id of order) {
+  for (const id of ids) {
     const el = els.get(id); if (!el) continue;
     const b = box(el); const top = el.type === 'frame' ? 34 : 0;
     x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y - top); x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h);
@@ -962,7 +1042,7 @@ $('#toolbar').addEventListener('click', (e) => {
 $('#zin').onclick = () => zoomAt(innerWidth / 2, innerHeight / 2, 1.2);
 $('#zout').onclick = () => zoomAt(innerWidth / 2, innerHeight / 2, 1 / 1.2);
 $('#zlabel').onclick = () => zoomAt(innerWidth / 2, innerHeight / 2, 1 / view.z);
-$('#fit').onclick = fit;
+$('#fit').onclick = () => fit();
 $('#seldel').onclick = () => { if (sel.size) deleteIds([...sel]); };
 // A real tap on a button: the phone's keyboard opens reliably (a double tap on the board may not on iPhone).
 editBtn.onclick = () => { if (sel.size === 1) startEdit([...sel][0]); };
@@ -978,7 +1058,12 @@ if (localStorage.getItem('wb-plain')) document.body.classList.add('plain');
 try { const v = JSON.parse(localStorage.getItem('wb-view')); if (v && isFinite(v.z)) view = v; } catch (_) {}
 applyView();
 setTool('select');
-reload().then((ok) => { if (ok && !localStorage.getItem('wb-view')) fit(); connect(); });
+reload().then((ok) => {
+  const item = new URLSearchParams(location.search).get('item');
+  if (ok && els.has(item)) { sel = new Set([item]); fit(sel); }
+  else if (ok && !localStorage.getItem('wb-view')) fit();
+  connect();
+});
 
 // ---------- Multaqa's Close button: finish the edit and wait until everything is saved ----------
 async function settled() {
@@ -990,7 +1075,7 @@ window.addEventListener('message', async (e) => {
   if (editing) finishEdit();
   try { await settled(); } catch { /* a failed save is in `unsaved` */ }
   if (unsaved.length) { retryUnsaved(); try { await settled(); } catch {} }   // one more try before saying no
-  const ok = !editing && !unsaved.length && !document.querySelector('#conflict');
+  const ok = !editing && !unsaved.length && !refused.length && !recovered.length && !document.querySelector('#conflict');
   e.source.postMessage({ type: 'multaqa:flushed', id: e.data.id, ok }, e.origin);
 });
 if (window.parent !== window) window.parent.postMessage({ type: 'multaqa:ready' }, '*');

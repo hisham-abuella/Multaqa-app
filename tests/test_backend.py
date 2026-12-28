@@ -1836,6 +1836,15 @@ class BackendTests(unittest.TestCase):
             ["message", "todo", "doc", "event", "whiteboard"],
         )
         self.assertTrue(all("project" not in h for h in hits))
+        targets = {h["kind"]: h for h in hits}
+        msg = targets["message"]
+        self.assertEqual(msg["channel"], "general")
+        self.assertEqual(self.api("channel/general")[msg["id"]]["key"], msg["key"])
+        for kind in ("todo", "event"):
+            self.assertEqual(targets[kind]["id"], targets[kind]["where"])
+        self.assertEqual(targets["doc"]["path"], "plan.md")
+        self.assertEqual(targets["whiteboard"]["id"], "n1")
+        self.assertTrue(targets["whiteboard"]["board"])
         self.assertTrue(all("orchid" in h["snippet"].lower() for h in hits))
         self.assertEqual(
             [h["at"] for h in hits],
@@ -1844,6 +1853,8 @@ class BackendTests(unittest.TestCase):
 
         all_hits = self.api("search", p="*", q="orchid launch")
         self.assertEqual(len(all_hits), 6)
+        self.assertEqual(self.api("search", p="*", q="orchid launch", details="1"),
+                         {"hits": all_hits, "partial": False})
         self.assertEqual(
             [h["project"] for h in all_hits].count("beta"), 1
         )
@@ -1861,6 +1872,8 @@ class BackendTests(unittest.TestCase):
         hits = self.api("search", q="اداره")
         self.assertEqual(len(hits), 1)
         self.assertIn("إِدَارَة", hits[0]["snippet"])
+        start, end = hits[0]["ranges"][0]
+        self.assertEqual(hits[0]["snippet"][start:end], "إِدَارَة")
 
         headers, body = self.api("digest.md", n=1, raw=True)
         self.assertEqual(headers.get_content_type(), "text/markdown")

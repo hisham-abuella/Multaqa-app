@@ -50,6 +50,7 @@ input:focus-visible, textarea:focus-visible { outline-offset: 0; }
 
 /* ---------- top bar ---------- */
 #top { height: 46px; flex: none; display: grid; grid-template-columns: 1fr minmax(260px, 600px) 1fr; align-items: center; gap: var(--s3); padding: 0 var(--s3); color: var(--side-ink); }
+#disconnected { padding: 4px 12px; background: var(--gold-soft); color: var(--ink); text-align: center; }
 .brandline { font-weight: 800; letter-spacing: -.01em; opacity: .8; padding-left: 6px; }
 .search { position: relative; }
 .search input { width: 100%; height: 30px; border-radius: 6px; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.09); color: #fff; padding: 0 44px 0 12px; font-size: 14px; }
@@ -142,6 +143,7 @@ input:focus-visible, textarea:focus-visible { outline-offset: 0; }
 .page.narrow { max-width: 560px; }
 
 .btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line-strong); background: var(--card); color: var(--ink); border-radius: 6px; padding: 5px 12px; font-weight: 800; font-size: 14px; text-decoration: none; white-space: nowrap; }
+.head .tools:has(.jump-new[hidden]), .jump-new[hidden] { display: none; }
 .btn:hover { background: var(--hover); }
 .btn.primary { background: var(--emerald); border-color: var(--emerald); color: var(--on-action, #fff); }
 html.dark .btn.primary { color: #0b1f16; }
@@ -554,6 +556,8 @@ body .shape-btn .mark.shape-square::before { border-radius: 1px; inset: 4px; }
 .seg { display: inline-flex; flex: none; padding: 3px; border-radius: 10px; background: var(--hover); border: 1px solid var(--line); }
 .seg button { border: 0; background: none; padding: 5px 12px; border-radius: 7px; font: 800 12.5px/1 var(--font); color: var(--mute); cursor: pointer; }
 .seg button[aria-pressed="true"] { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.ed-recovery [hidden] { display: none; }
+.ed-recovery:has(button:not([hidden])) { display: flex; gap: 8px; padding: 4px 12px; flex-wrap: wrap; }
 .ed-banner { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px var(--s5); background: var(--gold-soft); border-bottom: 1px solid var(--line); font-size: 14px; }
 .ed-banner[hidden] { display: none; }
 .ed-banner span { flex: 1; min-width: 200px; }
@@ -684,7 +688,11 @@ html, body, button, a, input, textarea, select, label { touch-action: manipulati
 
 /* ---------- home: pick a project ---------- */
 a.brandline { color: inherit; text-decoration: none; }
-body.at-home #side { display: none; }
+body.at-home #side, body.at-home #menu { display: none; }
+@media (max-width: 760px) {
+  body.at-home #top { grid-template-columns: auto minmax(0, 1fr) auto; }
+  body.at-home .brandline { display: flex; align-items: center; min-height: 44px; }
+}
 .home-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--s4); }
 .home-card { display: flex; flex-direction: column; gap: 14px; height: 100%; box-sizing: border-box; padding: 20px; border-radius: 14px;
   background: var(--card); border: 1px solid var(--line); color: var(--ink); text-decoration: none;
@@ -740,6 +748,7 @@ body.at-home #side { display: none; }
 .ai-ib.send:hover:not(:disabled) { background: var(--emerald); color: #fff; }
 .ai-ib.send.stop { background: var(--ink); }
 .ai-model { height: 38px; border-radius: 999px; border: 1px solid var(--line-strong); background: transparent; color: var(--ink); font: 700 13.5px/1 var(--font); padding: 0 12px; cursor: pointer; max-width: 9.5em; }
+.ai-hint.destination { display: block; }
 .ai-hint { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: end; }
 .ai-latest { width: 38px; height: 38px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
 .ai-latest svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
@@ -960,6 +969,7 @@ body.board-full .boardframe { flex: 1; min-height: 0; }
 .sb-lines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .sb-arrow, .sb-pen { stroke: var(--mute); stroke-width: 3; fill: none; stroke-linecap: round; }
 .sb-head { fill: var(--mute); }
+.sb-el.hit { outline: 4px solid var(--emerald); outline-offset: 4px; }
 .sb-el { position: absolute; color: #1e1e1e; line-height: 1.3; }
 .sb-txt { padding: 12px 14px; white-space: pre-wrap; overflow-wrap: anywhere; text-align: center; }
 .sb-txt code { font: .9em ui-monospace, Menlo, monospace; background: rgba(0,0,0,.07); padding: 0 3px; border-radius: 3px; }

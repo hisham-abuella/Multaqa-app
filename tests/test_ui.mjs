@@ -29,10 +29,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // A known check is expected to fail (XFAIL, not counted); if it starts passing, that is reported as a failure
 // so the entry gets removed.
 const KNOWN = {
-  "phone: first visit to the doc editor shows a pressed view mode":
-    "web/app.js:1255 stores no mode on a first visit, so a phone gets 'split', which the phone CSS hides while neither Write nor Preview is pressed",
-  "phone: swipe right on Home does not open the hidden menu":
-    "web/app.js phoneGestures: a right swipe opens the nav drawer on Home, where the sidebar is display:none (empty drawer)",
 };
 let failures = 0, xfails = 0, passes = 0;
 const knownKey = (name) => name.replace(/^(desktop|iphone): /, (m, k) => (k === "iphone" ? "phone: " : ""));
@@ -898,6 +894,19 @@ async function runPass(label, cdp, opts, stack) {
       assert(m.narrow === isPhone, `max-width:760=${m.narrow}, expected ${isPhone}`);
     });
 
+    await check(`${label}: failed poll shows host warning until contact resumes`, async () => {
+      assert(await p.evalJS(`(async () => {
+        const real = fetch;
+        try {
+          window.fetch = () => Promise.reject(new Error("offline"));
+          await refresh(false);
+          if ($("#disconnected").hidden || !$("#disconnected").textContent.includes("Last contact")) return false;
+        } finally { window.fetch = real; }
+        await refresh(false);
+        return $("#disconnected").hidden;
+      })()`), "host warning did not track connectivity");
+    });
+
     // ===== 1. Home: grouped by space =====
     await check(`${label}: Home is grouped by space (Team, Just me)`, async () => {
       await waitFor(() => p.evalJS(`document.querySelectorAll(".home-card").length >= 3`), { msg: "home cards missing" });
@@ -951,6 +960,7 @@ async function runPass(label, cdp, opts, stack) {
         const open = await p.evalJS(`document.body.classList.contains("nav-open")`);
         await p.evalJS(`document.body.classList.remove("nav-open")`);
         assert(!open, "the nav drawer opened on Home, where the sidebar is hidden");
+        assert(await p.evalJS('!$("#menu").offsetWidth && $(".brandline").offsetWidth > 0'), "empty drawer button still shown");
       });
     }
 
@@ -959,6 +969,7 @@ async function runPass(label, cdp, opts, stack) {
       await p.pressKey("Enter", "Enter", 13);
       await waitFor(() => p.evalJS(`location.hash.startsWith("#/search-all/") && document.querySelectorAll("ul.results li").length >= 2`), { msg: "all-project search did not return hits from both projects" });
       const text = await p.evalJS(`document.querySelector("ul.results").innerText`);
+      assert(await p.evalJS('$("#q").getAttribute("aria-label") === "Search all projects"'), "wrong global search label");
       assert(text.includes("Alpha Project") && text.includes("Beta Lab"), `hits: ${text.slice(0, 200)}`);
       await p.evalJS(`(() => { const q = document.querySelector("#q"); q.value = "SECRET_ONLY_TOKEN"; q.focus(); })()`);
       await p.pressKey("Enter", "Enter", 13);
@@ -980,6 +991,46 @@ async function runPass(label, cdp, opts, stack) {
       await p.evalJS(`(() => { const q = document.querySelector("#q"); q.value = "ALPHA_ONLY_TOKEN"; q.focus(); })()`);
       await p.pressKey("Enter", "Enter", 13);
       await waitFor(() => p.evalJS(`document.querySelectorAll("ul.results li").length >= 1`), { msg: "project search did not find ALPHA_ONLY_TOKEN" });
+    });
+
+    await check(`${label}: search shows failures, Retry, truncation and Arabic matches`, async () => {
+      await p.evalJS(`(async () => {
+        const real = fetch;
+        window.fetch = (u, o) => {
+          if (!String(u).startsWith("/api/search")) return real(u, o);
+          window.fetch = real;
+          return Promise.reject(new Error("offline"));
+        };
+        await render();
+      })()`);
+      await waitFor(() => p.evalJS('!!$("#main [role=alert] button")'));
+      await p.evalJS('$("#main [role=alert] button").click()');
+      await waitFor(() => p.evalJS('!!$(".results a")'));
+      await p.evalJS(`(async () => {
+        const real = fetch;
+        try {
+          window.fetch = () => Promise.resolve(Response.json(Array(61).fill({kind:"todo", where:"t1", snippet:"🌟 إِدَارَة", ranges:[[2,10]]})));
+          await viewSearch("اداره", false);
+        } finally { window.fetch = real; }
+      })()`);
+      assert(await p.evalJS('$(".results mark").innerText === "إِدَارَة" && document.querySelectorAll(".results li").length === 60 && $("#main").innerText.includes("first 60")'), "missing highlight or limit");
+      await p.evalJS("render()");
+    });
+
+    await check(`${label}: search links reveal the message, completed task, event and board item`, async () => {
+      for (const [query, target] of [
+        ["ALPHA_ONLY_TOKEN", '$(".msg.hit")?.innerText.includes("Welcome to Alpha")'],
+        ["finished", '$(".task.done.hit .thread")'],
+        ["Design", '$(".cal-card")?.innerText.includes("Design sync")'],
+        ["sticky", '$("iframe.boardframe")'],
+      ]) {
+        await go(p, "#/alpha/search/" + query, '!!$(".results a")');
+        const href = await p.evalJS('$(".results a").getAttribute("href")');
+        await p.evalJS('$(".results a").click()');
+        await waitFor(() => p.evalJS(`!!(${target})`), { msg: "missed search target " + href });
+      }
+      await waitFor(() => p.boardEval('sel.has("e1")'), { msg: "sticky not selected" });
+      await closeBoard(p);
     });
 
     await check(`${label}: dark mode toggle (from either start)`, async () => {
@@ -1037,6 +1088,47 @@ async function runPass(label, cdp, opts, stack) {
 
     // ===== 2. Channel =====
     await go(p, "#/alpha/c/general", `document.querySelectorAll(".msg").length >= 3`);
+
+    await check(`${label}: scrolled-up channel stays unread until jump, with matching badges`, async () => {
+      await p.evalJS(`(async () => {
+        folded.ch = false;
+        await api("/api/channel/general", {text: "Earlier " + "line\\n".repeat(45)});
+        await refresh(true);
+        markSeen("general", document.querySelectorAll(".msg").length);
+        const s = $("#main .scroll");
+        s.style.maxHeight = "200px"; s.scrollTop = 0;
+        await api("/api/channel/general", {text: "New arrival"});
+        await refresh(true);
+      })()`);
+      await waitFor(() => p.evalJS('$(".jump-new")?.offsetWidth > 0'));
+      assert(await p.evalJS('$("#nav .item.on .badge")?.textContent === "1" && document.title.startsWith("(1)")'), "badge or title lost unread");
+      await p.evalJS('$(".jump-new").click()');
+      await waitFor(() => p.evalJS('$(".jump-new").hidden && !$("#nav .item.on .badge") && !document.title.startsWith("(")'));
+    });
+
+    await check(`${label}: a hidden channel waits for visibility before marking messages read`, async () => {
+      assert(await p.evalJS(`(async () => {
+        const s = $("#main .scroll"); s.scrollTop = s.scrollHeight;
+        Object.defineProperty(document, "hidden", { configurable: true, value: true });
+        try {
+          await api("/api/channel/general", {text: "While hidden"});
+          await refresh(true);
+          if ($("#nav .item.on .badge")?.textContent !== "1") return false;
+        } finally {
+          delete document.hidden;
+          document.dispatchEvent(new Event("visibilitychange"));
+        }
+        return !$("#nav .item.on .badge") && !document.title.startsWith("(");
+      })()`), "hidden message was marked read too soon or stayed unread");
+    });
+
+    await check(`${label}: skip link focuses main without changing the route`, async () => {
+      assert(await p.evalJS(`(() => {
+        const route = location.href;
+        $(".skip").focus(); $(".skip").click();
+        return document.activeElement === $("#main") && location.href === route;
+      })()`), "skip link navigated or missed main");
+    });
 
     await check(`${label}: channel post message`, async () => {
       const tok = `UI_POST_${stamp}`;
@@ -1213,7 +1305,17 @@ async function runPass(label, cdp, opts, stack) {
       await p.evalJS(`(() => {
         const dt = new DataTransfer();
         dt.items.add(new File(["Hello from the upload test ${stamp}\\n"], "upload-${stamp}.txt", { type: "text/plain" }));
-        document.querySelector("#composer").dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+        const drop = () => $("#composer").dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+        const real = confirm, realUpload = uploadOne;
+        try {
+          window.uploads = 0;
+          uploadOne = (...args) => { window.uploads++; return realUpload(...args); };
+          window.confirm = m => { window.warning = m; return false; };
+          drop();
+          if (!window.warning?.includes("before you send")) throw Error("no upload warning");
+          if (window.uploads) throw Error("uploaded despite cancellation");
+          window.confirm = () => true; drop();
+        } finally { window.confirm = real; uploadOne = realUpload; }
       })()`);
       await waitFor(() => p.evalJS(`document.querySelector("#composer textarea").value.includes("](file:")`), { msg: "the link to the uploaded file was not inserted" });
       const val = await p.evalJS(`document.querySelector("#composer textarea").value`);
@@ -1228,7 +1330,9 @@ async function runPass(label, cdp, opts, stack) {
     await check(`${label}: Arabic attachment keeps its label and extension`, async () => {
       await p.evalJS(`(async () => {
         const file = new File(["text"], "الخطة.pdf", {type:"application/pdf"});
-        await uploadAll([file], link => { window.arabicLink = link; });
+        const real = confirm;
+        try { window.confirm = () => true; await uploadAll([file], link => { window.arabicLink = link; }); }
+        finally { window.confirm = real; }
       })()`);
       const link = await p.evalJS("window.arabicLink");
       assert(/^\[الخطة\.pdf\]\(file:[A-Za-z0-9_-]+\.pdf\)$/.test(link), q(link));
@@ -1310,6 +1414,21 @@ async function runPass(label, cdp, opts, stack) {
       await waitFor(() => p.evalJS(`!!document.querySelector("#${todoId} .addc input")`), { msg: "comment box did not open" });
       await p.evalJS(`(() => { const row = document.getElementById(${q(todoId)}); row.querySelector(".addc input").value = ${q(commentTxt)}; [...row.querySelectorAll(".addc button")].find(b => b.textContent.trim() === "Comment").click(); })()`);
       await waitMainContains(p, commentTxt);
+      assert(await p.evalJS(`$("#${todoId} .addc input").value === ""`), "posted text came back");
+    });
+
+    await check(`${label}: comment drafts stay with the task when a thread closes`, async () => {
+      const first = await p.evalJS(`(() => { const row = $(".task:not(#${todoId})"); $(".task-text", row).click(); return row.id; })()`);
+      await waitFor(() => p.evalJS(`!!$("#${first} .addc input")`));
+      await p.evalJS(`(() => {
+        const input = $("#${first} .addc input");
+        input.value = "مسودة"; input.dispatchEvent(new Event("input"));
+        $("#${first} .task-text").click();
+      })()`);
+      await waitFor(() => p.evalJS(`!$("#${first} .addc input")`));
+      assert(await p.evalJS(`$("#${todoId} .addc input").value === ""`), "draft moved to another task");
+      await p.evalJS(`$("#${first} .task-text").click()`);
+      await waitFor(() => p.evalJS(`$("#${first} .addc input")?.value === "مسودة"`));
     });
 
     await check(`${label}: TODO edit keeps the old values in a comment`, async () => {
@@ -1322,6 +1441,11 @@ async function runPass(label, cdp, opts, stack) {
       assert(t.who === "Carol", `who is ${t.who}`);
     });
 
+    const discardEdit = async () => {
+      await p.evalJS(`(() => { const real = confirm; try { window.confirm = () => true; $(".cancel-edit").click(); } finally { window.confirm = real; } })()`);
+      await waitFor(() => p.evalJS('!$(".edit-form")'));
+    };
+
     await check(`${label}: TODO stale edit is refused with a clear message`, async () => {
       await p.evalJS(`(() => { const row = document.getElementById(${q(todoId)}); if (!row.querySelector(".edit-form")) { if (!row.classList.contains("open")) row.querySelector(".task-text").click(); } })()`);
       await waitFor(() => p.evalJS(`!!document.querySelector("#${todoId} .addc")`), { msg: "thread did not open" });
@@ -1330,13 +1454,16 @@ async function runPass(label, cdp, opts, stack) {
       const cur = (await getJson(appBase, "/api/todo?p=alpha")).json.find((x) => x.id === todoId);
       const bump = await postJson(appBase, "/api/todo/" + todoId + "/edit?p=alpha", { by: "OtherPerson", base: cur.rev, who: "Eve" });
       assert(bump.status === 200, `concurrent edit failed: ${q(bump)}`);
+      await p.evalJS(`(() => { const i = $("#${todoId} .edit-form [name=text]"); i.value = "مسودة"; i.dispatchEvent(new Event("input")); })()`);
+      await go(p, "#/alpha/home");
+      await go(p, "#/alpha/todo", `$("#${todoId} .edit-form [name=text]")?.value === "مسودة"`);
       await clearToast(p);
       await p.withAllowedNetwork(/status of 4\d\d/, async () => {
         await p.evalJS(`(() => { const f = document.querySelector("#${todoId} .edit-form"); f.querySelector('[name="text"]').value = ${q(todoTitle + " stale")}; f.requestSubmit(); })()`);
         await waitToast(p, /Someone changed this item since you opened it/i, "stale-edit message did not appear");
       });
       assert((await getJson(appBase, "/api/todo?p=alpha")).json.find((x) => x.id === todoId).text === todoTitle, "the stale edit was saved anyway");
-      await p.evalJS(`[...document.querySelectorAll("#${todoId} .edit-form button")].find(b => b.textContent.trim() === "Cancel")?.click()`);
+      await discardEdit();
     });
 
     await check(`${label}: TODO tick moves it to Done and un-tick brings it back`, async () => {
@@ -1393,6 +1520,24 @@ async function runPass(label, cdp, opts, stack) {
       assert((await p.evalJS(`document.querySelector(".cal-card").innerText`)).includes("Alice"), "organiser missing in details");
       await p.pressKey("Escape", "Escape", 27);
       await waitFor(() => p.evalJS(`document.querySelector(".cal-sheet").hidden === true`), { msg: "Escape did not close the details" });
+    });
+
+    await check(`${label}: calendar edit survives refresh, Escape and backdrop until discarded`, async () => {
+      await p.evalJS(`(async () => {
+        $(".cal-ev").click(); $(".cal-card-actions button").click();
+        const field = $(".edit-form [name=notes]"); field.value = "مسودة"; field.dispatchEvent(new Event("input"));
+        await refresh(true);
+      })()`);
+      assert(await p.evalJS(`(() => {
+        const real = confirm; let count = 0;
+        try {
+          window.confirm = () => { count++; return false; };
+          $(".edit-form").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          $(".cal-sheet").click();
+          return count === 2 && !$(".cal-sheet").hidden && $(".edit-form [name=notes]").value === "مسودة";
+        } finally { window.confirm = real; }
+      })()`), "calendar edit lost");
+      await discardEdit();
     });
 
     await check(`${label}: calendar Week view`, async () => {
@@ -1466,6 +1611,7 @@ async function runPass(label, cdp, opts, stack) {
       });
       const after = (await getJson(appBase, "/api/calendar?p=alpha")).json.find((e) => e.id === evId);
       assert(after.title === evTitle + " v2" && after.where === "Elsewhere", `stale edit changed the event: ${q(after)}`);
+      await discardEdit();
     });
 
     await check(`${label}: calendar .ics link downloads the calendar`, async () => {
@@ -1496,6 +1642,24 @@ async function runPass(label, cdp, opts, stack) {
       await waitFor(() => p.evalJS(`/^Saved\\b/.test(document.querySelector(".ed-status")?.textContent || "")`), { timeout: 8000, msg: "autosave did not finish" });
       const saved = (await getJson(appBase, "/api/doc?p=alpha&path=notes/plan.md")).json;
       assert(saved.text.includes(marker), "autosaved text is not on the server");
+    });
+
+    await check(`${label}: failed autosave keeps the draft and offers Retry until saved`, async () => {
+      await p.evalJS(`(() => {
+        const real = fetch;
+        window.fetch = (u, o) => {
+          if (String(u).startsWith("/api/doc") && o?.method === "POST") {
+            window.fetch = real;
+            return Promise.reject(new Error("offline"));
+          }
+          return real(u, o);
+        };
+        const ta = $(".md-src"); ta.value += "Retry me"; ta.dispatchEvent(new Event("input"));
+      })()`);
+      await waitFor(() => p.evalJS('$(".ed-status").textContent.includes("Save failed") && !$(".ed-recovery button").hidden'));
+      await p.evalJS('$(".ed-recovery button").click()');
+      await waitFor(() => p.evalJS('$(".ed-status").textContent.startsWith("Saved") && $(".ed-recovery button").hidden'));
+      assert((await getJson(appBase, "/api/doc?p=alpha&path=notes/plan.md")).json.text.includes("Retry me"), "retry lost the edit");
     });
 
     await check(`${label}: first visit to the doc editor shows a pressed view mode`, async () => {
@@ -1572,10 +1736,15 @@ async function runPass(label, cdp, opts, stack) {
     await check(`${label}: docs conflict, Use theirs keeps my text on this device`, async () => {
       await openConflictDoc("My local edit one\n", "# Conflict doc\n\nTheir edit one.\n");
       await p.evalJS(`[...document.querySelectorAll(".ed-banner button")].find(b => b.textContent === "See their version").click()`);
-      await waitFor(() => p.evalJS(`document.querySelector(".md-preview").innerText.includes("Their edit one")`), { msg: "their version not previewed" });
+      await waitFor(() => p.evalJS(`$(".md-preview").offsetWidth > 0 && $(".md-preview").innerText.includes("Their edit one")`), { msg: "their version not visible" });
+      await p.evalJS(`$(".ed-banner button").click()`);
+      assert(await p.evalJS(`!!$(".ed-grid.${isPhone ? "write" : "split"}") && !$(".md-preview.theirs")`), "comparison did not restore mode");
+      await p.evalJS(`$(".ed-banner button").click()`);
       await p.evalJS(`[...document.querySelectorAll(".ed-banner button")].find(b => b.textContent === "Use theirs").click()`);
       await waitFor(() => p.evalJS(`document.querySelector(".md-src").value.includes("Their edit one")`), { msg: "text did not switch to theirs" });
       assert(await p.evalJS(`localStorage.getItem("multaqa-replaced:alpha:notes/conflict.md")`) === "My local edit one\n", "my replaced text was not kept");
+      await p.evalJS('$(".ed-recovery button:last-child").click()');
+      assert(await p.evalJS('$(".md-src").value') === "My local edit one\n", "restore did not bring back my text");
     });
 
     await check(`${label}: docs conflict, Keep mine then Save replaces theirs`, async () => {
@@ -1602,6 +1771,20 @@ async function runPass(label, cdp, opts, stack) {
     // ===== 7. Ask AI panel, phone gestures =====
     await go(p, "#/alpha/home", `document.querySelector("#ws-name")?.textContent === "Alpha Project"`);
     if (isPhone) {
+      await check(`${label}: offline pull leaves a warning and clears the spinner`, async () => {
+        await p.evalJS(`(() => {
+          const real = fetch; window.restoreFetch = () => window.fetch = real;
+          window.fetch = () => Promise.reject(new Error("offline"));
+          $("#main .scroll").scrollTop = 0;
+        })()`);
+        try {
+          await p.touchSwipe(160, 220, 160, 470, { steps: 7, durationMs: 260 });
+          await waitFor(() => p.evalJS('!$("#disconnected").hidden && !$(".ptr.on") && !$(".ptr.busy")'), { msg: "stuck after pull" });
+        } finally {
+          await p.evalJS("restoreFetch(); refresh(false)");
+          await clearToast(p);
+        }
+      });
       await check(`${label}: swipe right opens the menu`, async () => {
         await p.evalJS(`document.body.classList.remove("nav-open", "ai-open")`);
         await p.touchSwipe(20, 400, 220, 400, { steps: 6, durationMs: 180 });
@@ -1642,10 +1825,26 @@ async function runPass(label, cdp, opts, stack) {
     }
     if (isPhone) await checkTapTargets(p, `${label} Ask AI`);
 
+    await check(`${label}: Ask AI keeps drafts and destination per project`, async () => {
+      await p.evalJS(`$("#ai-in").value = "مسودة"; $("#ai-in").dispatchEvent(new Event("input"))`);
+      await p.evalJS(`(() => {
+        const data = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), c => c.charCodeAt(0));
+        window.pic = new File([data], "private.png", { type: "image/png" });
+        aiAttach([pic]); $(".ai-pending button").click(); aiAttach([pic]);
+      })()`);
+      await waitFor(() => p.evalJS('$(".ai-pending img")?.src.startsWith("data:")'));
+      assert(!(await getJson(appBase, "/api/state?p=alpha")).json.files.some(f => f.name.endsWith("private.png")), "shared before Send");
+      await go(p, "#/beta/home", '$("#ai-in")?.dataset.project === "beta"');
+      assert(await p.evalJS('!$(".ai-pending img") && !$("#ai-in").value && $(".destination").innerText === "Beta Lab" && $(".destination").offsetWidth > 0'), "wrong destination or leaked text");
+      await go(p, "#/alpha/home", '$("#ai-in")?.dataset.project === "alpha"');
+      assert(await p.evalJS('!!$(".ai-pending img") && $("#ai-in").value === "مسودة"'), "lost Alpha draft");
+    });
+
     await check(`${label}: Ask AI answers from the canned stream (no real AI)`, async () => {
       const before = p.getAskIntercepted();
       await p.evalJS(`(() => { const inp = document.querySelector("#ai-in"); inp.value = "Ping from regression suite"; inp.dispatchEvent(new Event("input")); document.querySelector("#ai .ai-ib.send").click(); })()`);
       await waitFor(() => p.evalJS(`document.querySelector("#ai .ai-log")?.innerText.includes("Canned AI reply from test harness.")`), { msg: "canned reply did not render" });
+      assert((await getJson(appBase, "/api/state?p=alpha")).json.files.filter(f => f.name.endsWith("private.png")).length === 1, "picture was not uploaded once on Send");
       assert(p.getAskIntercepted() === before + 1, "expected /api/ask to be intercepted exactly once");
       await p.evalJS(`document.querySelector('#ai .ai-pill button[aria-label="Close"]')?.click()`);
       await waitFor(() => p.evalJS(`!document.body.classList.contains("ai-open")`));
@@ -1817,7 +2016,13 @@ async function runPass(label, cdp, opts, stack) {
       await p.evalJS(`document.querySelector(".board-exit").click()`);
       await waitFor(() => p.evalJS(`/Close anyway/.test(document.querySelector(".board-exit")?.textContent || "")`), { timeout: 20000, msg: "Close said saved although the save failed earlier" });
       assert(await p.evalJS(`document.body.classList.contains("board-full")`), "the board must stay open");
+      assert(await p.boardEval(`!window.dispatchEvent(new Event("beforeunload", { cancelable: true }))`), "no unload warning");
       await closeBoard(p);   // Close anyway
+      await p.setHash("#/alpha/board");
+      await waitFor(() => p.boardEval('document.querySelector("#conflict textarea")?.value === "never saved"'), { msg: "lost unsaved text after reopening" });
+      await p.boardEval('document.querySelector("#conflict .done").click()');
+      await waitFor(async () => (await noteTextOnServer(stack, id)) === "never saved", { msg: "recovered batch did not save" });
+      await closeBoard(p);
     });
     await check(`${label}: whiteboard Keep mine sends theirs as expect, so a third edit raises another conflict`, async () => {
       const id = `k3-${label}`;
@@ -1856,7 +2061,7 @@ async function runPass(label, cdp, opts, stack) {
       await closeBoard(p);   // the flush retries it
       await waitFor(async () => (await noteTextOnServer(stack, id)) === "text that failed", { msg: "the failed text was not retried" });
     });
-    await check(`${label}: whiteboard a save the server refuses is dropped with a clear message and the board resyncs`, async () => {
+    await check(`${label}: whiteboard refuses automatic retry, resyncs and keeps rejected text across reload`, async () => {
       const id = `bd-${label}`;
       await boardOps(stack, [{ op: "add", element: sticky(id, "refused original") }]);
       await openBoard(c, id);
@@ -1866,7 +2071,21 @@ async function runPass(label, cdp, opts, stack) {
       assert((await p.boardEval(`unsaved.length`)) === 0, "a refused save must not be kept for retry");
       await breakSaves(false);
       await waitFor(() => p.boardEval(`document.querySelector('.el[data-id=${q(id)}] .txt').textContent === "refused original"`), { msg: "the board did not resync" });
-      await closeBoard(p);   // plain Close, no "Close anyway"
+      await p.evalJS('$(".board-exit").click()');
+      await waitFor(() => p.evalJS('!!$(".board-exit")?.dataset.force'), { msg: "Close reported success on refusal" });
+      const before = await p.boardEval("CID");
+      const off = cdp.on("Page.javascriptDialogOpening", (params, sid) => {
+        if (sid === p.sessionId && params.type === "beforeunload") cdp.send("Page.handleJavaScriptDialog", { accept: true }, sid);
+      });
+      try {
+        await p.boardEval("setTimeout(() => location.reload(), 0)");
+        await waitFor(() => p.boardEval(`CID !== ${q(before)} && document.querySelector("#conflict textarea")?.value === "refused text"`),
+          { msg: "reload lost rejected text" });
+      } finally { off(); }
+      assert(!await p.boardEval('!!document.querySelector("#conflict .done")'), "refused write offered for retry");
+      await p.boardEval('document.querySelector("#conflict .cancel").click()');
+      assert((await noteTextOnServer(stack, id)) === "refused original", "refused change was replayed");
+      await closeBoard(p);
     });
     await check(`${label}: whiteboard a reload keeps an unsaved change and sends it again`, async () => {
       const id = `rl-${label}`, other = `rlo-${label}`;

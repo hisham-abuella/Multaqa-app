@@ -294,9 +294,12 @@ const STATIC = JSON.parse(fs.readFileSync(process.argv[2], "utf8")); let P = "ga
 const code = process.argv[1];
 const f = new Function("STATIC", "P", code + "\\n; return staticSearch;");
 const here = f(STATIC, "garden"), res = here("seeds", 30, false), all = here("book", 30, true), none = here("zzzqqq", 30, false);
-console.log(JSON.stringify({ kinds: [...new Set(res.map(x => x.kind))], projects: [...new Set(all.map(x => x.project))], none: none.length, first: res[0] }));
+STATIC.p.garden.board = "# Board 'garden--plans' (version 1, 1 elements)\\n- n1 sticky yellow at (1,1 50x50): إِدَارَة";
+const note = here("اداره", 30, false).find(x => x.kind === "whiteboard");
+console.log(JSON.stringify({ note, kinds: [...new Set(res.map(x => x.kind))], projects: [...new Set(all.map(x => x.project))], none: none.length, first: res[0] }));
 """
         res = node_run(script, block(self.APP, "// <search>", "// </search>"), str(SITE / "demo" / "data.json"))
+        self.assertEqual((res["note"]["board"], res["note"]["id"]), ("garden--plans", "n1"))
         self.assertTrue(res["kinds"], "searching seeds found nothing")
         self.assertIn("books", res["projects"])
         self.assertEqual(res["none"], 0)

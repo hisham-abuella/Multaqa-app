@@ -190,15 +190,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, [c for c in hub.home_summary() if c["slug"] in seen])
             elif p == "/api/search" and q.get("p") == "*":
                 lim = search_limit(q)
-                out = []
+                out, partial = [], False
                 for x in self.projects():   # one unreadable project is skipped, the rest are still searched
                     try:
                         out += [dict(h, project=x["slug"]) for h in hub.Project(x["slug"]).search(q.get("q", ""), lim)]
                         out.sort(key=lambda h: h["at"], reverse=True)
                         del out[lim:]
                     except (ValueError, OSError):
-                        continue
-                self.send(200, out)
+                        partial = True
+                self.send(200, {"hits": out, "partial": partial} if q.get("details") == "1" else out)
             elif p == "/api/version":
                 self.send(200, {"version": hub.version()})
             elif p == "/api/digest.md":

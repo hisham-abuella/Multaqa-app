@@ -1141,7 +1141,7 @@ class Project:
         hits = []
         order = 0
 
-        def look(kind, where, text, at=""):
+        def look(kind, where, text, at="", **target):
             nonlocal order
             # Later ties lose, just like a stable descending sort. Skip folding unrankable rows.
             if len(hits) == limit and at <= hits[0][0]:
@@ -1149,28 +1149,37 @@ class Project:
             t = fold(text)
             if all(w in t for w in words):
                 i = t.find(words[0])
+                if len(t) != len(text):
+                    # A folded offset can be hundreds of vowel marks away from the original.
+                    offset = 0
+                    for pos, ch in enumerate(text):
+                        offset += len(fold(ch))
+                        if offset > i:
+                            i = pos
+                            break
                 lo = max(0, i - 90)
-                snip = " ".join(str(text)[lo:lo + 260].split())   # fold keeps length for Latin text; close enough for Arabic
-                hit = {"kind": kind, "where": where, "at": at, "snippet": ("…" if lo else "") + snip}
+                snip = ("…" if lo else "") + " ".join(text[lo:lo + 260].split())
+                hit = {"kind": kind, "where": where, "at": at, "snippet": snip, **target}
                 order += 1
                 heapq.heappush(hits, (at, -order, hit))
                 if len(hits) > limit:
                     heapq.heappop(hits)
         for d in self._channel_dirs():
             for m in self.messages(d.name):
-                look("message", f"#{d.name} key {m['key']}", f"{m['by']}: {m['text']}", m["at"])
+                look("message", f"#{d.name} key {m['key']}", f"{m['by']}: {m['text']}", m["at"],
+                     channel=d.name, id=m["id"], key=m["key"])
         for t in self.todos():
             if len(hits) == limit:
                 break
             look("todo", t["id"], " ".join([t.get("text", ""), t.get("who", ""), t.get("group", "")] +
-                                           [c.get("text", "") for c in t.get("comments", [])]))
+                                           [c.get("text", "") for c in t.get("comments", [])]), id=t["id"])
         if len(hits) < limit:
             for rel, p in self._docs():
-                look("doc", rel, self._read_with_rev(p)[0])
+                look("doc", rel, self._read_with_rev(p)[0], path=rel)
                 if len(hits) == limit:
                     break
         for e in self.events():
-            look("event", e["id"], " ".join(str(e.get(k, "")) for k in ("title", "who", "where", "notes")), e["start"])
+            look("event", e["id"], " ".join(str(e.get(k, "")) for k in ("title", "who", "where", "notes")), e["start"], id=e["id"])
         for b in self.boards():
             if len(hits) == limit:
                 break
@@ -1187,8 +1196,12 @@ class Project:
                     if len(hits) == limit:
                         break
                     if el.get("text"):
-                        look("whiteboard", f"{b['name']} item {el.get('id')}", el["text"])
-        return [hit for _, _, hit in sorted(hits, reverse=True)]
+                        look("whiteboard", f"{b['name']} item {el.get('id')}", el["text"],
+                             board=b["name"], id=el.get("id"))
+        result = [hit for _, _, hit in sorted(hits, reverse=True)]
+        for hit in result:
+            hit["ranges"] = match_ranges(hit["snippet"], words)
+        return result
 
     def digest(self, per_channel=5):
         info = self.info()
@@ -1223,12 +1236,27 @@ class Project:
 
 
 _MARKS = re.compile("[\u064b-\u065f\u0670\u06d6-\u06ed\u0640]")   # Arabic vowel marks and tatweel
+_FORMS = str.maketrans("أإآٱىة", "اااايه")
 
 
 def fold(s):
     """Lower case, Arabic marks dropped, alef/ya/ta marbuta forms unified: for matching only."""
     s = _MARKS.sub("", str(s or "").lower())
-    return s.translate(str.maketrans("أإآٱىة", "اااايه"))
+    return s.translate(_FORMS)
+
+
+def match_ranges(text, words):
+    """Half-open character ranges in the original snippet, including Arabic marks."""
+    offsets = [i for i, ch in enumerate(text) for _ in fold(ch)] + [len(text)]
+    folded = fold(text)
+    ranges = []
+    for word in set(words):
+        start = folded.find(word)
+        while start >= 0:
+            end = start + len(word)
+            ranges.append((offsets[start], max(offsets[start] + 1, offsets[end])))
+            start = folded.find(word, end)
+    return sorted(ranges)
 
 
 def now_str():
