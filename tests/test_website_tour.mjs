@@ -66,6 +66,17 @@ async function main() {
     const site = `http://127.0.0.1:${httpPort}/`;
     await p.goto(site);
 
+    await check("hero: starts full size with an unclipped intro and at most 700 ms of motion", async () => {
+      const r = await p.eval(`(() => {
+        const st = document.querySelector("#stage"), mini = st.querySelector(".mini"), line = document.querySelector("#flip");
+        return { step: st.dataset.step, visible: getComputedStyle(mini).visibility, opacity: +getComputedStyle(mini).opacity,
+          size: mini.getBoundingClientRect().width / st.querySelector(".stage-box").offsetWidth,
+          overflow: getComputedStyle(line).overflow, intro: line.textContent,
+          end: Math.max(...st.getAnimations({subtree:true}).map(a => a.effect.getComputedTiming().endTime)) };
+      })()`);
+      return (r.step === "4" && r.visible === "visible" && r.opacity === 1 && r.size >= .85 && r.overflow === "visible" &&
+        r.intro === "One place. Yours." && r.end > 0 && r.end <= 700) || JSON.stringify(r);
+    });
     await check("hero: Before holds the clutter, After turns, grows a full window and settles", async () => {
       const q = e => p.eval(e);
       await q("document.querySelector('#ba-before').click()");
@@ -98,9 +109,9 @@ async function main() {
       const r = await p.eval(`(() => { const rail = ${FR}.document.querySelector('#rail'); const ini = rail.querySelector('.mark-in'); return { text: rail.textContent, z: ini && getComputedStyle(ini).zIndex, kids: [...rail.childNodes].filter(n => n.nodeType === 3).length }; })()`);
       return (!/null/.test(r.text) && r.kids === 0 && r.z === "1") || JSON.stringify(r);
     });
-    await check("demo: opens on #general and the Chat chapter is marked", async () => {
+    await check("demo: opens on Overview with the first chapter marked", async () => {
       const r = await p.eval(`({ hash: ${FR}.location.hash, cur: document.querySelector('.chap[aria-current=step] .ch-t')?.textContent, n: document.querySelector('#chap-n').textContent })`);
-      return (r.hash.startsWith("#/garden/c/general") && r.cur === "Chat" && r.n === "2 of 7") || JSON.stringify(r);
+      return (r.hash === "#/garden/home" && r.cur === "Overview" && r.n === "1 of 7") || JSON.stringify(r);
     });
     await check("demo: every write is refused with a read-only notice", async () => {
       const r = await p.eval(`(async () => {
@@ -125,11 +136,11 @@ async function main() {
     await sleep(600);
 
     const histBefore = await p.eval(`${FR}.history.length`);
-    await check("tour: Play shows stop 1 of 5, the cursor, and uses no history", async () => {
+    await check("tour: Play shows stop 1 of 7, the cursor, and uses no history", async () => {
       await p.eval("document.querySelector('#tour-start').click()");
-      await waitFor(() => p.eval("document.querySelector('#tour-count').textContent === '1 of 5' && document.querySelector('#tour-cursor').classList.contains('on')"), { msg: "stop 1 not shown" });
+      await waitFor(() => p.eval("document.querySelector('#tour-count').textContent === '1 of 7' && document.querySelector('#tour-cursor').classList.contains('on')"), { msg: "stop 1 not shown" });
       await p.eval("document.querySelector('#tour-next').click()");
-      await waitFor(() => p.eval(`document.querySelector('#tour-count').textContent === '2 of 5'`));
+      await waitFor(() => p.eval(`document.querySelector('#tour-count').textContent === '2 of 7'`));
       await waitFor(() => p.eval(`${FR}.location.hash === '#/garden/c/general'`), { timeout: 8000, msg: "did not reach #general" });
       // the caption names the view only once the target is on screen
       await waitFor(() => p.eval("/^Chat/.test(document.querySelector('#tour-cap').textContent)"), { timeout: 6000, msg: "no caption" });
@@ -173,10 +184,19 @@ async function main() {
       await p.eval(`${FR}.document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`);
       return (await p.eval("!document.querySelector('#tour-ring').classList.contains('on') && !document.querySelector('#tour-board')")) || "ring still shown after touching the app, or an old board overlay is back";
     });
-    await check("tour: five stops, under 30 s from Play to the end", async () => {
+    await check("tour: all seven chapters in order with a single count, under 30 s from Play to the end", async () => {
       await p.eval("document.querySelector('#tour-start').click()");
       const t0 = Date.now();
-      await waitFor(() => p.eval("document.querySelector('#tour-count').textContent === '5 of 5'"), { timeout: 30000, msg: "never reached stop 5" });
+      const hashes = ["#/garden/home", "#/garden/c/general", "#/garden/todo", "#/garden/cal", "#/garden/doc/plan.md", "#/garden/board", "#/"];
+      for (const [i, hash] of hashes.entries()) {
+        await waitFor(() => p.eval(`document.querySelector("#tour-count").textContent === "${i+1} of 7" && document.querySelector("#tour-cap").textContent !== ""`), { timeout: 8000, msg: "no caption for " + hash });
+        const r = await p.eval(`(() => {
+          const q = s => document.querySelector(s), b = q(".chap[aria-current=step]");
+          return { hash: ${FR}.location.hash, index: +b.dataset.ch, title: b.querySelector(".ch-t").textContent, text: b.querySelector(".ch-d").textContent,
+            cap: q("#tour-cap").textContent, one: !q("#chap-n").offsetWidth && !!q("#tour-count").offsetWidth };
+        })()`);
+        if (r.hash !== hash || r.index !== i || !r.one || !r.cap.startsWith(r.title) || !r.cap.includes(r.text)) return JSON.stringify(r);
+      }
       await waitFor(() => p.eval("!document.querySelector('#tour-start').hidden"), { timeout: 12000, msg: "tour did not end" });
       const dt = Date.now() - t0;
       return dt < 30000 || "took " + dt;
@@ -199,7 +219,8 @@ async function main() {
         await to(".v-ai");
         await waitFor(async () => (await op(".v-ai .m-q")) === 1 && (await op(".v-ai .m-a")) === 1, { timeout: 6000, msg: "question or answer not shown" });
         const r = await p.eval("({ sent: /sends your question and what it reads/.test(document.querySelector('.ai-sent').textContent) && document.querySelector('.ai-sent').getBoundingClientRect().height > 0, more: document.querySelector('.ai-more').open, sum: document.querySelector('.ai-more summary').textContent })");
-        return (r.sent && r.more === false && r.sum === "How AI access works") || JSON.stringify(r);
+        const gap = await p.eval("document.querySelector('.ai-sent').getBoundingClientRect().top - document.querySelector('.ai-try a').getBoundingClientRect().bottom");
+        return (gap >= 16 && r.sent && r.more === false && r.sum === "How AI access works") || JSON.stringify({gap, ...r});
       });
       await check(`${label}: Make it yours ends on Emerald, light; one short demo, then the visitor drives it`, async () => {
         await to(".v-yours");
@@ -221,7 +242,7 @@ async function main() {
         await p.eval("document.querySelector('.y-tab[data-p=\"Emerald\"]').click(); document.querySelector('.y-m[data-m=\"light\"]').click()");
         return again === "Ocean, dark" || "an automatic show overrode the click: " + again;
       });
-      await check(`${label}: Host it yourself shows Synced, the phone allowed and refused, the badges`, async () => {
+      if (await p.eval("innerWidth > 760")) await check(`${label}: Host it yourself shows Synced, the phone allowed and refused, the badges`, async () => {
         await to(".v-git"); await to(".v-phone"); await sleep(300); await to(".v-pc");
         await to(".v-git"); await sleep(3500);
         if ((await op(".g-sync-b")) < .99 || (await op(".g-sync-a")) > .01) return "Synced not shown";
@@ -229,6 +250,23 @@ async function main() {
         if ((await op(".ph-allow .no")) !== 1 || (await op(".ph-allow .ok")) !== 1) return "phone list not shown";
         await to(".v-pc"); await sleep(2500);
         return ((await op(".pc-out")) === 1 && (await op(".pc-badges span:last-child")) === 1) || "pc output or badges missing";
+      });
+      await check(`${label}: requirements and license precede equal setup tabs with arrow key navigation`, async () => {
+        await to("#how");
+        const r = await p.eval(`(() => {
+          const q = s => document.querySelector(s), box = s => q(s).getBoundingClientRect();
+          const a = box("#tab-manual"), b = box("#tab-agent"), l = box(".license");
+          return { before: box("#how .sec-lede").bottom <= a.top, beside: l.height >= 44 && l.bottom >= a.top - 10 && l.top <= a.bottom,
+            match: a.width === b.width && a.height === b.height && a.height >= 44 && a.top === b.top,
+            manual: !q("#manual-setup").hidden && q("#ai-setup").hidden };
+        })()`);
+        if (!r.before || !r.beside || !r.match || !r.manual) return JSON.stringify(r);
+        const arrow = key => p.eval(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'${key}', bubbles:true}))`);
+        await p.eval("document.querySelector('#tab-manual').focus()");
+        await arrow("ArrowRight");
+        if (!await p.eval("document.activeElement.id === 'tab-agent' && document.querySelector('#manual-setup').hidden && document.querySelector('#copy-guide').offsetHeight >= 44")) return "agent setup not selected";
+        await arrow("ArrowLeft");
+        return await p.eval("document.activeElement.id === 'tab-manual' && document.querySelector('#ai-setup').hidden && document.querySelector('#steps').offsetHeight > 0") || "manual setup not restored";
       });
       await check(`${label}: Copy buttons and OS tabs`, async () => {
         await to("#steps");
@@ -255,6 +293,7 @@ async function main() {
       });
       await check(`${label}: Copy AI setup guide copies the prompt and SETUP.md, the preview shows the same text, a refused clipboard shows a selectable box`, async () => {
         await p.eval("window.__copied = null; Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => { window.__copied = t; } }, configurable: true })");
+        await p.eval("document.querySelector('#tab-agent').click()");
         await to("#ai-setup");
         const w0 = await p.eval("Math.round(document.querySelector('#copy-guide').getBoundingClientRect().width)");
         await p.eval("document.querySelector('#copy-guide').click()");
@@ -277,10 +316,10 @@ async function main() {
       await check(`${label}: no console errors`, () => p.errors.length === 0 || p.errors.join(" | "));
     };
     // ---- the full demo links ----
-    await check("full demo: links in the hero, the window's title bar, under the chapters and in Set up, all new-tab and pointing at demo/", async () => {
+    await check("full demo: links in the window's title bar and in Set up, all new-tab and pointing at demo/", async () => {
       const r = await p.eval(`[...document.querySelectorAll('a[href="demo/"]')].map(a => ({ where: a.closest('.hero') ? 'hero' : a.closest('.window-bar') ? 'bar' : a.closest('.tour-side') ? 'chapters' : a.closest('.other-paths') ? 'paths' : '?', t: a.target, rel: a.rel, txt: a.textContent.trim() }))`);
       const got = r.map(x => x.where).sort().join();
-      return (got === "bar,chapters,hero,paths" && r.every(x => x.t === "_blank" && /noopener/.test(x.rel) && /full demo/i.test(x.txt))) || JSON.stringify(r);
+      return (got === "bar,paths" && r.every(x => x.t === "_blank" && /noopener/.test(x.rel) && /full demo/i.test(x.txt))) || JSON.stringify(r);
     });
     // ---- the demo on its own: the board is drawn ----
     const standalone = async (w, h, label) => {
@@ -352,6 +391,13 @@ async function main() {
         const r = await p.eval("(() => { const b = document.querySelector('.cta-row').getBoundingClientRect(); const ts = [...document.querySelectorAll('.cta-row .btn')].map(e => Math.round(e.getBoundingClientRect().height)); return { bottom: Math.round(b.bottom), vh: innerHeight, ts }; })()");
         return (r.bottom <= r.vh && r.ts.every(h => h >= 48)) || JSON.stringify(r);
       });
+      await check(`phone ${w}: copy and actions precede the illustration and the fee tag clears the window`, async () => {
+        const r = await p.eval(`(() => {
+          const box = s => document.querySelector(s).getBoundingClientRect();
+          return { copy: box(".hero-tail").bottom, stage: box("#stage").top, tag: box(".tag-after").bottom, app: box(".mini").top };
+        })()`);
+        return (r.copy <= r.stage && r.tag < r.app) || JSON.stringify(r);
+      });
       await check(`phone ${w}: the Sections menu opens, lists every section, jumps, closes, and shows where you are`, async () => {
         const vis = sel => p.eval(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).display !== "none"`);
         if (await vis("#menu-sheet")) return "sheet open at the start";
@@ -371,24 +417,58 @@ async function main() {
         return (cur === "Set up" && !(await vis("#menu-sheet"))) || "label " + cur;
       });
       await check(`phone ${w}: buttons and links are at least 44 px tall`, async () => {
-        const r = await p.eval(`(() => { const bad = []; for (const e of document.querySelectorAll(".ba button, .menu-btn, .y-tab, .copy, .hn-btn, .chap, .tabs button, .btn, .get-opt, .guide-link, summary")) { const b = e.getBoundingClientRect(); if (b.width && b.height && b.height < 43.5 && getComputedStyle(e).visibility !== "hidden") bad.push(e.className + ":" + Math.round(b.height)); } return bad.slice(0, 8); })()`);
+        const r = await p.eval(`(() => { const bad = []; for (const e of document.querySelectorAll(".ba button, .menu-btn, .y-tab, .copy, .methods button, .license, .chap, .tabs button, .btn, .get-opt, .guide-link, summary")) { const b = e.getBoundingClientRect(); if (b.width && b.height && b.height < 43.5 && getComputedStyle(e).visibility !== "hidden") bad.push(e.className + ":" + Math.round(b.height)); } return bad.slice(0, 8); })()`);
         return r.length === 0 || r.join(" ");
       });
-      await check(`phone ${w}: the demo is a preview (the page scrolls past it) until Explore app; the full-demo link is 44 px; chapters all show; host cards swipe with a counter`, async () => {
-        const r = await p.eval(`(() => { const f = document.querySelector("#wbody").getBoundingClientRect().height, c = document.querySelector("#chapters"), g = document.querySelector("#host-grid"), ex = document.querySelector(".window-open").getBoundingClientRect();
-          return { f, vh: innerHeight, allChips: c.scrollWidth <= c.clientWidth + 1, pe: getComputedStyle(document.querySelector("#demo")).pointerEvents, title: document.querySelector(".window-title").textContent, expandH: Math.round(ex.height), expandTxt: document.querySelector(".window-open").textContent.trim(), cards: g.scrollWidth > g.clientWidth, chipH: Math.min(...[...c.querySelectorAll(".chap")].map(b => b.getBoundingClientRect().height)), chipF: getComputedStyle(c.querySelector(".chap")).fontSize }; })()`);
-        if (!(r.f <= r.vh * .7 && r.allChips && r.pe === "none" && r.title === "Read-only demo" && r.expandH >= 44 && /^Open the full demo ↗/.test(r.expandTxt) && r.cards && r.chipH >= 44 && r.chipF === "14px")) return JSON.stringify(r);
+      await check(`phone ${w}: one full-demo link, one scrolling chapter row and a preview until Tap to explore`, async () => {
+        const r = await p.eval(`(() => {
+          const q = s => document.querySelector(s), c = q("#chapters"), chips = [...c.querySelectorAll(".chap")];
+          const f = q("#wbody").getBoundingClientRect(), b = q("#explore").getBoundingClientRect();
+          return { f: f.height, vh: innerHeight, scrolls: c.scrollWidth > c.clientWidth, rows: new Set(chips.map(b => b.offsetTop)).size,
+            cue: q(".scroll-cue").offsetWidth, pe: getComputedStyle(q("#demo")).pointerEvents, inert: q("#demo").inert,
+            title: q(".window-title").textContent, links: document.querySelectorAll('#app a[href="demo/"]').length,
+            expandH: q(".window-open").offsetHeight, expandTxt: q(".window-open").textContent.trim(),
+            overlay: b.height >= 44 && b.top >= f.top && b.bottom <= f.bottom && q("#explore").textContent === "Tap to explore",
+            chipH: Math.min(...chips.map(b => b.offsetHeight)), chipF: getComputedStyle(chips[0]).fontSize };
+        })()`);
+        if (!(r.f <= r.vh * .7 && r.scrolls && r.rows === 1 && r.cue && r.overlay && r.inert && r.pe === "none" && r.title === "Read-only demo" &&
+          r.links === 1 && r.expandH >= 44 && /^Open the full demo ↗/.test(r.expandTxt) && r.chipH >= 44 && r.chipF === "14px")) return JSON.stringify(r);
+        await p.eval("document.querySelector('#explore').focus(); document.querySelector('#explore').click()");
+        if (!await p.eval("!document.querySelector('#demo').inert && getComputedStyle(document.querySelector('#demo')).pointerEvents === 'auto' && document.activeElement.textContent === 'Done' && document.activeElement.getBoundingClientRect().right <= document.querySelector('.window-open').getBoundingClientRect().left")) return "explore did not enable the app or covered the link";
         await p.eval("document.querySelector('#explore').click()");
-        if ((await p.eval("getComputedStyle(document.querySelector('#demo')).pointerEvents")) !== "auto") return "Explore app did not enable the app";
-        await p.eval("document.querySelector('#explore').click()");
-        await to("#host-grid");
-        await p.eval("document.querySelector('#host-next').click()");
-        await sleep(900);
-        const on = await p.eval("document.querySelector('#host-count').textContent");
-        const live = await p.eval("document.querySelector('#host-live').textContent");
-        await p.eval("document.querySelector('#host-prev').click()");
-        await sleep(900);
-        return (on === "2 of 3" && /^Hosting option 2 of 3, your Git repository\./.test(live) && (await p.eval("document.querySelector('#host-count').textContent")) === "1 of 3") || on + " / " + live;
+        return await p.eval("document.querySelector('#demo').inert && document.querySelector('#explore').textContent === 'Tap to explore'") || "preview not restored";
+      });
+      await check(`phone ${w}: playing hides the overlay, Escape restores focus, and the last chapter scrolls into view`, async () => {
+        await p.eval("document.querySelector('#tour-start').focus(); document.querySelector('#tour-start').click()");
+        if (!await p.eval("document.querySelector('#explore').hidden && document.activeElement.id === 'tour-pause'")) return "tour controls";
+        await p.eval("document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))");
+        if (!await p.eval("!document.querySelector('#explore').hidden && document.activeElement.id === 'tour-start'")) return "lost focus";
+        await p.eval("document.querySelector('#chapters li:last-child button').click()");
+        await waitFor(() => p.eval(`${FR}.location.hash === '#/' && document.querySelector('#tour-cap').textContent.startsWith('Projects')`));
+        return await p.eval("document.querySelector('.chap[aria-current=step]').getBoundingClientRect().right <= document.querySelector('#chapters').getBoundingClientRect().right + 1") || "last chapter clipped";
+      });
+      await check(`phone ${w}: hosting has three compact numbered steps in a single column`, async () => {
+        const r = await p.eval(`(() => {
+          const grid = document.querySelector("#host-grid"), items = [...grid.querySelectorAll(".host-item")];
+          const rects = items.map(e => e.getBoundingClientRect());
+          return { n: items.length, stacked: rects.every((b,i) => b.height > 44 && b.height <= 170 && b.left >= 0 && b.right <= innerWidth && (!i || rects[i-1].bottom < b.top)),
+            numbers: items.every(e => getComputedStyle(e, "::after").content === "counter(step)"),
+            carousel: !!document.querySelector("#host-nav") || grid.scrollWidth > grid.clientWidth,
+            compact: items.every(e => !e.querySelector(".vig").offsetWidth && e.querySelector("p").offsetHeight > 0) };
+        })()`);
+        return (r.n === 3 && r.stacked && r.numbers && !r.carousel && r.compact) || JSON.stringify(r);
+      });
+      await check(`phone ${w}: setup addresses stay on one line, with room around sections and steps`, async () => {
+        const r = await p.eval(`(() => {
+          const q = s => document.querySelector(s), opt = q("#opt");
+          opt.open = true;
+          const urls = [...document.querySelectorAll("#steps p code")].filter(c => c.textContent.startsWith("http://127.0.0.1:"));
+          const fit = urls.every(c => c.getClientRects().length === 1 && c.getBoundingClientRect().right <= innerWidth - 16);
+          opt.open = false;
+          return { fit, n: urls.length, gap: parseFloat(getComputedStyle(q("#steps")).rowGap),
+            padded: ["#host","#how","#faq"].every(s => { const cs = getComputedStyle(q(s)); return parseFloat(cs.paddingTop) >= 36 && parseFloat(cs.paddingBottom) >= 36; }) };
+        })()`);
+        return (r.fit && r.n === 2 && r.padded && r.gap >= 20) || JSON.stringify(r);
       });
       await check(`phone ${w}: the theme controls are 44 px with room between them`, async () => {
         const r = await p.eval(`(() => { const bs = [...document.querySelectorAll(".y-tab, .y-m")].map(b => b.getBoundingClientRect()); return { minH: Math.round(Math.min(...bs.map(b => b.height))), over: bs.some((a, i) => bs.some((b, j) => i < j && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1)) }; })()`);
@@ -528,7 +608,7 @@ async function main() {
         await waitFor(() => p.eval(`${FR}.location.hash === '#/garden/todo'`), { timeout: 8000, msg: "the Tasks chapter did not navigate" });
         await p.eval("document.querySelector('#view-desktop').click()");
         await sleep(300);
-        const r = await p.eval(`({ w: Math.round(document.querySelector('#demo').getBoundingClientRect().width), body: Math.round(document.querySelector('#wbody').getBoundingClientRect().width), mem: sessionStorage.getItem('multaqa-site-view'), link: !!document.querySelector('.window-open[href="demo/"]') && !!document.querySelector('.full-demo a[href="demo/"]') })`);
+        const r = await p.eval(`({ w: Math.round(document.querySelector('#demo').getBoundingClientRect().width), body: Math.round(document.querySelector('#wbody').getBoundingClientRect().width), mem: sessionStorage.getItem('multaqa-site-view'), link: !!document.querySelector('.window-open[href="demo/"]') && document.querySelectorAll('#app a[href="demo/"]').length === 1 })`);
         return (r.w === r.body && r.mem === "desktop" && r.link) || JSON.stringify(r);
       });
     };

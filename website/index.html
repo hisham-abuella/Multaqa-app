@@ -3,17 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Multaqa: your own team chat, hosted by you</title>
-<meta name="description" content="Multaqa (ملتقى, the meeting place) gathers your team's channels, TODO, calendar, docs and whiteboards in one place that runs on your own computer, with your data in your own Git repo.">
+<title>Multaqa: your team's workspace on your own computer</title>
+<meta name="description" content="Multaqa (ملتقى, the meeting place) gathers your team's chat, tasks, calendar, docs and whiteboards in one place that runs on your own computer, with your data in your own Git repo.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#0d3826">
 <link rel="icon" href="demo/icons/icon.svg" type="image/svg+xml">
 <link rel="icon" href="demo/icons/icon-32.png" sizes="32x32" type="image/png">
 <link rel="preload" href="demo/fonts/nunito-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="demo/fonts/nunito-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="site.css?v=23">
-<script src="site.js?v=23"></script>
-<script src="tour.js?v=23" defer></script>
+<link rel="stylesheet" href="site.css?v=24">
+<script src="site.js?v=24"></script>
+<script src="tour.js?v=24" defer></script>
 </head>
 <body>
 <a class="skip" href="#app">Skip to the demo</a>
@@ -45,11 +45,24 @@
 <header class="hero" id="top">
   <div class="hero-grid">
     <div class="hero-head">
-      <p class="say" id="flip"><span class="flip-w" id="flip-w">One place. Yours.</span></p>
-      <h1>Your own team chat. Hosted by you.</h1>
+      <p class="say final" id="flip"><span class="flip-w" id="flip-w">One place. Yours.</span></p>
+      <h1>Your team's workspace. On your own computer.</h1>
     </div>
 
-    <figure class="stage" id="stage" aria-labelledby="stage-cap">
+    <div class="hero-tail">
+      <p class="lede">Bring chat, tasks, calendar, docs and whiteboards together while your files stay in a Git repo you control.</p>
+      <div class="cta-row">
+        <a class="btn btn-gold" href="#app">Try the demo</a>
+        <a class="btn btn-ghost" href="#how">Set it up</a>
+      </div>
+      <ul class="facts" aria-label="At a glance">
+        <li>Plain files</li>
+        <li>No database</li>
+        <li>No Multaqa account</li>
+      </ul>
+    </div>
+
+    <figure class="stage" id="stage" data-step="4" data-intro aria-labelledby="stage-cap">
       <div class="stage-box" aria-hidden="true">
         <div class="glow"></div>
         <svg class="arch" viewBox="0 0 256 300" preserveAspectRatio="xMidYMax meet">
@@ -80,7 +93,7 @@
               <span class="mini-name"><span class="mini-star"></span>Community Garden</span>
               <span class="mini-row on"># general</span>
               <span class="mini-row"># planting</span>
-              <span class="mini-row">TODO</span>
+              <span class="mini-row">Tasks</span>
               <span class="mini-row">Calendar</span>
             </div>
             <div class="mini-main">
@@ -95,7 +108,7 @@
           </div>
         </div>
       </div>
-      <figcaption id="stage-cap" class="sr-only" aria-live="polite"></figcaption>
+      <figcaption id="stage-cap" class="sr-only" aria-live="polite">After: one meeting place you own.</figcaption>
       <div class="stage-ctl">
         <div class="ba" role="group" aria-label="Show before or after">
           <button type="button" class="ba-b" id="ba-before" aria-pressed="false">Before</button>
@@ -104,19 +117,7 @@
         <button type="button" class="replay" id="replay">Replay</button>
       </div>
     </figure>
-
-    <div class="hero-tail">
-      <p class="lede">Chat, tasks, calendars and docs. Your colours, your computer, your data.</p>
-      <div class="cta-row">
-        <a class="btn btn-gold" href="#app">See it live</a>
-        <a class="btn btn-ghost" href="#how">Get Multaqa</a>
-      </div>
-      <p class="hero-demo"><a href="demo/" target="_blank" rel="noopener">Try the full demo &#8599;<span class="sr-only"> (new tab)</span></a></p>
-      <p class="fine">Free for personal and non-commercial use: clubs, schools, charities.</p>
-    </div>
   </div>
-
-  <button class="pill" id="pill" type="button" aria-controls="app"><span class="pill-play" aria-hidden="true"></span> Play the tour</button>
 </header>
 
 <main id="content">
@@ -134,20 +135,18 @@
           <button type="button" class="btn btn-small btn-line" id="tour-pause" hidden>Pause</button>
           <button type="button" class="btn btn-small btn-line" id="tour-next" hidden>Next</button>
           <button type="button" class="btn btn-small btn-line" id="tour-skip" hidden>Stop</button>
-          <button type="button" class="btn btn-small btn-line explore" id="explore" aria-pressed="false">Explore app</button>
-          <span class="tour-count" id="tour-count" aria-hidden="true"></span>
+          <span class="tour-count" id="tour-count" role="status"></span>
         </div>
         <ul class="chapters" id="chapters" aria-label="Chapters">
-          <li><button type="button" class="chap" data-ch="0"><span class="ch-t">Overview</span><span class="ch-d">What's next, TODO progress, open decisions.</span></button></li>
-          <li><button type="button" class="chap" data-ch="1"><span class="ch-t">Chat</span><span class="ch-d">A channel per subject; replies and emoji reactions.</span></button></li>
-          <li><button type="button" class="chap" data-ch="2"><span class="ch-t">Tasks</span><span class="ch-d">One shared TODO. Tick an item and the bar moves.</span></button></li>
-          <li><button type="button" class="chap" data-ch="3"><span class="ch-t">Calendar</span><span class="ch-d">Work days, meetings, deadlines; also as .ics.</span></button></li>
-          <li><button type="button" class="chap" data-ch="4"><span class="ch-t">Docs</span><span class="ch-d">Markdown docs in folders, by the team or your AI.</span></button></li>
-          <li><button type="button" class="chap" data-ch="5"><span class="ch-t">Board</span><span class="ch-d">Stickies, frames and arrows, shared live.</span></button></li>
-          <li><button type="button" class="chap" data-ch="6"><span class="ch-t">Projects</span><span class="ch-d">Every project, each with its own channels and TODO.</span></button></li>
+          <li><button type="button" class="chap" data-ch="0"><span class="ch-t">Overview</span><span class="ch-d">See upcoming events, open tasks and decisions.</span></button></li>
+          <li><button type="button" class="chap" data-ch="1"><span class="ch-t">Chat</span><span class="ch-d">Read replies and reactions in the garden chat.</span></button></li>
+          <li><button type="button" class="chap" data-ch="2"><span class="ch-t">Tasks</span><span class="ch-d">See assigned tasks, comments and completion progress.</span></button></li>
+          <li><button type="button" class="chap" data-ch="3"><span class="ch-t">Calendar</span><span class="ch-d">Find meetings and work days on the calendar.</span></button></li>
+          <li><button type="button" class="chap" data-ch="4"><span class="ch-t">Docs</span><span class="ch-d">Read the garden plan in Markdown.</span></button></li>
+          <li><button type="button" class="chap" data-ch="5"><span class="ch-t">Board</span><span class="ch-d">See the garden layout and notes on watering.</span></button></li>
+          <li><button type="button" class="chap" data-ch="6"><span class="ch-t">Projects</span><span class="ch-d">Browse the community garden and book club.</span></button></li>
         </ul>
-        <p class="chap-count">Chapter <span id="chap-n">2 of 7</span></p>
-        <p class="full-demo"><a class="btn btn-small btn-line" href="demo/" target="_blank" rel="noopener">Open the full demo &#8599;<span class="sr-only"> (new tab)</span></a></p>
+        <p class="chap-count">Chapter <span id="chap-n">1 of 7</span><span class="scroll-cue" aria-hidden="true">Scroll chapters ↔</span></p>
       </div>
 
       <div class="window-wrap">
@@ -162,7 +161,8 @@
             <a class="window-open" href="demo/" target="_blank" rel="noopener">Open the full demo &#8599;<span class="sr-only"> (new tab)</span></a>
           </div>
           <div class="window-body" id="wbody">
-            <iframe id="demo" src="demo/#/garden/c/general" title="Multaqa demo app, read-only, made-up data" loading="lazy"></iframe>
+            <button type="button" class="btn btn-small btn-gold explore" id="explore" aria-pressed="false" aria-controls="demo">Tap to explore</button>
+            <iframe id="demo" src="demo/#/garden/home" title="Multaqa demo app, read-only, made-up data" loading="lazy"></iframe>
             <p class="phone-hint" id="phone-hint" role="status" hidden>Drag right for the menu, left for Ask AI.</p>
             <div class="tour-layer" id="tour-layer" aria-hidden="true">
               <svg class="tour-ring" id="tour-ring" preserveAspectRatio="none"><path class="ring-halo"/><path class="ring-line"/></svg>
@@ -197,7 +197,7 @@
           <span class="y-row on"># general</span>
           <span class="y-row"># planting</span>
           <span class="y-row y-new"># seeds</span>
-          <span class="y-row">TODO</span>
+          <span class="y-row">Tasks</span>
         </div>
         <div class="y-main"><span class="y-line w1"></span><span class="y-line w2"></span><span class="y-line w3"></span><span class="y-line w2"></span><span class="y-btn">Send</span></div>
       </div>
@@ -222,17 +222,17 @@
 <section class="host" id="host" aria-labelledby="host-h">
   <div class="wrap">
     <h2 id="host-h">Host it yourself.</h2>
-    <p class="sec-lede"><!-- CLAIM network: GitHub is one option for sharing, Claude only for Ask AI -->No Multaqa account, no server to rent, no monthly fee. The core app works offline; Python and Git are all it needs.</p>
+    <p class="sec-lede"><!-- CLAIM network: GitHub is one option for sharing, Claude only for Ask AI -->The core app works offline. You don’t need a Multaqa account or a rented server.</p>
   </div>
-  <div class="host-grid wrap" id="host-grid" tabindex="-1">
+  <div class="host-grid wrap" id="host-grid">
     <article class="host-item" aria-labelledby="h-pc">
       <div class="vig v-pc" data-anim aria-hidden="true">
         <pre class="pc-term"><span class="p">$ </span>python3 server.py
 <span class="pc-out">Open http://127.0.0.1:8796</span></pre>
         <div class="pc-badges"><span>Works offline</span><span>Mac</span><span>Windows</span><span>Linux</span></div>
       </div>
-      <h3 id="h-pc">On your own computer.</h3>
-      <p>Runs where you start it, even offline. Nothing else to install or rent.</p>
+      <h3 id="h-pc">Run on your computer</h3>
+      <p>Install Git 2.28+ and Python 3.9+ to run Multaqa locally.</p>
     </article>
     <article class="host-item" aria-labelledby="h-git">
       <div class="vig v-git" data-anim aria-hidden="true">
@@ -243,9 +243,9 @@
         </ol>
         <span class="g-sync"><span class="g-sync-a">Sync with GitHub</span><span class="g-sync-b">Synced</span></span>
       </div>
-      <h3 id="h-git">In your own Git repo.</h3>
+      <h3 id="h-git">Choose where files live</h3>
       <!-- CLAIM data-location: update if Multaqa accepts other Git servers (company GitLab or Gitea) -->
-      <p>Plain files in a Git repo you own: a private GitHub repo, or one on your own computer or a company file share. Sync shares it with your team.</p>
+      <p>Keep your Git repo local or sync with a private GitHub repo to share files with your team.</p>
     </article>
     <article class="host-item" aria-labelledby="h-phone">
       <div class="vig v-phone" data-anim aria-hidden="true">
@@ -264,16 +264,10 @@
           </ul>
         </div>
       </div>
-      <h3 id="h-phone">On your phone, over Tailscale.</h3>
-      <p>Your phone reaches the app through your own Tailscale network. Nothing is opened to the public internet.</p>
+      <h3 id="h-phone">Connect your phone</h3>
+      <p>Phone access is optional. Use Tailscale to let only approved users connect.</p>
     </article>
   </div>
-  <div class="host-nav wrap" id="host-nav">
-    <button type="button" class="hn-btn" id="host-prev" aria-label="Previous hosting option">&#8249;</button>
-    <span class="hn-count" aria-hidden="true" id="host-count">1 of 3</span>
-    <button type="button" class="hn-btn" id="host-next" aria-label="Next hosting option">&#8250;</button>
-  </div>
-  <p class="sr-only" id="host-live" role="status" aria-live="polite"></p>
 </section>
 
 <!-- ============ AI (optional) ============ -->
@@ -283,7 +277,7 @@
       <h2 id="ai-h">AI is optional.</h2>
       <p>Ask Claude about your project, or connect another AI through MCP.</p>
       <p class="ai-try"><a class="btn btn-small btn-gold" href="demo/?ai=1#/garden" target="_blank" rel="noopener">Try Ask AI in the demo &#8599;<span class="sr-only"> (new tab)</span></a></p>
-      <p class="ai-sent">Ask AI sends your question and what it reads (the project guide, channel and doc names, open TODO items, upcoming events, the open doc) to Claude's service, so it needs Claude Code installed and logged in. <code>--no-ai</code> turns it off.</p>
+      <p class="ai-sent">Ask AI sends your question and what it reads (the project guide, channel and doc names, open tasks, upcoming events, the open doc) to Claude's service, so it needs Claude Code installed and logged in. <code>--no-ai</code> turns it off.</p>
       <details class="ai-more">
         <summary>How AI access works</summary>
         <p><b>Ask AI</b> runs Claude Code on your computer with only Multaqa's own tools: no shell, no general file access, no delete tool. It says what it will do and shows each step.</p>
@@ -307,9 +301,60 @@
 <section class="how" id="how" aria-labelledby="how-h">
   <div class="wrap">
     <h2 id="how-h">Set it up.</h2>
-    <div class="step-ai" id="ai-setup">
+    <p class="sec-lede">You need Git 2.28+ and Python 3.9+. <a href="https://github.com/hisham-abuella/Multaqa-app/blob/main/SETUP.md">SETUP.md</a> shows how to install them.</p>
+    <div class="setup-choice">
+      <a class="license" href="https://github.com/hisham-abuella/Multaqa-app/blob/main/LICENSE">Free for non-commercial use</a>
+      <div class="methods" role="tablist" aria-label="Setup method">
+        <button type="button" role="tab" id="tab-manual" aria-controls="manual-setup" aria-selected="true">Manual setup</button>
+        <button type="button" role="tab" id="tab-agent" aria-controls="ai-setup" aria-selected="false" tabindex="-1">Coding agent setup</button>
+      </div>
+    </div>
+    <div id="manual-setup" role="tabpanel" aria-labelledby="tab-manual">
+      <div class="tabs" role="tablist" aria-label="Your system">
+        <button type="button" role="tab" id="tab-mac" aria-controls="steps" aria-selected="true" data-os="mac">macOS and Linux</button>
+        <button type="button" role="tab" id="tab-win" aria-controls="steps" aria-selected="false" tabindex="-1" data-os="win">Windows PowerShell</button>
+      </div>
+      <div class="steps timeline" id="steps" role="tabpanel" aria-labelledby="tab-mac" data-os="mac">
+        <span class="tl-line" aria-hidden="true"><i id="tl-fill"></i></span>
+        <div class="step step-main">
+          <h3>Start your team.</h3>
+          <p>These commands create a local data folder and start Multaqa. To share it, add <code class="nw">--github</code> with the URL of an empty private GitHub repo.<br>Then open <code class="nw">http://127.0.0.1:8796</code>.</p>
+          <p class="replace-note">Replace the team name, your name and email before running these commands.</p>
+          <div class="code os-mac"><button type="button" class="copy" data-what="team setup" data-osn="macOS and Linux">Copy</button><pre><code><span class="cl">git clone https://github.com/hisham-abuella/Multaqa-app.git</span>
+<span class="cl">cd Multaqa-app</span>
+<span class="cl">python3 tools/setup.py init <span class="nw">--name "Our team"</span> <span class="nw">--git-name "Your Name"</span> <span class="nw">--git-email "you@example.com"</span></span>
+<span class="cl">python3 server.py</span></code></pre></div>
+          <div class="code os-win"><button type="button" class="copy" data-what="team setup" data-osn="Windows">Copy</button><pre><code><span class="cl">git clone https://github.com/hisham-abuella/Multaqa-app.git</span>
+<span class="cl">cd Multaqa-app</span>
+<span class="cl">python tools/setup.py init <span class="nw">--name "Our team"</span> <span class="nw">--git-name "Your Name"</span> <span class="nw">--git-email "you@example.com"</span></span>
+<span class="cl">python server.py</span></code></pre></div>
+        </div>
+        <details class="opt" id="opt">
+        <summary class="opt-h">Optional: the demo and your phone</summary>
+        <div class="step-pair">
+          <div class="step">
+            <h3>Run the demo locally.</h3>
+            <p>Sample data on its own ports at <code class="nw">http://127.0.0.1:8896</code>. Stop it with Ctrl+C.<span class="os-win-only"> In PowerShell, use a new window to start your own team.</span></p>
+            <div class="code os-mac"><button type="button" class="copy" data-what="demo" data-osn="macOS and Linux">Copy</button><pre><code><span class="cl">python3 tools/make-demo.py ../Multaqa-demo</span>
+<span class="cl">MULTAQA_DATA=../Multaqa-demo MULTAQA_SPACES=/dev/null python3 server.py <span class="nw">--port 8896</span> <span class="nw">--board-port 8897</span> <span class="nw">--auto-sync 0</span> <span class="nw">--no-ai</span></span></code></pre></div>
+            <div class="code os-win"><button type="button" class="copy" data-what="demo" data-osn="Windows">Copy</button><pre><code><span class="cl">python tools/make-demo.py ..\Multaqa-demo</span>
+<span class="cl">$env:MULTAQA_DATA = "..\Multaqa-demo"; $env:MULTAQA_SPACES = "NUL"</span>
+<span class="cl">python server.py <span class="nw">--port 8896</span> <span class="nw">--board-port 8897</span> <span class="nw">--auto-sync 0</span> <span class="nw">--no-ai</span></span></code></pre></div>
+          </div>
+          <div class="step">
+            <h3>Add your phone.</h3>
+            <p>Install Tailscale on both devices, log in to the same account, enable HTTPS. This shows the plan only; add <code class="nw">--apply</code> to do it. <a href="https://github.com/hisham-abuella/Multaqa-app/blob/main/SETUP.md">SETUP.md</a>, step 8, has details.</p>
+            <div class="code os-mac"><button type="button" class="copy" data-what="phone setup" data-osn="macOS and Linux">Copy</button><pre><code><span class="cl">python3 tools/setup.py phone</span></code></pre></div>
+            <div class="code os-win"><button type="button" class="copy" data-what="phone setup" data-osn="Windows">Copy</button><pre><code><span class="cl">python tools/setup.py phone</span></code></pre></div>
+          </div>
+        </div>
+        </details>
+      </div>
+    </div>
+    <div class="step-ai" id="ai-setup" role="tabpanel" aria-labelledby="tab-agent">
       <h3>Set up with your coding agent</h3>
       <p>Copy the installation guide and a request to follow it step by step. Paste them into Claude Code or Codex.</p>
+      <noscript><p><a href="SETUP.md">Open the setup guide</a> and ask your coding agent to follow it.</p></noscript>
       <div class="guide-row">
         <button type="button" class="btn btn-gold copy-guide" id="copy-guide">Copy AI setup guide</button>
         <button type="button" class="guide-link" id="preview-guide" aria-expanded="false" aria-controls="guide-preview">Preview exactly what gets copied</button>
@@ -325,48 +370,6 @@
       </div>
     </div>
 
-    <h3 class="or-h">Or install it yourself</h3>
-    <p class="sec-lede">You need Git 2.28+ and Python 3.9+. <a href="https://github.com/hisham-abuella/Multaqa-app/blob/main/SETUP.md">SETUP.md</a> shows how to install them.</p>
-    <div class="tabs" role="tablist" aria-label="Your system">
-      <button type="button" role="tab" id="tab-mac" aria-controls="steps" aria-selected="true" data-os="mac">macOS and Linux</button>
-      <button type="button" role="tab" id="tab-win" aria-controls="steps" aria-selected="false" tabindex="-1" data-os="win">Windows PowerShell</button>
-    </div>
-    <div class="steps timeline" id="steps" role="tabpanel" aria-labelledby="tab-mac" data-os="mac">
-      <span class="tl-line" aria-hidden="true"><i id="tl-fill"></i></span>
-      <div class="step step-main">
-        <h3>Start your team.</h3>
-        <p>Make your team's data folder (add <code class="nw">--github</code> and an empty private GitHub repo to share it), start Multaqa, then open <code>http://127.0.0.1:8796</code>.</p>
-        <p class="replace-note">Replace the team name, your name and email before running these commands.</p>
-        <div class="code os-mac"><button type="button" class="copy" data-what="team setup" data-osn="macOS and Linux">Copy</button><pre><code><span class="cl">git clone https://github.com/hisham-abuella/Multaqa-app.git</span>
-<span class="cl">cd Multaqa-app</span>
-<span class="cl">python3 tools/setup.py init <span class="nw">--name "Our team"</span> <span class="nw">--git-name "Your Name"</span> <span class="nw">--git-email "you@example.com"</span></span>
-<span class="cl">python3 server.py</span></code></pre></div>
-        <div class="code os-win"><button type="button" class="copy" data-what="team setup" data-osn="Windows">Copy</button><pre><code><span class="cl">git clone https://github.com/hisham-abuella/Multaqa-app.git</span>
-<span class="cl">cd Multaqa-app</span>
-<span class="cl">python tools/setup.py init <span class="nw">--name "Our team"</span> <span class="nw">--git-name "Your Name"</span> <span class="nw">--git-email "you@example.com"</span></span>
-<span class="cl">python server.py</span></code></pre></div>
-      </div>
-      <details class="opt" id="opt">
-      <summary class="opt-h">Optional: the demo and your phone</summary>
-      <div class="step-pair">
-        <div class="step">
-          <h3>Run the demo locally.</h3>
-          <p>Sample data on its own ports at <code>http://127.0.0.1:8896</code>. Stop it with Ctrl+C.<span class="os-win-only"> In PowerShell, use a new window to start your own team.</span></p>
-          <div class="code os-mac"><button type="button" class="copy" data-what="demo" data-osn="macOS and Linux">Copy</button><pre><code><span class="cl">python3 tools/make-demo.py ../Multaqa-demo</span>
-<span class="cl">MULTAQA_DATA=../Multaqa-demo MULTAQA_SPACES=/dev/null python3 server.py <span class="nw">--port 8896</span> <span class="nw">--board-port 8897</span> <span class="nw">--auto-sync 0</span> <span class="nw">--no-ai</span></span></code></pre></div>
-          <div class="code os-win"><button type="button" class="copy" data-what="demo" data-osn="Windows">Copy</button><pre><code><span class="cl">python tools/make-demo.py ..\Multaqa-demo</span>
-<span class="cl">$env:MULTAQA_DATA = "..\Multaqa-demo"; $env:MULTAQA_SPACES = "NUL"</span>
-<span class="cl">python server.py <span class="nw">--port 8896</span> <span class="nw">--board-port 8897</span> <span class="nw">--auto-sync 0</span> <span class="nw">--no-ai</span></span></code></pre></div>
-        </div>
-        <div class="step">
-          <h3>Add your phone.</h3>
-          <p>Install Tailscale on both devices, log in to the same account, enable HTTPS. This shows the plan only; add <code class="nw">--apply</code> to do it. <a href="https://github.com/hisham-abuella/Multaqa-app/blob/main/SETUP.md">SETUP.md</a>, step 8, has details.</p>
-          <div class="code os-mac"><button type="button" class="copy" data-what="phone setup" data-osn="macOS and Linux">Copy</button><pre><code><span class="cl">python3 tools/setup.py phone</span></code></pre></div>
-          <div class="code os-win"><button type="button" class="copy" data-what="phone setup" data-osn="Windows">Copy</button><pre><code><span class="cl">python tools/setup.py phone</span></code></pre></div>
-        </div>
-      </div>
-      </details>
-    </div>
     <p class="other-paths">Other paths: <a href="demo/" target="_blank" rel="noopener">Try the full demo<span class="sr-only"> (new tab)</span></a> in your browser, <a href="https://github.com/hisham-abuella/Multaqa-app#a-try-it-with-demo-data">run a local demo</a> with made-up data, or <a href="https://github.com/hisham-abuella/Multaqa-app#c-join-an-existing-team">join an existing team</a>.</p>
     <p class="sr-only" id="copy-status" role="status" aria-live="polite"></p>
   </div>

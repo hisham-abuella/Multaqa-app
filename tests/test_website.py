@@ -219,7 +219,10 @@ class StaticMode(unittest.TestCase):
     def test_full_demo_links(self):
         page = (SITE / "index.html").read_text(encoding="utf-8")
         links = re.findall(r'<a [^>]*href="demo/"[^>]*>', page)
-        self.assertEqual(len(links), 4, links)   # hero, window title bar, under the chapters, Other paths
+        self.assertEqual(len(links), 2, links)   # window title bar, Other paths
+        app = block(page, '<section class="app-sec"', '</section>')
+        self.assertEqual(app.count('href="demo/"'), 1)
+        self.assertEqual(app.count('Open the full demo'), 1)
         for a in links:
             self.assertIn('target="_blank"', a)
             self.assertIn('rel="noopener"', a)
@@ -328,6 +331,7 @@ class WebsitePage(unittest.TestCase):
 
     def test_no_style_attributes(self):   # the page's CSP allows none
         self.assertNotIn(' style="', self.PAGE)
+        self.assertNotRegex(self.PAGE, r"(?i)<style\b")
         self.assertIn("default-src 'self'", self.PAGE)
 
     def test_commands_are_the_readmes(self):
@@ -352,19 +356,45 @@ class WebsitePage(unittest.TestCase):
         for target in re.findall(r'href="#([^"]+)"', self.PAGE):
             self.assertIn(target, ids, f"href=#{target} has no target")
 
+    def test_hero(self):
+        hero = block(self.PAGE, '<header class="hero"', '</header>')
+        self.assertIn("<h1>Your team's workspace. On your own computer.</h1>", hero)
+        self.assertRegex(hero, r'<p class="lede">[^.]*chat, tasks, calendar, docs and whiteboards[^.]*files stay in a Git repo you control[.]</p>')
+        self.assertEqual(re.findall(r'<a [^>]*>([^<]+)</a>', hero), ["Try the demo", "Set it up"])
+        self.assertIn('class="btn btn-gold" href="#app">Try the demo', hero)
+        self.assertIn('class="btn btn-ghost" href="#how">Set it up', hero)
+        self.assertNotIn('id="pill"', hero)
+        self.assertLess(hero.index('class="cta-row"'), hero.index('id="stage"'))
+        self.assertEqual(re.findall(r"<li>(.*?)</li>", hero), ["Plain files", "No database", "No Multaqa account"])
+
+    def test_read_only_chapters(self):
+        self.assertNotIn("TODO", self.PAGE)
+        chapters = re.findall(r'class="ch-t">([^<]+)', self.PAGE)
+        self.assertEqual(chapters, ["Overview", "Chat", "Tasks", "Calendar", "Docs", "Board", "Projects"])
+        self.assertIn("See assigned tasks, comments and completion progress.", self.PAGE)
+        self.assertNotRegex(block(self.PAGE, 'id="chapters"', '</ul>'), r"(?i)tick |drag |edit |post |add ")
+
     def test_claims(self):
         text = html.unescape(re.sub(r"<[^>]+>", " ", self.PAGE))
         text = " ".join(text.split())
-        self.assertIn("Free for personal and non-commercial use: clubs, schools, charities.", text)
+        self.assertIn("Free for personal and non-commercial use: clubs, schools, charities and other non-profit groups.", text)
         for bad in ("no accounts, no cloud", "Free for personal use, teams", "Every save is a commit", "Git keeps every version", "nothing is lost",
-                    "Try the demo", "Up and running in three steps", "the code is open", "no files, no other servers", "Works offline on your computer"):
+                    "See it live", "Up and running in three steps", "the code is open", "no files, no other servers", "Works offline on your computer"):
             self.assertNotIn(bad.lower(), text.lower(), bad)
-        for good in ("See it live", "Run the demo locally", "no Multaqa account", "no delete tool", "Git keeps the versions you have committed",
+        for good in ("Try the demo", "Run the demo locally", "no Multaqa account", "no delete tool", "Git keeps the versions you have committed",
                      "board changes are committed when you Sync", "Skip to tour controls"):
             self.assertIn(good.lower(), text.lower(), good)
         # the two claims the owner may change later are marked in the page
         self.assertGreaterEqual(self.PAGE.count("<!-- CLAIM data-location"), 2)
         self.assertGreaterEqual(self.PAGE.count("<!-- CLAIM ai-clients"), 2)
+
+    def test_hosting_steps(self):
+        host = block(self.PAGE, 'id="host"', '</section>')
+        self.assertNotIn("host-nav", host)
+        self.assertEqual(re.findall(r'<h3 [^>]*>([^<]+)', host),
+                         ["Run on your computer", "Choose where files live", "Connect your phone"])
+        for fact in ("Git 2.28+", "Python 3.9+", "local", "private GitHub repo", "optional", "Tailscale"):
+            self.assertIn(fact, host)
 
     def test_setup_guide_offered(self):
         self.assertIn('id="copy-guide"', self.PAGE)
@@ -373,9 +403,16 @@ class WebsitePage(unittest.TestCase):
         self.assertIn("Copying runs nothing and sends nothing to an AI.", self.PAGE)
         self.assertIn("Copy the installation guide and a request to follow it step by step. Paste them into Claude Code or Codex.", self.PAGE)
         self.assertIn("Replace the team name, your name and email before running these commands.", self.PAGE)
-        # the AI guide comes first under "Set it up.", the manual route after it; "Get Multaqa" points there
-        self.assertLess(self.PAGE.index('id="ai-setup"'), self.PAGE.index('id="steps"'))
-        self.assertIn('href="#how">Get Multaqa', self.PAGE)
+        setup = block(self.PAGE, 'id="how"', '</section>')
+        choices = block(setup, 'class="setup-choice"', 'id="manual-setup"')
+        self.assertLess(setup.index("Git 2.28+ and Python 3.9+"), setup.index(choices))
+        self.assertIn('/blob/main/LICENSE">Free for non-commercial use</a>', choices)
+        self.assertEqual(re.findall(r'role="tab" [^>]*>([^<]+)', choices), ["Manual setup", "Coding agent setup"])
+        for name in ("manual-setup", "ai-setup"):
+            self.assertIn(f'aria-controls="{name}"', choices)
+            self.assertIn(f'id="{name}" role="tabpanel"', setup)
+        self.assertLess(setup.index(choices), setup.index('id="steps"'))
+        self.assertIn('href="#how">Set it up', self.PAGE)
         self.assertNotIn('id="get"', self.PAGE)
         # the page order: hero, app, make it yours, host, AI (optional), set up, FAQ
         order = [self.PAGE.index(f'id="{i}"') for i in ("app", "yours", "host", "ai", "how", "faq")]

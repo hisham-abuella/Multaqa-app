@@ -15,10 +15,16 @@ document.addEventListener("DOMContentLoaded", () => {
   hero();
   vignettes();
   themeControls();
-  pill();
   menu();
   scrollFx();
-  tabs();
+  tabs($(".methods"), button => {
+    for (const panel of [$("#manual-setup"), $("#ai-setup")]) panel.hidden = panel.id !== button.getAttribute("aria-controls");
+  });
+  tabs($(".tabs"), button => {
+    const panel = $("#steps");
+    panel.dataset.os = button.dataset.os;
+    panel.setAttribute("aria-labelledby", button.id);
+  }, /win/i.test(navigator.userAgentData?.platform || navigator.platform || "") ? 1 : 0);
   copyButtons();
   guideButtons();
   hostCards();
@@ -41,6 +47,7 @@ const MARK = { turn: 1500, reveal: 2400, rest: 4200 };
 const CAPTION = { before: "Before: five chat apps, and a fee for every member.", after: "After: one meeting place you own." };
 function setHero(step, still) {
   const st = $("#stage");
+  st.removeAttribute("data-intro");
   st.dataset.step = String(step);
   st.toggleAttribute("data-still", !!still);
   const after = step >= 2;
@@ -49,19 +56,19 @@ function setHero(step, still) {
   $("#stage-cap").textContent = after ? CAPTION.after : CAPTION.before;
 }
 // the hero's own clock: advances only while the stage is on screen
-function tickClock() {
+async function until(ms, token) {
   let last = performance.now();
-  setInterval(() => { const n = performance.now(); if (!heroState.off) heroState.t += n - last; last = n; }, 20);
-}
-async function until(ms, token) {   // resolves true when the clock has reached ms and this run is still the current one
-  while (heroState.t < ms) { await wait(16); if (token !== heroState.token) return false; }
+  while (heroState.t < ms) {
+    await wait(16);
+    if (token !== heroState.token) return false;
+    const now = performance.now();
+    if (!heroState.off) heroState.t += now - last;
+    last = now;
+  }
   return token === heroState.token;
 }
 function flipSet(text, final) {
-  const w = $("#flip-w");
-  w.classList.remove("in"); void w.offsetWidth;
-  w.textContent = text;
-  if (!reduced.matches) w.classList.add("in");
+  $("#flip-w").textContent = text;
   $("#flip").classList.toggle("final", !!final);
 }
 function setUnread(k) {
@@ -89,29 +96,19 @@ function heroTo(target) {   // "before", "after" or "replay"
   if (reduced.matches) { setHero(target === "before" ? 1 : 4); setUnread(3); flipSet(target === "before" ? FLIP : FLIP_END, target !== "before"); return; }
   if (target === "before") { setHero(0); void st.offsetWidth; setHero(1, true); setUnread(3); flipSet(FLIP); return; }
   if (target === "after" && st.dataset.step === "1") { playHero(token, MARK.turn); return; }
-  if (target === "after" && st.dataset.step === "4") return;
-  setHero(0); void st.offsetWidth;   // replay (or After from a half-played run): the whole story again
+  if (target === "after") { setHero(4); flipSet(FLIP_END, true); return; }
+  setHero(0); void st.offsetWidth;   // replay
   playHero(token, 0);
 }
-async function hero() {
+function hero() {
   const st = $("#stage");
   if (!st) return;
   $("#ba-before").addEventListener("click", () => heroTo("before"));
   $("#ba-after").addEventListener("click", () => heroTo("after"));
   $("#replay").addEventListener("click", () => heroTo("replay"));
-  if (reduced.matches) { setHero(4); return; }
-  setHero(0);
-  tickClock();
-  // start when the stage is on screen; pause when it is not
   if ("IntersectionObserver" in window) {
-    await new Promise(res => {
-      const io = new IntersectionObserver(es => { if (es.some(e => seen(e, .45))) { io.disconnect(); res(); } }, { threshold: THRESHOLDS });
-      io.observe(st);
-    });
-    new IntersectionObserver(([e]) => { heroState.off = !e.isIntersecting; st.classList.toggle("paused", heroState.off); }, { threshold: 0 }).observe(st);
+    new IntersectionObserver(([e]) => { heroState.off = !e.isIntersecting; st.classList.toggle("paused", heroState.off); }).observe(st);
   }
-  if (st.dataset.step !== "0") return;   // a button was pressed while waiting
-  playHero(++heroState.token, 0);
 }
 
 // ---------- vignettes: each plays once, when it scrolls into view ----------
@@ -170,30 +167,6 @@ function themeControls() {
   setPreset(el, "Emerald"); setMode(el, false);
 }
 
-// ---------- the floating pill: shown while the hero is on screen; starts the tour ----------
-function pill() {
-  const p = $("#pill"), hero = $(".hero");
-  if (!p) return;
-  p.addEventListener("click", () => {
-    const w = $(".app-layout");
-    w.scrollIntoView({ behavior: reduced.matches ? "auto" : "smooth", block: "start" });
-    window.MultaqaTour?.start({ fromPill: true });
-  });
-  if (!("IntersectionObserver" in window)) return;
-  // shown while the hero is on screen and the app section is not yet (it has its own tour buttons)
-  let heroOn = true, appOn = false;
-  const set = () => {
-    // never hide it from under the keyboard: while it has focus it stays
-    const away = (!heroOn || appOn) && document.activeElement !== p;
-    p.classList.toggle("away", away);
-    p.tabIndex = away ? -1 : 0;
-    p.setAttribute("aria-hidden", String(away));
-  };
-  p.addEventListener("focus", set); p.addEventListener("blur", set);
-  new IntersectionObserver(([e]) => { heroOn = e.isIntersecting; set(); }, { threshold: 0.12 }).observe(hero);
-  new IntersectionObserver(([e]) => { appOn = e.isIntersecting; set(); }, { rootMargin: "0px 0px -90px 0px" }).observe($("#app"));
-}
-
 // ---------- phone menu: a "Menu" button opens a sheet; once you scroll it shows where you are ----------
 function menu() {
   const nav = $(".topnav"), btn = $("#menu-btn"), sheet = $("#menu-sheet");
@@ -213,15 +186,13 @@ function details() {
   for (const d of $$(".opt")) d.removeAttribute("open");
 }
 
-// ---------- command tabs: macOS/Linux and Windows PowerShell ----------
-function tabs() {
-  const list = $(".tabs"), panel = $("#steps");
+// ---------- setup method and operating system tabs ----------
+function tabs(list, select, initial = 0) {
   if (!list) return;
   const btns = $$("[role=tab]", list);
   const pick = (b, focus) => {
     btns.forEach(x => { const on = x === b; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
-    panel.dataset.os = b.dataset.os;
-    panel.setAttribute("aria-labelledby", b.id);
+    select(b);
     if (focus) b.focus();
   };
   btns.forEach(b => b.addEventListener("click", () => pick(b)));
@@ -232,7 +203,7 @@ function tabs() {
       : e.key === "Home" ? 0 : e.key === "End" ? btns.length - 1 : -1;
     if (to >= 0) { e.preventDefault(); pick(btns[to], true); }
   });
-  if (/win/i.test(navigator.userAgentData?.platform || navigator.platform || "")) pick(btns[1]);
+  pick(btns[initial]);
 }
 
 // The command Copy buttons: the visible word changes; #copy-status says it aloud.
@@ -292,37 +263,9 @@ function guideButtons() {
   });
 }
 
-// ---------- Host it yourself: on a phone the three cards swipe sideways (arrows and a counter); on a desktop the pointer lights the edge ----------
+// ---------- Host it yourself: on a desktop the pointer lights the edge ----------
 function hostCards() {
-  const g = $("#host-grid");
-  if (!g) return;
-  const items = $$(".host-item", g), prev = $("#host-prev"), next = $("#host-next"), count = $("#host-count"), live = $("#host-live");
-  const NAMES = ["on your own computer", "your Git repository", "your phone over Tailscale"];
-  let shown = -1, byUser = false;
-  const index = () => {   // all reads first
-    const mid = g.scrollLeft + g.clientWidth / 2;
-    let best = 0, d = Infinity;
-    items.forEach((it, i) => { const m = it.offsetLeft + it.offsetWidth / 2, x = Math.abs(m - mid); if (x < d) { d = x; best = i; } });
-    return best;
-  };
-  const show = () => {
-    const i = index();
-    if (i === shown) return;
-    shown = i;
-    count.textContent = `${i + 1} of ${items.length}`;
-    prev.disabled = i === 0; next.disabled = i === items.length - 1;
-    if (byUser) live.textContent = `Hosting option ${i + 1} of ${items.length}, ${NAMES[i]}.`;
-  };
-  const go = i => {
-    byUser = true;
-    const it = items[Math.max(0, Math.min(items.length - 1, i))];
-    g.scrollTo({ left: it.offsetLeft - (g.clientWidth - it.offsetWidth) / 2, behavior: reduced.matches ? "auto" : "smooth" });
-  };
-  g.addEventListener("scroll", () => requestAnimationFrame(show), { passive: true });
-  g.addEventListener("touchstart", () => { byUser = true; }, { passive: true });
-  prev.addEventListener("click", () => go(index() - 1));
-  next.addEventListener("click", () => go(index() + 1));
-  show();
+  const items = $$(".host-item");
   // the soft edge light that follows a mouse over the cards: the card's box is read once on entering, writes are batched
   for (const it of items) {
     let r = null, raf = 0, ex = 0, ey = 0;
@@ -338,7 +281,7 @@ function hostCards() {
 // ---------- scroll: the progress line, the current section in the nav, and the app window settling into place ----------
 // Reads first, then writes; the nav is only touched when the current section changes. The one scroll moment: the window
 // starts a little small and tilted back as it enters, and is flat and full size once it has risen to the upper part of the
-// screen. It settles once and stays (the tour measures positions in it), and at once when the tour or the pill is used.
+// screen. It settles once and stays (the tour measures positions in it), and at once when the tour is used.
 // With reduced motion, or without script, it is simply flat.
 function scrollFx() {
   const bar = $("#progress"), links = $$(".topnav [data-nav]"), win = $(".window-wrap"), nav = $("#topnav");
@@ -378,7 +321,7 @@ function scrollFx() {
     marks.forEach(([k], i) => { if (tops[i] <= navH + 100) cur = k; });
     if (max > 0 && y >= max - 4) cur = marks[marks.length - 1][0];   // the last section can be too short to reach the top
     if (cur !== curKey) setCurrent(cur);
-    if (tl) {   // the line fills as the steps scroll past the middle of the screen; each dot lights as the line reaches it
+    if (tlr?.height) {   // the line fills as the steps scroll past the middle of the screen; each dot lights as the line reaches it
       const f = reduced.matches ? 1 : Math.max(0, Math.min(1, (line - tlr.top) / tlr.height));
       fill.style.setProperty("--f", f.toFixed(3));
       stops.forEach((st, i) => st.classList.toggle("reached", reduced.matches || stopTops[i] < line));
@@ -393,7 +336,7 @@ function scrollFx() {
   addEventListener("scroll", tick, { passive: true });
   addEventListener("resize", () => { measure(); tick(); });
   if (!settled) {
-    for (const el of [$("#pill"), $("#tour-controls")]) el?.addEventListener("click", settleWin, true);
+    $("#tour-controls")?.addEventListener("click", settleWin, true);
     reduced.addEventListener("change", () => { if (reduced.matches) settleWin(); });
   } else win?.classList.add("settled");
   measure();

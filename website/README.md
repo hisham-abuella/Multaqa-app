@@ -5,11 +5,11 @@ requests to other sites (fonts and icons come from `demo/`).
 
 | File | What it is |
 | --- | --- |
-| `index.html` | The page: sticky nav with a progress line, hero (Before | After), the app in a window with chapters and a guided tour, AI, customising, hosting, set-up steps and Get links, questions |
+| `index.html` | The page: sticky nav with a progress line, hero with Before and After, the app in a window with chapters and a guided tour, AI, customising, hosting, manual and coding-agent setup, questions |
 | `site.css` | Styles and the scroll-started animations (their resting state is the end state, so reduced motion shows them finished) |
-| `SETUP.md` | A byte-for-byte copy of the repo's `SETUP.md` (made by `tools/build-website.py`, or `--setup-only`): the "Copy setup guide for your AI" button fetches it |
-| `site.js` | The hero's Before | After (chat clutter, counters, flip words, the turn into one window), the phone Sections menu, Host cards carousel, theme tabs, setup timeline, copy buttons, starting each animation when it scrolls into view, the nav's current section and progress line, the app window settling into place, command tabs, copy buttons |
-| `tour.js` | The chapter list and guided tour: drive the embedded app (same origin), move a cursor, ring small things the caption talks about |
+| `SETUP.md` | A byte-for-byte copy of the repo's `SETUP.md` (made by `tools/build-website.py`, or `--setup-only`): the "Copy AI setup guide" button fetches it |
+| `site.js` | Hero replay, phone menu, theme controls, scroll animations, navigation progress, setup and operating system tabs, timeline and copy buttons |
+| `tour.js` | The phone preview and seven chapters, starting at Overview. The guided tour follows the same chapters and highlights details in the embedded app. |
 | `star.svg`, `arch.svg` | The eight-point star (hero background) and the arch (behind the app section) |
 | `demo/` | Built by `tools/build-website.py`: a read-only copy of `web/` running on the made-up demo data |
 
