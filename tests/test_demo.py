@@ -4,10 +4,13 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -27,6 +30,31 @@ class Demo(unittest.TestCase):
         board = json.loads((dest / "boards" / "books.json").read_text(encoding="utf-8"))
         self.assertIn("\U0001F44D", json.dumps(board, ensure_ascii=False))
         self.assertIn("--no-ai", r.stdout.decode("utf-8", "replace"))
+
+        # the README's next step: the server must accept the folder and show both projects
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        env.update(MULTAQA_DATA=str(dest), MULTAQA_SPACES=os.devnull)
+        log = tmp / "server.log"
+        with log.open("wb") as out:
+            srv = subprocess.Popen([sys.executable, str(ROOT / "server.py"), "--port", str(port), "--no-board", "--auto-sync", "0", "--no-ai"],
+                                   stdout=out, stderr=out, env=env)
+        try:
+            for _ in range(100):
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/projects", timeout=5) as res:
+                        projects = json.load(res)
+                    break
+                except OSError:
+                    self.assertIsNone(srv.poll(), log.read_text(encoding="utf-8", errors="replace"))
+                    time.sleep(0.1)
+            else:
+                self.fail("the server did not answer")
+        finally:
+            srv.terminate()
+            srv.wait(10)
+        self.assertEqual({p["slug"] for p in projects}, {"garden", "books"})
 
 
 if __name__ == "__main__":

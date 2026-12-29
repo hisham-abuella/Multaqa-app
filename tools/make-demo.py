@@ -128,11 +128,13 @@ board(b, [
     sticky("k3", 440, -60, "yellow", "The ferryman's daughter (260 pages)", "Amira"),
 ])
 
+# first, so the write lock make-ics.py takes sits inside .git and is not committed with the data
+subprocess.run(["git", "init", "-q", "-b", "main", str(dest)], check=True)
+
 # the calendar files (.ics) the page offers for download
 subprocess.run([sys.executable, str(pathlib.Path(__file__).resolve().parent / "make-ics.py")], check=True, stdout=subprocess.DEVNULL)
 
 git = lambda *a: subprocess.run(["git", "-C", str(dest), *a], check=True)
-subprocess.run(["git", "init", "-q", "-b", "main", str(dest)], check=True)
 git("config", "core.symlinks", "false")
 for key, val in (("user.name", "Multaqa demo"), ("user.email", "demo@example.invalid")):   # always the made-up identity: the demo holds nobody's real name
     git("config", key, val)
