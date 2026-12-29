@@ -5,7 +5,7 @@
 // Node built-ins only. Chrome is reached over the DevTools protocol and can only open 127.0.0.1; website/ is served
 // by python3 -m http.server on a free port. Usage: node tests/test_website_tour.mjs   (CHROME=/path to override)
 
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -50,7 +50,12 @@ async function main() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "multaqa-web-tour-"));
   const httpPort = await freePort(), dbgPort = await freePort();
   const procs = [];
-  const http = spawn("python3", ["-m", "http.server", String(httpPort), "--bind", "127.0.0.1", "-d", path.join(ROOT, "website")], { stdio: "ignore" });
+  // Exercise the current app in a temporary export, leaving the generated demo alone.
+  const siteRoot = path.join(tmp, "website");
+  fs.cpSync(path.join(ROOT, "website"), siteRoot, { recursive: true, filter: f => path.basename(f) !== "demo" });
+  execFileSync("python3", [path.join(ROOT, "tools", "build-website.py"), "--test-output", path.join(siteRoot, "demo")],
+    { env: { ...process.env, HOME: tmp, PYTHONDONTWRITEBYTECODE: "1" } });
+  const http = spawn("python3", ["-m", "http.server", String(httpPort), "--bind", "127.0.0.1", "-d", siteRoot], { stdio: "ignore" });
   const chrome = spawn(CHROME, ["--headless=new", `--remote-debugging-port=${dbgPort}`, `--user-data-dir=${path.join(tmp, "profile")}`, "--remote-allow-origins=*",
     "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-extensions", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
     "--disable-background-networking", "--disable-sync", "--no-pings", "about:blank"], { stdio: "ignore", detached: true });
@@ -300,7 +305,7 @@ async function main() {
       await waitFor(() => p.eval("!!document.querySelector('#main .sb-world')"), { timeout: 8000, msg: "no drawn board" });
       await check(`${label}: the whole board is reachable and readable, the text version is there, and the board stays inside the page`, async () => {
         const r = await p.eval(`(() => { const v = document.querySelector('.sb-view').getBoundingClientRect(), t = document.querySelector('.sb-astext'), z = +document.querySelector('.sb-view').dataset.zoom; const st = [...document.querySelectorAll('.sb-sticky')].map(e => e.getBoundingClientRect()); return { z, vOk: v.width > 0 && v.height > 150 && v.right <= innerWidth + 1, text: !!t && /Board as text/.test(t.textContent) && t.textContent.includes("Who waters in August?"), fs: parseFloat(getComputedStyle(document.querySelector('.sb-sticky .sb-txt')).fontSize) * z, sw: document.documentElement.scrollWidth, st: st.length }; })()`);
-        return (r.vOk && r.text && r.fs >= 9 && r.sw <= w + 1) || JSON.stringify(r);
+        return (r.vOk && r.text && (w >= 500 || (r.z >= .85 && r.z <= 1)) && r.fs >= 9 && r.sw <= w + 1) || JSON.stringify(r);
       });
       await check(`${label}: the buttons zoom out, zoom in and fit; a drag pans`, async () => {
         const g = () => p.eval("({ z: +document.querySelector('.sb-view').dataset.zoom, t: document.querySelector('.sb-world').style.transform, label: document.querySelector('.sb-zoom').textContent })");
@@ -308,6 +313,13 @@ async function main() {
         if (w < 500 && bh < 44) return "buttons are " + bh + " px";
         await p.eval("document.querySelector('.sb-fit').click()");
         const f = await g();
+        if (w < 500 && !await p.eval(`(() => {
+          const v = document.querySelector(".sb-view").getBoundingClientRect();
+          return [...document.querySelectorAll(".sb-el")].every(e => {
+            const r = e.getBoundingClientRect();
+            return r.left >= v.left + 15 && r.right <= v.right - 15 && r.top >= v.top + 15 && r.bottom <= v.bottom - 15;
+          });
+        })()`)) return "Fit clipped content";
         await p.eval("document.querySelector('[aria-label=\"Zoom in\"]').click()");
         const zin = await g();
         await p.eval("document.querySelector('[aria-label=\"Zoom out\"]').click(); document.querySelector('[aria-label=\"Zoom out\"]').click()");
@@ -412,8 +424,16 @@ async function main() {
         await check(`${label} ${slug}: the panel shows the demo note, six preset questions of 44 px on phones, and fits the screen`, async () => {
           const r = await p.eval(`(() => ({ note: document.querySelector('.demo-note').textContent, labels: [...document.querySelectorAll('.demo-presets .ai-chip')].map(b => b.textContent), hs: [...document.querySelectorAll('.demo-presets .ai-chip')].map(b => Math.round(b.getBoundingClientRect().height)),
             sw: document.documentElement.scrollWidth, name: S.project.name, sr: document.querySelector('#ai-sr').getAttribute('aria-live'), btn: !document.querySelector('#ai-btn').hidden }))()`);
-          const note = "Demo: answers are prepared from this made-up project. No AI runs here; in your own Multaqa, Ask AI uses Claude Code on your computer.";
+          const note = "Sample answers · No AI service is connected";
           if (r.note !== note) return "note: " + r.note;
+          if (!await p.eval(`(() => {
+            const q = s => document.querySelector(s), buttons = [...document.querySelectorAll(".demo-presets button")];
+            const gap = buttons[0].getBoundingClientRect().top - q(".ai-empty h3").getBoundingClientRect().bottom;
+            return !q("#ai-in, #ai .send") && gap > 0 && gap < 96 && buttons.every(b => {
+              const r = b.getBoundingClientRect();
+              return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && b.scrollWidth <= b.clientWidth;
+            });
+          })()`)) return "hidden, clipped or detached questions";
           if (r.labels[0] !== "Catch me up" || r.labels[1] !== "What's still open?" || r.labels[2] !== "When is the next meeting?" || !/^Summarise the /.test(r.labels[3]) || r.labels[4] !== "What's on the whiteboard?" || r.labels[5] !== "Draft a post for #general") return JSON.stringify(r.labels);
           if (slug === "garden" && r.labels[3] !== "Summarise the Garden plan") return r.labels[3];
           if (w < 500 && r.hs.some(x => x < 44)) return "chips " + r.hs;
@@ -446,9 +466,10 @@ async function main() {
             return want() || JSON.stringify({ i, A: A.slice(0, 300), ...r, a: undefined });
           });
         }
-        await check(`${label} ${slug}: typed text gets the pick-a-question answer`, async () => {
-          await p.eval("(() => { const t = document.querySelector('#ai-in'); t.value = 'Who is Sam?'; document.querySelector('#ai .send').click(); })()");
-          return (await p.eval("[...document.querySelectorAll('#ai .ai-a')].pop().innerText")) === "In the demo, pick one of the questions above." || "wrong answer";
+        await check(`${label} ${slug}: all answers keep the question list in place of free text`, async () => {
+          return await p.eval(`!document.querySelector("#ai textarea, #ai .send") &&
+            document.querySelectorAll(".demo-presets button:not([aria-disabled])").length === 6 &&
+            document.querySelectorAll("#ai .ai-a").length === 6`) || "unexpected composer or missing questions";
         });
         await check(`${label} ${slug}: no console errors`, () => p.errors.length === 0 || p.errors.join(" | "));
         p.errors.length = 0;

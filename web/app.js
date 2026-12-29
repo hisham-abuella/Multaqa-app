@@ -37,6 +37,53 @@ let editing = false;   // don't redraw under someone typing
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
+const lineIcon = path => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
+const ICON = {   // small line icons, drawn here (nothing loaded from outside)
+  copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8"/></svg>',
+  check: lineIcon("M5 12.5l4.5 4.5L19 7.5"),
+  again: lineIcon("M4 12a8 8 0 0 1 13.7-5.6L20 8.6M20 4v4.6h-4.6M20 12a8 8 0 0 1-13.7 5.6L4 15.4M4 20v-4.6h4.6"),
+  plus: lineIcon("M12 5v14M5 12h14"),
+  up: lineIcon("M12 19V5M6 11l6-6 6 6"),
+  stop: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" class="fill"/></svg>',
+  edit: lineIcon("M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4zM13.5 6.5l4 4"),
+  close: lineIcon("M6 6l12 12M18 6L6 18"),
+  down: lineIcon("M12 5v14M6 13l6 6 6-6"),
+  alert: lineIcon("M12 3 2 21h20L12 3zm0 6v5m0 3v.2"),
+  menu: lineIcon("M4 6h16M4 12h16M4 18h16"),
+  palette: lineIcon("M12 3a9 9 0 1 0 0 18c3 0 1-3 1-4.5S14 14 16 14h2a3 3 0 0 0 3-3c0-4-4-8-9-8ZM7 12h.5M10 8h.5M15 8h.5"),
+  theme: lineIcon("M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Zm0 0v18M16 5v14M19 7v10"),
+  spark: lineIcon("M10 4c1 6 2 7 8 8-6 1-7 2-8 9-1-7-2-8-8-9 6-1 7-2 8-8ZM19 2v6m-3-3h6"),
+  home: lineIcon("M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10"),
+  tasks: lineIcon("M4 6l2 2 4-5M13 6h7M4 13l2 2 4-5M13 13h7M5 20h15"),
+  cal: lineIcon("M4 5h16v16H4zM8 3v4m8-4v4M4 10h16M8 14h1m3 0h1m3 0h1M8 17h1m3 0h1"),
+  board: lineIcon("M3 4h18v14H3zM8 21l2-3m6 3-2-3M7 8h4v5H7zm8 1h2m-2 4h2"),
+  hash: lineIcon("M10 3 6 21M18 3l-4 18M4 9h17M3 15h17"),
+  doc: lineIcon("M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h6"),
+  files: lineIcon("M3 5h7l2 3h9v12H3zM3 11h18"),
+  external: lineIcon("M14 4h6v6m0-6L10 14m0-9H4v15h15v-6"),
+  right: lineIcon("M9 6l6 6-6 6"),
+  left: lineIcon("M15 6l-6 6 6 6"),
+  expand: lineIcon("M6 9l6 6 6-6"),
+  more: lineIcon("M5 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"),
+  attach: lineIcon("M20 11l-9 9a5 5 0 0 1-7-7l10-10a3.5 3.5 0 0 1 5 5L9 18a2 2 0 0 1-3-3l9-9"),
+  smile: lineIcon("M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18ZM8.5 10h.5m6 0h.5M8 14q4 5 8 0"),
+  bold: lineIcon("M7 4h6a4 4 0 1 1 0 8H7zM7 12h7a4 4 0 0 1 0 8H7z"),
+  italic: lineIcon("M10 4h9M5 20h9M15 4 9 20"),
+  strike: lineIcon("M17 7c-1-5-12-4-10 2M4 12h16M7 17c2 5 13 3 10-2"),
+  code: lineIcon("M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"),
+  block: lineIcon("M9 3Q6 3 6 6v3q0 3-3 3 3 0 3 3v3q0 3 3 3M15 3q3 0 3 3v3q0 3 3 3-3 0-3 3v3q0 3-3 3"),
+  link: lineIcon("M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"),
+  list: lineIcon("M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11"),
+  number: lineIcon("M3 5l2-1v6m-2 5a2 2 0 1 1 4 1l-4 4h4M11 6h10m-10 6h10m-10 6h10"),
+  quote: lineIcon("M4 6h6v6q0 5-6 6l3-6H4zM14 6h6v6q0 5-6 6l3-6h-3z"),
+  table: lineIcon("M3 4h18v16H3zM3 9h18M3 15h18M10 9v11"),
+  divider: lineIcon("M3 12h18"),
+  H1: lineIcon("M4 5v14m8-14v14M4 12h8M16 12l3-2v10"),
+  H2: lineIcon("M4 5v14m8-14v14M4 12h8M15 13a3 3 0 1 1 6 1l-6 6h6"),
+  H3: lineIcon("M4 5v14m8-14v14M4 12h8M15 10h6l-4 4a3 3 0 1 1-1 5"),
+};
+const icon = name => h("span", { class: "ic", "aria-hidden": "true", html: ICON[name] });
+
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -242,7 +289,7 @@ function inline(src) {
   const re = /`([^`]+)`|!\[([^\]]*)\]\(file:([A-Za-z0-9._-]+)\)|\[([^\]]+)\]\(([^)\s"'<>]+)\)|(https?:\/\/[^\s<>"'`)]+)/g;
   let out = "", last = 0, m;
   const link = (url, text) => {
-    if (/^file:[A-Za-z0-9._-]+$/.test(url)) return `<a href="${esc(R("file/" + url.slice(5)))}" class="filelink">${text}</a>`;
+    if (/^file:[A-Za-z0-9._-]+$/.test(url)) return `<a href="${esc(R("file/" + url.slice(5)))}" class="filelink">${ICON.doc} ${text}</a>`;
     if (!/^(https?:\/\/|#|[\w./-]+$)/.test(url) || url.startsWith("//")) return text;
     const ext = /^https?:/.test(url);
     return `<a href="${esc(url)}"${ext ? ' target="_blank" rel="noopener noreferrer"' : ""}>${text}</a>`;
@@ -315,10 +362,11 @@ function md(src) {
 const seen = JSON.parse(localStorage.getItem("multaqa-seen2") || "{}");
 const seenKey = (ch, slug = P) => slug + "/" + ch;
 function updateBadges(vname) {
-  const unreadAll = (S.channels || []).reduce((n, c) => n + unread(c), 0);
+  const unreadAll = totalUnread();
   document.title = (unreadAll ? `(${unreadAll}) ` : "") + [vname, S.project?.name, "Multaqa"].filter(Boolean).join(" – ");
   if (navigator.setAppBadge) (unreadAll ? navigator.setAppBadge(unreadAll) : navigator.clearAppBadge?.())?.catch?.(() => {});   // home-screen app icon
 }
+const totalUnread = () => (S.channels || []).reduce((n, c) => n + unread(c), 0);
 function markSeen(ch, count) { seen[seenKey(ch)] = count; localStorage.setItem("multaqa-seen2", JSON.stringify(seen)); }
 function unread(c, slug = P) { return Math.max(0, (c.count || 0) - (seen[seenKey(c.name, slug)] ?? 0)); }
 
@@ -376,56 +424,127 @@ function drawRail() {
     "aria-label": "Project " + p.name, "aria-current": p.slug === P && !home ? "page" : null,
   }, mark(p), h("span", { class: "proj-name" }, p.name))),
   ...(LIVE ? [h("a", { class: "proj add write", href: "#/new-project", title: "New project", "aria-label": "New project" },
-    h("span", { class: "mark plus", "aria-hidden": "true" }, h("span", { class: "mark-in" }, "+")), h("span", { class: "proj-name" }, "New"))] : []));   // (not null: replaceChildren(null) draws the word "null")
+    h("span", { class: "mark plus", "aria-hidden": "true" }, icon("plus")), h("span", { class: "proj-name" }, "New"))] : []));   // (not null: replaceChildren(null) draws the word "null")
 }
 
 const folded = JSON.parse(localStorage.getItem("multaqa-folded") || "{}");
-function drawNav() {
-  $("#ws-name").textContent = S.project.name;
-  $("#ws-desc").textContent = S.project.description || "";
-  const nav = $("#nav"); nav.replaceChildren();
+function navItem(view, ic, label, opts = {}) {
   const cur = parseHash().view;
-  const item = (view, ic, label, opts = {}) => h("a", {
+  return h("a", {
     href: opts.ext ? view : R(view), class: "item" + (cur === view ? " on" : "") + (opts.unread ? " unread" : ""),
     target: opts.ext ? "_blank" : null, rel: opts.ext ? "noopener noreferrer" : null, title: opts.title || label,
     "aria-current": cur === view ? "page" : null,
-  }, h("span", { class: "ic", "aria-hidden": "true" }, ic), h("span", { class: "lbl" }, label),
+  }, icon(ic), h("span", { class: "lbl" }, label),
     opts.badge ? h("span", { class: "badge", "aria-label": opts.badge + " unread" }, opts.badge) : null);
+}
+const navPlus = (title, view) => h("button", { class: "plus write", title, "aria-label": title, onclick: () => location.hash = R(view) }, icon("plus"));
+
+function appendChannels(nav) {
+  for (const c of S.channels) {
+    const n = unread(c);
+    nav.append(navItem("c/" + c.name, "hash", c.name, { unread: n > 0, badge: n || null, title: c.topic }));
+  }
+}
+function appendDocs(nav) {
+  if (LIVE) nav.append(navItem("guide", "spark", "AI guide", { title: "CLAUDE.md: what the AI reads first in this project" }));
+  let last = null;
+  for (const d of S.docs) {
+    const folder = d.path.includes("/") ? d.path.replace(/\/[^/]+$/, "") : "";
+    if (folder !== last && folder) nav.append(h("div", { class: "folder" }, folder));
+    last = folder;
+    nav.append(navItem("doc/" + d.path, "doc", d.title, { title: "docs/" + d.path }));
+  }
+  if (!S.docs.length) nav.append(h("div", { class: "empty" }, "No docs yet"));
+}
+function appendBoards(nav) {
+  for (const b of S.boards || []) nav.append(navItem(b.name === P ? "board" : "board/" + b.name, "board", b.title));
+}
+function appendLinks(nav) {
+  for (const l of S.links.filter(l => /^https?:\/\//.test(l.url || ""))) nav.append(navItem(l.url, "external", l.title, { ext: true, title: l.note || l.url }));
+}
+
+function switchTheme() {
+  const dark = document.documentElement.classList.toggle("dark");
+  localStorage.setItem("multaqa-theme", dark ? "dark" : "light");
+  applyColors(savedColors());
+}
+
+function phoneMenu(trigger) {
+  const channels = trigger.id === "channels";
+  const sheet = h("dialog", { class: "phone-menu", "aria-labelledby": "menu-title",
+    onclose: () => { sheet.remove(); checkRead(); },
+    onclick: e => { if (e.target.closest("a") || (e.target === sheet && e.clientY < sheet.getBoundingClientRect().top)) sheet.close(); }
+  }, dialogClose(() => sheet.close()), h("h2", { id: "menu-title", autofocus: true, tabindex: "-1" }, channels ? "Channels" : "More"));
+  if (channels) {
+    appendChannels(sheet);
+    if (LIVE) sheet.append(navItem("new-channel", "plus", "New channel"));
+  } else {
+    const group = (title, append, create) => {
+      const list = h("details", {}, h("summary", {}, icon("right"), title));
+      append(list);
+      if (LIVE && create) list.append(navItem(create[0], "plus", create[1]));
+      if (list.children.length === 1) list.append(h("p", { class: "muted" }, "None yet"));
+      sheet.append(list);
+    };
+    if (!atHome()) {
+      sheet.append(navItem("cal", "cal", "Calendar"));
+      group("Docs", appendDocs, ["newdoc", "New doc"]);
+      group("Whiteboards", appendBoards, ["new-board", "New whiteboard"]);
+      sheet.append(navItem("files", "files", "Files"));
+      group("Links", appendLinks);
+    }
+    sheet.append(h("h3", {}, "Appearance"),
+      h("button", { type: "button", "aria-haspopup": "dialog", onclick: colorMenu }, icon("palette"), "Colors"),
+      h("button", { type: "button", class: "theme-toggle", onclick: switchTheme }, icon("theme"), "Switch light or dark mode"));
+    if (LIVE) {
+      sheet.append(h("h3", {}, "Settings"));
+      if (!atHome()) sheet.append(h("button", { type: "button", onclick: () => { sheet.close(); setNav(true); } }, "Your name and sync"));
+      sheet.append(h("a", { href: "#/spaces" }, "Manage spaces"));
+    }
+  }
+  document.body.append(sheet);
+  trigger.focus({ preventScroll: true });
+  sheet.showModal();
+}
+
+function drawNav() {
+  $("#ws-name").textContent = S.project.name;
+  $("#ws-desc").textContent = S.project.description || "";
+  const view = parseHash().view;
+  $("#bottom").hidden = /^(edit\/|guide$|newdoc$)/.test(view);
+  $("#overview").href = R("home");
+  $("#tasks").href = R("todo");
+  const current = view === "home" ? "overview" : view === "todo" ? "tasks" : /^(c\/|new-channel)/.test(view) ? "channels" : "more";
+  for (const el of $("#bottom").children) {
+    if (el.id === current) el.setAttribute("aria-current", "page");
+    else el.removeAttribute("aria-current");
+  }
+  const badge = $("#channels .badge");
+  const total = totalUnread();
+  badge.hidden = !total;
+  badge.textContent = total || "";
+  badge.setAttribute("aria-label", total + " unread");
+  const nav = $("#nav"); nav.replaceChildren();
   const sec = (key, title, plus) => {
     nav.append(h("div", { class: "sec" },
       h("button", { class: "caret", "aria-expanded": String(!folded[key]), onclick: () => { folded[key] = !folded[key]; localStorage.setItem("multaqa-folded", JSON.stringify(folded)); drawNav(); } },
-        h("span", { class: "tri", "aria-hidden": "true" }, folded[key] ? "▸" : "▾"), title), plus || null));
+        icon(folded[key] ? "right" : "expand"), title), plus || null));
     return !folded[key];
   };
-  const plus = (title, view) => h("button", { class: "plus write", title, "aria-label": title, onclick: () => location.hash = R(view) }, "+");
-
-  nav.append(item("home", "◇", "Overview"), item("todo", "☐", "TODO"), item("cal", "▦", "Calendar"));
-  if (sec("boards", "Whiteboards", plus("New whiteboard", "new-board")))
-    for (const b of S.boards || []) nav.append(item(b.name === P ? "board" : "board/" + b.name, "✎", b.title));
-  if (sec("ch", "Channels", plus("New channel", "new-channel"))) for (const c of S.channels) {
-    const n = unread(c);
-    nav.append(item("c/" + c.name, "#", c.name, { unread: n > 0, badge: n || null, title: c.topic }));
-  }
-  if (sec("docs", "Docs", plus("New doc", "newdoc"))) {
-    if (LIVE) nav.append(item("guide", "✦", "AI guide", { title: "CLAUDE.md: what the AI reads first in this project" }));
-    let last = null;
-    for (const d of S.docs) {
-      const folder = d.path.includes("/") ? d.path.replace(/\/[^/]+$/, "") : "";
-      if (folder !== last && folder) nav.append(h("div", { class: "folder" }, folder));
-      last = folder;
-      nav.append(item("doc/" + d.path, "▤", d.title, { title: "docs/" + d.path }));
-    }
-    if (!S.docs.length) nav.append(h("div", { class: "empty" }, "No docs yet"));
-  }
+  nav.append(navItem("home", "home", "Overview"), navItem("todo", "tasks", "Tasks"), navItem("cal", "cal", "Calendar"));
+  if (sec("boards", "Whiteboards", navPlus("New whiteboard", "new-board")))
+    appendBoards(nav);
+  if (sec("ch", "Channels", navPlus("New channel", "new-channel"))) appendChannels(nav);
+  if (sec("docs", "Docs", navPlus("New doc", "newdoc"))) appendDocs(nav);
   const files = S.files || [];
-  nav.append(h("div", { class: "sec files-nav" }, item("files", "▤", `Files (${files.length})`),
-    LIVE ? h("button", { class: "plus write", title: "Upload a file", "aria-label": "Upload a file", onclick: () => pickFiles(null) }, "+") : null));
+  nav.append(h("div", { class: "sec files-nav" }, navItem("files", "files", `Files (${files.length})`),
+    LIVE ? h("button", { class: "plus write", title: "Upload a file", "aria-label": "Upload a file", onclick: () => pickFiles(null) }, icon("plus")) : null));
   if (files.length && sec("files", "Recent files")) {
-    for (const f of files.slice(0, 5)) nav.append(item("file/" + f.name, { image: "▣", pdf: "▥", html: "◫" }[f.kind] || "▤", f.name.replace(/^\d{8}-\d{4}-/, ""), { title: f.name }));
+    for (const f of files.slice(0, 5)) nav.append(navItem("file/" + f.name, "doc", f.name.replace(/^\d{8}-\d{4}-/, ""), { title: f.name }));
   }
   if (S.history.length && sec("hist", "Saved Claude chats"))
-    for (const n of S.history) nav.append(item("history/" + n, "✦", n.replace(/\.md$/, "").replace(/^\d{4}-\d{2}-\d{2}-/, "").replace(/-/g, " "), { title: n }));
-  if (S.links.length && sec("links", "Links")) for (const l of S.links.filter(l => /^https?:\/\//.test(l.url || ""))) nav.append(item(l.url, "↗", l.title, { ext: true, title: l.note || l.url }));
+    for (const n of S.history) nav.append(navItem("history/" + n, "spark", n.replace(/\.md$/, "").replace(/^\d{4}-\d{2}-\d{2}-/, "").replace(/-/g, " "), { title: n }));
+  if (S.links.length && sec("links", "Links")) appendLinks(nav);
 
   const g = S.git || {};
   const local = !g.unavailable && !g.remote;
@@ -575,7 +694,7 @@ async function renderView(current) {
     try { return view === "projects" ? await viewProjects() : view.startsWith("spaces") ? await viewSpaces(view === "spaces/join") : await viewSearch(view.slice(11), true); }
     catch (e) { if (current()) failedView(e); return; }
   }
-  const VIEW = { home: "Overview", todo: "TODO", cal: "Calendar", files: "Files", board: "Whiteboard", guide: "AI guide", newdoc: "New doc" };
+  const VIEW = { home: "Overview", todo: "Tasks", cal: "Calendar", files: "Files", board: "Whiteboard", guide: "AI guide", newdoc: "New doc" };
   const vname = VIEW[view] || (view.startsWith("c/") ? "#" + view.slice(2) : view.startsWith("doc/") || view.startsWith("edit/") ? (S.docs.find(d => d.path === view.replace(/^(doc|edit)\//, ""))?.title || "Doc")
     : view.startsWith("search/") ? "Search" : view.startsWith("board/") ? "Whiteboard" : "");
   updateBadges(vname);
@@ -649,7 +768,7 @@ async function viewHome() {
         next.where && next.who ? " · " : "", next.who ? h("bdi", {}, next.who) : null) : null)
       : h("h2", { dir: "auto", class: "next" }, S.project.description || S.project.name),
     h("div", { class: "hero-meta" }, meter, h("span", {}, `${done} of ${todo.length} items done`),
-      h("a", { href: R("todo") }, "Open the checklist")));
+      h("a", { href: R("todo") }, "Open tasks")));
 
   const personal = (me() ? mine : open).slice(0, 7);
   const grid = h("div", { class: "overview" },
@@ -697,16 +816,17 @@ async function viewProjects() {
           h("div", {}, h("h2", { dir: "auto" }, c.name), c.description ? h("p", { dir: "auto", class: "hc-desc", title: c.description }, c.description) : null),
           un ? h("span", { class: "badge", "aria-label": `${un} unread` }, un) : null),
         h("dl", { class: "hc-facts" },
-          h("div", {}, h("dt", {}, "Open TODO"), h("dd", {}, c.open_todo ?? "–")),
-          h("div", {}, h("dt", {}, "Next up"), h("dd", {}, c.next_event ? [when(c.next_event.start) + ": ", h("bdi", {}, c.next_event.title.replace(/^(Milestone|Planned):\s*/i, ""))] : "Nothing planned"))),
+          h("div", { class: "hc-open" }, h("dt", {}, c.open_todo === 1 ? "Open task" : "Open tasks"), h("dd", {}, c.open_todo ?? "–")),
+          h("div", { class: "hc-next" }, h("dt", {}, "Next"), h("dd", {}, c.next_event ?
+            [when(c.next_event.start), h("bdi", {}, c.next_event.title.replace(/^(Milestone|Planned):\s*/i, ""))] : "None planned"))),
         c.latest ? h("p", { class: "hc-latest" }, h("b", {}, h("bdi", {}, c.latest.by)), " in ", h("bdi", {}, "#" + c.latest.channel), ", " + dayLabel(day(c.latest.at)) + ": ", h("bdi", {}, c.latest.text))
           : h("p", { class: "hc-latest muted" }, "No messages yet.")),
         c.site ? h("a", { class: "hc-site", href: c.site.url, target: "_blank", rel: "noopener noreferrer", title: `Open ${c.name}'s live site in a new tab` },
-          h("span", { "aria-hidden": "true" }, "↗"), " ", host) : null);
+          icon("external"), " ", host) : null);
   };
   const newCard = () => LIVE ? h("li", {}, h("a", { class: "home-card new write", href: "#/new-project" },
-      h("span", { class: "mark plus big", "aria-hidden": "true" }, h("span", { class: "mark-in" }, "+")),
-      h("h2", {}, "New project"), h("p", { class: "hc-desc" }, "Its own channels, TODO, calendar, docs and whiteboard."))) : null;
+      h("span", { class: "mark plus big", "aria-hidden": "true" }, icon("plus")),
+      h("h2", {}, "New project"), h("p", { class: "hc-desc" }, "Its own channels, tasks, calendar, docs and whiteboard."))) : null;
   let body;
   if (spaces.length > 1) {   // one section per space, saying who can see it
     body = h("div", { class: "spaces-home" }, ...spaces.map((sp, i) => {
@@ -750,7 +870,7 @@ function viewNewProject(spaces) {
         h("small", {}, "Use lowercase letters, digits and hyphens. Leave blank to use the project name."))),
     h("div", { class: "form-actions" }, h("button", { class: "btn primary", disabled: true, title: "Loading the spaces…" }, "Create project"),
       first ? null : h("a", { class: "btn", href: "#/" }, "Cancel")),
-    h("p", { class: "muted" }, "A new project starts with #general and #claude-log, an empty TODO, calendar, docs and its own whiteboard."));
+    h("p", { class: "muted" }, "A new project starts with #general and #claude-log, a task list, calendar, docs and its own whiteboard."));
   frame(first ? "No projects yet" : "New project", first ? "Create the first one to start." : "",
     scroll(page("narrow", first ? h("div", {}, joinLink(), f) : f)));
   (me() ? f.elements.name : f.elements.who).focus();
@@ -938,10 +1058,12 @@ async function viewChannel(name) {
         cont ? null : h("header", { class: "meta" }, h("bdi", { class: "who" }, m.by), isAI(m.by) ? h("span", { class: "app" }, "AI") : null,
           h("time", { class: "time", datetime: m.at.replace(" ", "T"), title: m.at }, isReply && day(m.at) !== day(byKey.get(m.thread).at) ? `${dayLabel(day(m.at))} ${time(m.at)}` : time(m.at))),
         quote, h("div", { class: "md", html: md(text) }), reactionRow(name, m)),
-      h("div", { class: "actions write" },
-        h("button", { onclick: () => react(proj, name, m, "👍"), title: "Like", "aria-label": "Like" }, "👍"),
-        h("button", { onclick: e => emojiPicker(e.currentTarget, em => react(proj, name, m, em)), title: "Add a reaction", "aria-label": "Add a reaction" }, "☺+"),
-        isReply ? null : h("button", { onclick: () => { replyTo = m; drawComposer(); } }, "Reply"),
+      h("button", { class: "msg-more", type: "button", "aria-label": "More message actions", "aria-expanded": "false",
+        "aria-controls": "actions-" + m.id }, icon("more")),
+      h("div", { class: "actions", id: "actions-" + m.id, role: "group", "aria-label": "Message actions" },
+        h("button", { class: "write", onclick: () => react(proj, name, m, "👍"), title: "Like", "aria-label": "Like" }, "👍"),
+        h("button", { class: "write", onclick: e => emojiPicker(e.currentTarget, em => react(proj, name, m, em)), title: "Add a reaction", "aria-label": "Add a reaction" }, icon("smile")),
+        isReply ? null : h("button", { class: "write", onclick: () => { replyTo = m; drawComposer(); } }, "Reply"),
         h("button", { onclick: () => navigator.clipboard?.writeText(text).then(() => toast("Copied")) }, "Copy"))));
     prev = m;
     if (!isReply) prevTop = m;   // day dividers and grouping follow the top messages, not the replies under them
@@ -968,7 +1090,7 @@ async function viewChannel(name) {
   // Replies can sit far above the bottom. Advance in posting order only through messages in view.
   const reached = () => {
     if (!current() || !list.isConnected || document.hidden || !list.clientHeight) return;
-    if (phoneWidth() && document.body.matches(".ai-open, .nav-open")) return;
+    if (phoneWidth() && (document.body.matches(".ai-open, .nav-open") || $(".phone-menu[open]"))) return;
     const before = seen[seenKey(name)];
     let count = Math.min(before || 0, msgs.length);
     const bounds = list.getBoundingClientRect();
@@ -1076,11 +1198,11 @@ function drawComposer(wrap = $("#composer")) {
     warning ? h("div", { class: "small", role: "status" }, warning) : null,
     ta,
     h("div", { class: "send-row" },
-      h("div", { class: "fmt" }, b("📎", "Attach a file", () => pickFiles(ins => { addIns(ins); ta.focus(); }, proj)),
-        b("☺", "Emoji", e => emojiPicker(e.currentTarget, em => wrapSel(em, ""))),
-        b(h("b", {}, "B"), "Bold", () => wrapSel("**")), b(h("i", {}, "I"), "Italic", () => wrapSel("*")),
-        b(h("code", {}, "</>"), "Code", () => wrapSel("`")), b("Link", "Link", () => wrapSel("[", "](https://)")),
-        b("List", "Bulleted list", () => wrapSel("\n- ", ""))),
+      h("div", { class: "fmt" }, b(icon("attach"), "Attach a file", () => pickFiles(ins => { addIns(ins); ta.focus(); }, proj)),
+        b(icon("smile"), "Emoji", e => emojiPicker(e.currentTarget, em => wrapSel(em, ""))),
+        b(icon("bold"), "Bold", () => wrapSel("**")), b(icon("italic"), "Italic", () => wrapSel("*")),
+        b(icon("code"), "Code", () => wrapSel("`")), b(icon("link"), "Link", () => wrapSel("[", "](https://)")),
+        b(icon("list"), "Bulleted list", () => wrapSel("\n- ", ""))),
       h("span", { class: "hint" }, "Shift+Enter for a new line"), send)));
   grow();
   if (replyTo) ta.focus();
@@ -1321,7 +1443,7 @@ async function viewTodo() {
     ...Object.entries(groups).map(([g, ts]) => h("section", { class: "task-group" }, h("h2", {}, g, h("span", { class: "n" }, ts.length)), h("ul", { class: "tasks" }, ts.map(row)))),
     shown.length ? null : h("div", { class: "empty-art" }, h("img", { src: "icons/empty-todo.jpg", alt: "" }),
       h("p", { class: "muted" }, empty))));
-  frame("TODO", "", body);
+  frame("Tasks", "", body);
   for (const t of shown) {
     const draft = inlineEdits.get(editKey("todo", t.id)), box = draft && $(".thread", document.getElementById(t.id));
     if (box) editTodo(box, draft.item);
@@ -1434,9 +1556,9 @@ async function viewCal() {
   const bar = h("div", { class: "cal-bar" },
     h("h2", { class: "cal-title" }, title),
     view !== "agenda" ? h("div", { class: "cal-nav" },
-      h("button", { class: "icon-btn", "aria-label": view === "week" ? "Previous week" : "Previous month", onclick: () => step(-1) }, "‹"),
+      h("button", { class: "icon-btn", "aria-label": view === "week" ? "Previous week" : "Previous month", onclick: () => step(-1) }, icon("left")),
       h("button", { class: "btn", onclick: () => { CAL.at = CAL.pick = today; render(); } }, "Today"),
-      h("button", { class: "icon-btn", "aria-label": view === "week" ? "Next week" : "Next month", onclick: () => step(1) }, "›")) : null,
+      h("button", { class: "icon-btn", "aria-label": view === "week" ? "Next week" : "Next month", onclick: () => step(1) }, icon("right"))) : null,
     h("div", { class: "seg", role: "tablist", "aria-label": "Calendar view" }, ...[["month", "Month"], ["week", "Week"], ["agenda", "Agenda"]].map(([v, l]) =>
       h("button", { role: "tab", "aria-selected": String(v === view), class: v === view ? "on" : "", onclick: () => setView(v) }, l))),
     view !== "agenda" ? h("button", { class: "btn primary write cal-new", onclick: () => newOn(CAL.pick || today) }, "+ New event") : null);
@@ -1655,7 +1777,7 @@ function viewBoard(name) {
     $("#main").replaceChildren(
       h("div", { class: "board-bar" },
         h("button", { type: "button", class: "board-exit", onclick: exit, title: "Close the whiteboard (Esc)" },
-          h("span", { "aria-hidden": "true" }, "✕"), document.createTextNode(" Close")),
+          icon("close"), document.createTextNode(" Close")),
         h("h1", { class: "board-title" }, h("bdi", {}, b.title), h("span", { class: "board-proj" }, " · ", h("bdi", {}, S.project.name))),
         h("a", { class: "board-tab", href: url, target: "_blank", rel: "noopener", title: "Open the whiteboard in its own tab" }, "Open in a new tab")),
       h("iframe", { class: "boardframe", src: url, title: "Whiteboard: " + b.title, allow: "fullscreen" }));
@@ -1773,9 +1895,11 @@ function drawStaticBoard(pane, view, b, els) {
   };
   const size = () => { vw = view.clientWidth; vh = view.clientHeight; };
   const fit = () => {
-    size(); const m = vw < 640 ? 14 : 40;
-    k = Math.min((vw - m * 2) / bw, (vh - m * 2) / bh, 1.25);
-    tx = (vw - bw * k) / 2 - box.x0 * k; ty = (vh - bh * k) / 2 - box.y0 * k; apply();
+    size(); const m = phoneWidth() ? 16 : 40;
+    const top = phoneWidth() ? hint.offsetHeight + 8 : 0, bottom = phoneWidth() ? ctl.offsetHeight + 8 : 0;
+    const height = Math.max(2 * m + 1, vh - top - bottom);
+    k = Math.min((vw - m * 2) / bw, (height - m * 2) / bh, 1.25);
+    tx = (vw - bw * k) / 2 - box.x0 * k; ty = top + (height - bh * k) / 2 - box.y0 * k; apply();
   };
   const start = () => {   // on a phone the whole board is too small to read: begin at a readable size, top left
     fit();
@@ -1786,7 +1910,12 @@ function drawStaticBoard(pane, view, b, els) {
       tx = vw / 2 - center(r).x * k; ty = vh / 2 - center(r).y * k;
       nodes.get(item).classList.add("hit"); apply(); return;
     }
-    if (vw < 640 && k < .75) { k = .75; tx = 14 - box.x0 * k; ty = (vh - bh * k) / 2 - box.y0 * k; apply(); }
+    if (phoneWidth() && flat.length) {
+      const first = flat[0], r = rect(first);
+      k = Math.max(.85, Math.min(1, (vw - 32) / (r.w || 1)));
+      tx = 16 - r.x * k; ty = hint.offsetHeight + 24 - (r.y - (first.type === "frame" ? 34 : 0)) * k;
+      apply();
+    }
   };
   const btn = (t, name, fn) => h("button", { type: "button", class: "sb-btn", "aria-label": name, title: name, onclick: fn }, t);
   const ctl = h("div", { class: "sb-ctl", role: "group", "aria-label": "Zoom" },
@@ -1796,7 +1925,7 @@ function drawStaticBoard(pane, view, b, els) {
   const hint = h("p", { class: "sb-hint" }, "Read-only demo. Drag to move, scroll or pinch to zoom.");
   view.append(ctl, hint);
   // as text, for screen readers and anyone who prefers it: every note in reading order
-  const flat = els.filter(e => e.text && e.type !== "arrow").sort((a, c) => (a.y - c.y) || (a.x - c.x));
+  const flat = els.filter(e => e.text && nodes.has(e.id)).sort((a, c) => (a.y - c.y) || (a.x - c.x));
   pane.append(h("details", { class: "sb-astext" }, h("summary", {}, "Board as text"),
     h("ul", {}, flat.map(e => { const li = h("li", { dir: "auto" }); if (e.type === "frame") li.append(h("b", {}, e.text)); else sbRich(li, e.text); return li; }))));
   // pan and pinch, with pointer events
@@ -1857,7 +1986,7 @@ function viewNewBoard() {
 function docOptions(path, canMove = false) {
   const panel = h("div", { id: "doc-options", popover: "auto" }, h("bdi", {}, "docs/" + path),
     canMove ? h("button", { class: "btn write", onclick: () => { panel.hidePopover(); moveDoc(path); } }, "Move or rename") : null);
-  return [h("button", { class: "btn", popovertarget: panel.id, "aria-label": "Document details" }, "•••"), panel];
+  return [h("button", { class: "btn", popovertarget: panel.id, "aria-label": "Document details" }, icon("more")), panel];
 }
 async function viewDoc(path) {
   const current = viewGuard();
@@ -1881,12 +2010,12 @@ function moveDoc(path) {
 // ---------- doc editor: Markdown on one side, the page on the other ----------
 const MDTOOLS = [
   ["H1", "Heading 1", t => line(t, "# ")], ["H2", "Heading 2", t => line(t, "## ")], ["H3", "Heading 3", t => line(t, "### ")], null,
-  ["B", "Bold (⌘B)", t => wrap(t, "**", "**", "bold")], ["I", "Italic (⌘I)", t => wrap(t, "*", "*", "italic")],
-  ["S", "Strikethrough", t => wrap(t, "~~", "~~", "text")], ["</>", "Code", t => wrap(t, "`", "`", "code")], null,
-  ["•", "Bullet list", t => line(t, "- ")], ["1.", "Numbered list", t => line(t, "1. ")], ["☐", "Checklist", t => line(t, "- [ ] ")],
-  ["❝", "Quote", t => line(t, "> ")], null,
-  ["🔗", "Link (⌘K)", t => wrap(t, "[", "](https://)", "link text")], ["▦", "Table", t => insert(t, "\n| Column | Column |\n| --- | --- |\n| | |\n")],
-  ["{ }", "Code block", t => wrap(t, "\n```\n", "\n```\n", "code")], ["—", "Divider", t => insert(t, "\n---\n")],
+  ["bold", "Bold (⌘B)", t => wrap(t, "**", "**", "bold")], ["italic", "Italic (⌘I)", t => wrap(t, "*", "*", "italic")],
+  ["strike", "Strikethrough", t => wrap(t, "~~", "~~", "text")], ["code", "Code", t => wrap(t, "`", "`", "code")], null,
+  ["list", "Bullet list", t => line(t, "- ")], ["number", "Numbered list", t => line(t, "1. ")], ["tasks", "Checklist", t => line(t, "- [ ] ")],
+  ["quote", "Quote", t => line(t, "> ")], null,
+  ["link", "Link (⌘K)", t => wrap(t, "[", "](https://)", "link text")], ["table", "Table", t => insert(t, "\n| Column | Column |\n| --- | --- |\n| | |\n")],
+  ["block", "Code block", t => wrap(t, "\n```\n", "\n```\n", "code")], ["divider", "Divider", t => insert(t, "\n---\n")],
 ];
 function insert(ta, text, selFrom, selTo) {   // keeps the browser's undo (⌘Z) working
   ta.focus();
@@ -2089,7 +2218,7 @@ async function viewEdit(path) {
       const row = e.currentTarget;
       row.classList.toggle("at-end", row.scrollLeft + row.clientWidth >= row.scrollWidth - 1);
     } },
-      MDTOOLS.map(t => t ? h("button", { type: "button", class: "tb", title: t[1], "aria-label": t[1], onmousedown: e => e.preventDefault(), onclick: () => t[2](ta) }, t[0]) : h("span", { class: "tb-sep" }))),
+      MDTOOLS.map(t => t ? h("button", { type: "button", class: "tb", title: t[1], "aria-label": t[1], onmousedown: e => e.preventDefault(), onclick: () => t[2](ta) }, icon(t[0])) : h("span", { class: "tb-sep" }))),
     path ? h("label", { class: "autosave", title: "Save to Multaqa 1.5 s after you stop typing. Your text is always kept on this device too." },
       h("input", { type: "checkbox", checked: auto(), onchange: e => { localStorage.setItem("multaqa-autosave", e.target.checked ? "on" : "off"); upd(); } }), "Autosave") : "",
     seg);
@@ -2105,7 +2234,7 @@ async function viewEdit(path) {
     h("div", { class: "editor" },
       path ? null : h("div", { class: "edit-bar" }, h("span", {}, "docs/"), pathIn, h("span", { class: "muted" }, "Use / for folders, like plan/week-1.md")),
       bar, banner, h("div", { class: "ed-recovery" }, retry, restore), grid),
-    h("span", { class: "btn-row" }, status, path && !G ? docOptions(path) : null, S.ai && LIVE ? h("button", { class: "btn ai-mini", onclick: () => openAI("") }, "✦ Ask AI") : null,
+    h("span", { class: "btn-row" }, status, path && !G ? docOptions(path) : null, S.ai && LIVE ? h("button", { class: "btn ai-mini", onclick: () => openAI("") }, icon("spark"), "Ask AI") : null,
       h("button", { class: "btn", onclick: cancel }, path ? "Close" : "Cancel"), h("button", { class: "btn primary", onclick: save }, "Save")));
   ta.focus(); ta.setSelectionRange(0, 0);
 }
@@ -2178,7 +2307,7 @@ async function viewSearch(q, all) {
       const target = key ? "key=" + encodeURIComponent(key) : "m=" + x.id;
       return { kind: "#" + channel, href: RQ(target, "c/" + channel, project) };
     }
-    if (x.kind === "todo") return { kind: "TODO", href: RQ("t=" + encodeURIComponent(x.id || x.where), "todo", project) };
+    if (x.kind === "todo") return { kind: "Tasks", href: RQ("t=" + encodeURIComponent(x.id || x.where), "todo", project) };
     if (x.kind === "doc") return { kind: "Doc", title: x.title || x.path || x.where, href: R("doc/" + (x.path || x.where), project) };
     if (x.kind === "event") return { kind: "Calendar", href: RQ("event=" + encodeURIComponent(x.id || x.where), "cal", project) };
     const b = x.board || x.where.split(" ")[0], item = x.id || x.where.split(" item ")[1];
@@ -2274,9 +2403,11 @@ function savedColors() {
 function dialogClose(close) {
   return h("button", { type: "button", class: "icon-btn dialog-close", "aria-label": "Close", onclick: close, html: ICON.close });
 }
-function colorMenu() {
+function colorMenu(event) {
+  const trigger = event?.currentTarget || $("#colors");
   const old = document.querySelector(".color-pop");
   if (old) { old.close(); return; }
+  trigger.focus({ preventScroll: true });
   const cur = savedColors() || PRESETS[0];
   const pickers = {};
   const set = c => { localStorage.setItem("multaqa-colors", JSON.stringify(c)); applyColors(c); for (const k in pickers) pickers[k].value = c[k];
@@ -2287,7 +2418,7 @@ function colorMenu() {
     pickers[key] = inp;
     return h("label", { class: "pick" }, label, inp);
   };
-  const pop = h("dialog", { class: "color-pop", "aria-label": "Colors", onclose: () => { pop.remove(); $("#colors").focus(); } },
+  const pop = h("dialog", { class: "color-pop", "aria-label": "Colors", onclose: () => { pop.remove(); trigger.focus(); } },
     dialogClose(() => pop.close()),
     h("h2", { tabindex: "-1", autofocus: true }, "Colors"),
     h("div", { class: "swatches" }, PRESETS.map(p => {
@@ -2309,6 +2440,10 @@ function colorMenu() {
     const r = pop.getBoundingClientRect();
     if (e.target === pop && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) pop.close();
   });
+  // Escape dismisses only the top dialog when Colors is opened from More.
+  pop.addEventListener("keydown", e => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); pop.close(); }
+  });
   pop.showModal();
 }
 
@@ -2318,7 +2453,7 @@ async function refresh(force) {
   const current = viewGuard();
   if (LIVE && !force) {
     const v = await api("/api/version").catch(() => null);
-    if (!current() || !v || v.version === S.version || $(".cal-sheet[open]")) return;
+    if (!current() || !v || v.version === S.version || $(".cal-sheet[open], .phone-menu[open]")) return;
   }
   if (!(await reloadState()) || !current()) return;
   if (editingDoc() || (!force && (editing || typingNow()))) {
@@ -2330,6 +2465,8 @@ async function refresh(force) {
 }
 
 async function init() {
+  for (const [id, name] of Object.entries({ menu: "menu", colors: "palette", theme: "theme", "ai-btn": "spark",
+    overview: "home", channels: "hash", tasks: "tasks", more: "more" })) $("#" + id).prepend(icon(name));
   const theme = localStorage.getItem("multaqa-theme");
   if (theme === "dark" || (!theme && matchMedia("(prefers-color-scheme: dark)").matches)) document.documentElement.classList.add("dark");
   applyColors(savedColors());
@@ -2350,12 +2487,13 @@ async function init() {
   $("#menu").addEventListener("click", () => setNav(!document.body.classList.contains("nav-open")));
   $("#scrim").addEventListener("click", () => setNav(false));
   window.addEventListener("hashchange", () => setNav(false));
+  for (const id of ["channels", "more", "home-more"]) {
+    const trigger = $("#" + id);
+    trigger.addEventListener("click", () => phoneMenu(trigger));
+  }
+  window.addEventListener("hashchange", () => $(".phone-menu")?.close());
   $("#colors").addEventListener("click", colorMenu);
-  $("#theme").addEventListener("click", () => {
-    const dark = document.documentElement.classList.toggle("dark");
-    localStorage.setItem("multaqa-theme", dark ? "dark" : "light");
-    applyColors(savedColors());
-  });
+  $("#theme").addEventListener("click", switchTheme);
   if (!LIVE) {
     document.body.classList.add("ro");
     $("#mode").textContent = "Read-only";
@@ -2413,7 +2551,7 @@ async function init() {
   if (LIVE || DEMO_AI) phoneGestures();
   if (DEMO_AI && new URLSearchParams(location.search).get("ai") === "1" && !atHome()) openAI("");   // the website's "Try Ask AI" link
   if (window.visualViewport) {   // the app always fills exactly the part of the screen above the phone keyboard
-    let raf = 0, lastH = 0, shift = 0;
+    let raf = 0, lastH = 0, shift = 0, width = innerWidth, fullHeight = innerHeight;
     const root = document.documentElement.style;
     const apply = () => {
       raf = 0;
@@ -2427,6 +2565,11 @@ async function init() {
       if (hgt !== lastH) {
         // lists that were showing their newest line keep showing it while the keyboard slides
         const pinned = [...document.querySelectorAll("#main .scroll, .ai-log")].filter(el => el.scrollHeight - el.scrollTop - el.clientHeight < 48);
+        if (width !== innerWidth || !document.activeElement.matches("input, textarea, [contenteditable]") && !document.body.classList.contains("keyboard")) {
+          width = innerWidth; fullHeight = innerHeight;
+        }
+        fullHeight = Math.max(fullHeight, hgt);
+        document.body.classList.toggle("keyboard", !zoomed && fullHeight - hgt > 120);
         root.setProperty("--vvh", hgt + "px");
         lastH = hgt;
         for (const el of pinned) el.scrollTop = el.scrollHeight;
@@ -2473,7 +2616,7 @@ function aiPage() {
   if (view.startsWith("c/")) return `the channel #${view.slice(2)}`;
   if (view.startsWith("board/")) return `the whiteboard ${view.slice(6)}`;
   if (view === "board") return `the main whiteboard`;
-  return { todo: "the TODO list", cal: "the calendar", files: "the files", home: "the project overview" }[view] || "";
+  return { todo: "the task list", cal: "the calendar", files: "the files", home: "the project overview" }[view] || "";
 }
 function aiHere() {
   const { view } = parseHash();
@@ -2487,7 +2630,7 @@ function aiHere() {
 const AI_SUGGEST = {
   doc: ["Fix spelling and grammar", "Make it shorter and clearer", "Add a short summary at the top", "Turn the next steps into a checklist"],
   channel: ["Summarise this channel", "What was decided here?", "Draft a reply to the last message"],
-  board: ["Describe what's on this board", "Add a sticky for each open TODO item"],
+  board: ["Describe what's on this board", "Add a sticky for each open task"],
   todo: ["What's most urgent?", "What's on my plate?", "Which items have no owner?"],
   cal: ["What's coming up this week?", "Schedule a 30-minute call tomorrow at 4"],
   project: ["Catch me up on this project", "What's on my plate?", "What needs a decision?"],
@@ -2498,7 +2641,7 @@ function stepText(name, i = {}) {
     list_projects: "Looking at the projects", search: `Searching for “${i.query || ""}”`, read_project_guide: "Reading the project guide",
     update_project_guide: "Updating the project guide (CLAUDE.md)", catch_up: "Catching up on the project", list_channels: "Looking at the channels",
     read_channel: "Reading" + ch, post_message: "Posting in" + ch, react: `Reacting ${i.emoji || ""}`, create_channel: "Creating #" + (i.name || ""),
-    list_todo: "Looking at the TODO list", add_todo: "Adding a TODO item", edit_todo: "Changing TODO " + (i.id || ""),
+    list_todo: "Looking at the task list", add_todo: "Adding a task", edit_todo: "Changing task " + (i.id || ""),
     comment_todo: "Commenting on " + (i.id || ""), set_todo_done: "Updating " + (i.id || ""),
     list_events: "Looking at the calendar", schedule_meeting: "Scheduling " + (i.title || "a meeting"), add_event: "Adding " + (i.title || "an event"),
     edit_event: "Changing an event", list_docs: "Looking at the docs", read_doc: "Reading" + doc, create_doc: "Writing a new doc" + doc,
@@ -2514,6 +2657,7 @@ function aiPanel() {
   let el = $("#ai");
   if (el) return el;
   el = h("aside", { id: "ai", "aria-label": "Ask AI", tabindex: "-1" });
+  el.addEventListener("keydown", e => { if (e.key === "Escape") closeAI(); });
   // Keep announcements outside the panel contents replaced while the answer streams.
   $("#body").append(el, h("p", { id: "ai-sr", class: "sr-only", role: "status", "aria-live": "polite" }));
   return el;
@@ -2527,7 +2671,7 @@ function openAI(prefill) {
   $("#ai-btn")?.setAttribute("aria-expanded", "true");
   if (!fresh) drawAI();
   const inp = $("#ai-in");
-  if (!inp) return;
+  if (!inp) { $("#ai").focus({ preventScroll: true }); return; }
   if (prefill) { inp.value = prefill; inp.dispatchEvent(new Event("input")); }
   if (!coarse.matches) inp.focus();
   else if (prefill) setTimeout(() => inp.focus({ preventScroll: true }), 340);   // after the slide, so the keyboard doesn't fight it
@@ -2538,17 +2682,6 @@ function toggleAI() { document.body.classList.contains("ai-open") ? closeAI() : 
 
 // An answer is a list of parts in the order they happened: text (growing as it is written) and steps.
 const AI_WRITES = /^(post_message|react|create_channel|add_todo|edit_todo|comment_todo|set_todo_done|schedule_meeting|add_event|edit_event|create_doc|append_to_doc|edit_doc|rewrite_doc|create_whiteboard|add_to_whiteboard|edit_whiteboard_item)$/;
-const ICON = {   // small line icons, drawn here (nothing loaded from outside)
-  copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8"/></svg>',
-  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
-  again: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.6M20 4v4.6h-4.6M20 12a8 8 0 0 1-13.7 5.6L4 15.4M4 20v-4.6h4.6"/></svg>',
-  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
-  up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
-  stop: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" class="fill"/></svg>',
-  edit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4zM13.5 6.5l4 4"/></svg>',
-  close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
-  down: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>',
-};
 const iconBtn = (name, label, onclick, cls = "", extra = {}) =>
   h("button", { type: "button", class: "ai-ib " + cls, title: label, "aria-label": label, onclick, html: ICON[name], ...extra });
 const aiModel = () => localStorage.getItem("multaqa-ai-model") === "opus" ? "opus" : "sonnet";
@@ -2556,7 +2689,7 @@ const aiModel = () => localStorage.getItem("multaqa-ai-model") === "opus" ? "opu
 function stepLink(name, i = {}, proj = P) {
   if (i.path) return { href: R("doc/" + i.path, proj), label: "docs/" + i.path };
   if (i.channel) return { href: R("c/" + i.channel, proj), label: "#" + i.channel };
-  if (/todo/.test(name)) return { href: R("todo", proj), label: "TODO" + (i.id ? " " + i.id : "") };
+  if (/todo/.test(name)) return { href: R("todo", proj), label: "Tasks" + (i.id ? " " + i.id : "") };
   if (/event|meeting/.test(name)) return { href: R("cal", proj), label: "Calendar" };
   if (/whiteboard/.test(name)) return { href: i.board ? R("board/" + i.board, proj) : R("board", proj), label: "Whiteboard" };
   return null;
@@ -2588,7 +2721,7 @@ function aiMsg(it, live, last, prev) {
     const ol = h("ol", { class: "ai-steps", "aria-label": "What the AI did" }, run.map(stepLi));
     const bad = run.some(s => s.state !== "ok");
     out.push(!live && run.length > 2 && !bad
-      ? h("details", { class: "ai-fold" }, h("summary", {}, `${run.length} steps: ${run.slice(0, 3).map(s => s.text).join(", ")}${run.length > 3 ? "…" : ""}`), ol)
+      ? h("details", { class: "ai-fold" }, h("summary", {}, icon("right"), `${run.length} steps: ${run.slice(0, 3).map(s => s.text).join(", ")}${run.length > 3 ? "…" : ""}`), ol)
       : ol);
   }
   // what changed, with links, once the run is over
@@ -2624,7 +2757,7 @@ function drawAI() {
     log.append(h("div", { class: "ai-empty" },
       h("img", { class: "ai-art", src: "icons/ai-welcome.jpg", alt: "", "aria-hidden": "true" }),
       h("h3", {}, "Ask about anything here"),
-      h("p", {}, "I can read and change this project with Multaqa's own tools: channels, TODO, calendar, docs and whiteboards. I'll tell you each step as I go. Nothing is ever lost: every change is kept in Git."),
+      h("p", {}, "I can read and update this project. I'll show each step and save changes in Git."),
       h("div", { class: "ai-chips" }, (AI_SUGGEST[here.kind] || AI_SUGGEST.project).map(t =>
         h("button", { type: "button", class: "ai-chip", onclick: () => openAI(t) }, t)))));
   } else c.items.forEach((it, k) => log.append(aiMsg(it, AI.busy && k === c.items.length - 1, k === c.items.length - 1, c.items[k - 1])));
@@ -2641,12 +2774,11 @@ function drawAI() {
       const lastQ = [...c.items].reverse().find(x => x.role === "user" && x.text);
       if (lastQ) { e.preventDefault(); inp.value = lastQ.text; inp.dispatchEvent(new Event("input")); }
     }
-    if (e.key === "Escape") closeAI();
   });
   inp.addEventListener("paste", e => { const f = [...(e.clipboardData?.files || [])].filter(x => x.type.startsWith("image/")); if (f.length) { e.preventDefault(); aiAttach(f, proj); } });
   const thumbs = h("div", { class: "ai-pending" }, AI.pending.map((pic, k) => h("span", { class: "thumb" },
     h("img", { src: pic.preview, alt: pic.file.name }), h("button", { type: "button", disabled: AI.uploading,
-      "aria-label": pic.name ? "Remove from message only" : "Remove picture", onclick: () => { AI.pending.splice(k, 1); drawAI(); } }, "×"))));
+      "aria-label": pic.name ? "Remove from message only" : "Remove picture", onclick: () => { AI.pending.splice(k, 1); drawAI(); } }, icon("close")))));
   const model = h("select", { class: "ai-model", "aria-label": "AI model", title: "Sonnet answers fast; Opus thinks harder (slower)", disabled: AI.busy || AI.uploading,
     onchange: e => localStorage.setItem("multaqa-ai-model", e.target.value) },
     h("option", { value: "sonnet" }, "Sonnet · fast"), h("option", { value: "opus" }, "Opus · best"));
@@ -2670,7 +2802,7 @@ function drawAI() {
     onclick: () => { log.scrollTo({ top: log.scrollHeight, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" }); } });
   el.replaceChildren(
     h("div", { class: "ai-head" },
-      h("div", { class: "ai-title" }, h("span", { class: "ai-mark", "aria-hidden": "true" }, "✦"), "Ask AI"),
+      h("div", { class: "ai-title" }, icon("spark"), "Ask AI"),
       h("span", { class: "ai-here", title: "The AI knows you're looking at this" }, here.label),
       h("div", { class: "ai-pill" },
         iconBtn("edit", "New chat (this one is cleared)", () => { if (c.items.length && !confirm("Start a new chat? This conversation will be cleared.")) return; localStorage.removeItem(aiKey()); AI.pending = []; drawAI(); }, "", { disabled: AI.busy || AI.uploading }),
@@ -2679,9 +2811,9 @@ function drawAI() {
     ...(AI.busy ? [h("div", { class: "ai-status" }, h("span", { class: "shimmer" }, "Working"), h("span", { id: "ai-elapsed" }, ""))] : []),
     box,
     ...(c.items.length ? [] : [h("p", { class: "ai-foot" }, "Runs Claude on the computer hosting Multaqa. What it writes is signed as Claude and kept in Git.")]));
-  log.scrollTop = pinned ? log.scrollHeight : top;
-  latest.hidden = pinned;
-  log.addEventListener("scroll", () => { latest.hidden = log.scrollHeight - log.scrollTop - log.clientHeight < 80; });
+  log.scrollTop = !c.items.length ? 0 : pinned ? log.scrollHeight : top;
+  latest.hidden = pinned || !c.items.length;
+  log.addEventListener("scroll", () => { latest.hidden = !c.items.length || log.scrollHeight - log.scrollTop - log.clientHeight < 80; });
   if (keep || inp.value) inp.dispatchEvent(new Event("input"));
   if (keep?.focus) { inp.focus(); inp.setSelectionRange(keep.a, keep.b); }
 }
@@ -2797,7 +2929,7 @@ async function aiSend(text, again, proj = P) {
 // Only in the read-only demo (DEMO_AI). Each preset question is answered from the demo's own data (data.json, already moved
 // to today's dates), so the answers follow whichever project is open and never go stale. Nothing is sent anywhere.
 const DAI = { busy: false, run: 0, conv: {} };   // conv: the questions asked so far, per project, in memory only
-const daiNote = "Demo: answers are prepared from this made-up project. No AI runs here; in your own Multaqa, Ask AI uses Claude Code on your computer.";
+const daiNote = "Sample answers · No AI service is connected";
 const daiData = () => STATIC.p[P] || STATIC.p[Object.keys(STATIC.p)[0]];
 const daiClean = t => String(t || "").replace(/^Re: [^\n]*\n\n/, "").replace(/\s+/g, " ").trim();
 const daiCut = (t, n = 150) => t.length > n ? t.slice(0, n - 1).replace(/\s+\S*$/, "") + "…" : t;
@@ -2860,7 +2992,7 @@ function daiOpen(D) {
   out.push("", "**Waiting on a decision**", ...(wait.length ? wait.map(item) : ["- Nothing is waiting on a decision."]));
   const by = {}; for (const t of open) by[t.who || "no owner yet"] = (by[t.who || "no owner yet"] || 0) + 1;
   out.push("", "**Who has what:** " + Object.entries(by).map(([w, n]) => `${w} ${n}`).join(", "));
-  return { steps: ["Read TODO"], md: out.join("\n") };
+  return { steps: ["Read Tasks"], md: out.join("\n") };
 }
 function daiNext(D) {
   const evs = daiEvents(D), next = evs.find(e => e.time) || evs[0];
@@ -2907,10 +3039,10 @@ function daiDraft(D, ch) {
   const evs = daiEvents(D), next = evs.find(e => e.time) || evs[0], open = daiOpenTodo(D), wait = open.filter(daiIsDecision)[0];
   const lines = [`Hi all, a quick update on ${S.project?.name || P}.`];
   if (next) lines.push(`Next up: ${next.title}, ${daiWhen(next)}${next.where ? ` at ${next.where}` : ""}.`);
-  lines.push(`${daiPlural(open.length, "TODO item")} ${open.length === 1 ? "is" : "are"} still open.`);
+  lines.push(`${daiPlural(open.length, "task")} ${open.length === 1 ? "is" : "are"} still open.`);
   if (wait) lines.push(`Still to decide: ${wait.text}`);
   lines.push("Can everyone say here if they can make it?");
-  return { steps: ["Read #" + ch, "Read TODO", "Read Calendar"], md: `Here is a draft for **#${ch}**, written from the open TODO items and the calendar:`, draft: lines.join("\n") };
+  return { steps: ["Read #" + ch, "Read Tasks", "Read Calendar"], md: `Here is a draft for **#${ch}**, written from the open tasks and the calendar:`, draft: lines.join("\n") };
 }
 function daiPresets(D) {
   const d = daiDocPick(D), ch = (D.state.channels || []).some(c => c.name === "general") ? "general" : (daiChannels(D)[0] || {}).name || "general";
@@ -2945,11 +3077,14 @@ async function daiAsk(label, build) {
   DAI.busy = true; $("#ai")?.classList.add("demo-busy");
   document.querySelectorAll("#ai .demo-presets .ai-chip").forEach(b => b.setAttribute("aria-disabled", "true"));
   log.querySelector(".ai-empty")?.remove();
-  log.append(daiUser(it));
+  const choices = $(".demo-choices", log);
+  choices.before(daiUser(it));
+  log.focus({ preventScroll: true });
   const fast = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const wrap = h("div", { class: "ai-a live" }), ol = h("ol", { class: "ai-steps", "aria-label": "What the demo looked at" }), text = h("div", { class: "md ai-text typing", "aria-hidden": "true" });
-  log.append(wrap); wrap.append(ol);
-  const toEnd = () => { log.scrollTop = log.scrollHeight; };
+  choices.before(wrap); wrap.append(ol);
+  // Follow the answer without scrolling past it to the next set of questions.
+  const toEnd = () => { log.scrollTop = log.scrollHeight - choices.offsetHeight - log.clientHeight; };
   toEnd();
   if (!fast) {
     if (!it.steps.length) wrap.append(h("p", { class: "ai-think" }, h("span", { class: "shimmer" }, "Thinking…")));
@@ -2972,46 +3107,26 @@ async function daiAsk(label, build) {
   document.querySelectorAll("#ai .demo-presets .ai-chip").forEach(b => b.removeAttribute("aria-disabled"));
   const sr = $("#ai-sr"); if (sr) sr.textContent = "Answer: " + it.md.replace(/[*_`#]/g, "") + (it.draft ? " Draft: " + it.draft : "");
 }
-function daiFree(text) {
-  text = String(text || "").trim();
-  if (!text || DAI.busy) return;
-  const log = $("#ai .ai-log"); if (!log) return;
-  const it = { q: text, steps: [], md: "In the demo, pick one of the questions above." };
-  (DAI.conv[P] = DAI.conv[P] || []).push(it);
-  log.querySelector(".ai-empty")?.remove();
-  log.append(daiUser(it), daiAnswerEl(it));
-  log.scrollTop = log.scrollHeight;
-  const sr = $("#ai-sr"); if (sr) sr.textContent = it.md;
-  $("#ai-in").value = "";
-}
 function drawDemoAI() {
   DAI.run++; DAI.busy = false;   // a redraw ends any answer being typed (it is kept in full)
   const el = aiPanel(), D = daiData(), conv = DAI.conv[P] || [], here = aiHere();
   el.classList.remove("demo-busy");
-  const log = h("div", { class: "ai-log", role: "region", "aria-label": "Conversation with the demo assistant", tabindex: "0" });
+  const log = h("div", { class: "ai-log demo-log", role: "region", "aria-label": "Conversation with the demo assistant", tabindex: "0" });
   if (!conv.length) log.append(h("div", { class: "ai-empty" },
     h("img", { class: "ai-art", src: "icons/ai-welcome.jpg", alt: "", "aria-hidden": "true" }),
-    h("h3", {}, "Ask about this project"),
-    h("p", {}, "Pick a question below. Each answer is put together from this project's channels, TODO list, calendar, docs and whiteboard.")));
+    h("h3", {}, "Ask about this project")));
   for (const it of conv) log.append(daiUser(it), daiAnswerEl(it));
-  const chips = daiPresets(D).map(p => h("button", { type: "button", class: "ai-chip", onclick: () => { if (!DAI.busy) daiAsk(p.label, p.run); } }, p.label));
-  const inp = h("textarea", { id: "ai-in", "data-project": P, rows: 1, placeholder: "Pick a question above", "aria-label": "Type a question (the demo only answers the questions above)", dir: "auto" });
-  inp.addEventListener("input", () => { inp.style.height = "auto"; inp.style.height = Math.min(160, inp.scrollHeight) + "px"; });
-  inp.addEventListener("keydown", e => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !coarse.matches) { e.preventDefault(); daiFree(inp.value); }
-    if (e.key === "Escape") closeAI();
-  });
-  const box = h("div", { class: "ai-box" }, inp, h("div", { class: "ai-box-row" }, h("span", { class: "ai-hint" }, ""), iconBtn("up", "Send", () => daiFree(inp.value), "send")));
+  const chips = daiPresets(D).map(p => h("button", { type: "button", class: "ai-chip", onclick: () => daiAsk(p.label, p.run) }, p.label));
+  log.append(h("div", { class: "demo-choices" },
+    h("p", { class: "demo-note", role: "note" }, daiNote),
+    h("div", { class: "demo-presets", role: "group", "aria-label": "Questions to try" }, chips)));
   el.replaceChildren(
     h("div", { class: "ai-head" },
-      h("div", { class: "ai-title" }, h("span", { class: "ai-mark", "aria-hidden": "true" }, "✦"), "Ask AI"),
+      h("div", { class: "ai-title" }, icon("spark"), "Ask AI"),
       h("span", { class: "ai-here" }, here.label),
       h("div", { class: "ai-pill" }, iconBtn("close", "Close", closeAI))),
-    h("p", { class: "demo-note", role: "note" }, h("b", {}, "Demo:"), daiNote.slice(5)),
-    h("div", { class: "ai-logwrap" }, log),
-    h("div", { class: "demo-presets", role: "group", "aria-label": "Questions to try" }, chips),
-    box);
-  log.scrollTop = log.scrollHeight;
+    h("div", { class: "ai-logwrap" }, log));
+  if (conv.length) log.scrollTop = log.scrollHeight;
 }
 
 // ---------- version and "Update to latest" ----------
@@ -3026,7 +3141,7 @@ function showSync(result) {
   const summary = (result.ok ? "Sync complete" : "Sync failed") + (result.at ? " · " + result.at : "");
   panel.hidden = false;
   panel.classList.toggle("failed", !result.ok);
-  $("summary", panel).textContent = summary;
+  $("summary", panel).replaceChildren(...(result.ok ? [] : [icon("alert"), " "]), summary);
   const details = $("div", panel);
   if (result.spaces) {
     details.replaceChildren(...result.spaces.map(sp => h("p", {},
@@ -3075,21 +3190,38 @@ async function updateApp(btn) {
 }
 
 // ---------- phone: pull down to get the latest, swipe for the menu and Ask AI ----------
+// Keep the tap shortcut and the explicit button in sync. Links and reactions handle their own taps.
+function messageActions(msg, open) {
+  msg.classList.toggle("tapped", open);
+  $(".msg-more", msg).setAttribute("aria-expanded", String(open));
+  if (open) $(".actions", msg).scrollIntoView({ block: "nearest" });
+}
+document.addEventListener("click", e => {
+  if (!phoneWidth() && !coarse.matches) return;
+  const msg = e.target.closest(".msg");
+  for (const other of document.querySelectorAll(".msg.tapped")) {
+    if (other !== msg && !e.target.closest(".emoji-pop")) messageActions(other, false);
+  }
+  if (!msg || e.target.closest("a, button:not(.msg-more), input, textarea, .actions")) return;
+  messageActions(msg, !msg.classList.contains("tapped"));
+});
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  const msg = e.target.closest(".msg");
+  if (msg && $(".msg-more", msg).offsetWidth) {
+    messageActions(msg, false);
+    $(".msg-more", msg).focus();
+  }
+});
+
 function phoneGestures() {
   // In the website demo the same gestures also work with a mouse drag (so they can be tried on a computer), and
   // pull-to-refresh is left out there (nothing to refresh). Touch behaviour in the live app is unchanged.
   const phone = () => matchMedia("(max-width: 760px)").matches && (coarse.matches || DEMO_AI);
   const ptr = h("div", { class: "ptr", "aria-hidden": "true" }, h("span", { class: "ptr-dot" }), h("span", { class: "ptr-txt" }, "Pull to get the latest"));
   document.body.append(ptr);
-  // tap a message to show Reply / React / Copy (there is no hover on a phone)
-  document.addEventListener("click", e => {
-    if (!coarse.matches || e.target.closest("a, button, input, textarea, .actions")) return;
-    const msg = e.target.closest(".msg");
-    document.querySelectorAll(".msg.tapped").forEach(m => m !== msg && m.classList.remove("tapped"));
-    if (msg) msg.classList.toggle("tapped");
-  });
   let x0 = 0, y0 = 0, t0 = 0, mode = "", pull = 0, scroller = null;
-  const noSwipe = el => el.closest("input, textarea, select, iframe, pre, table, .fmt, .ed-toolbar, .tabs, .chips, .timeline, .ai-box, .demo-presets, [contenteditable]");
+  const noSwipe = el => el.closest("dialog, input, textarea, select, iframe, pre, table, .fmt, .ed-toolbar, .tabs, .chips, .timeline, .ai-box, [contenteditable]");
   const begin = (x, y, target, ts) => {
     x0 = x; y0 = y; pull = 0; t0 = ts;
     scroller = target.closest("#main .scroll");

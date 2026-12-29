@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Multaqa: your own team chat, hosted by you</title>
-<meta name="description" content="Multaqa (ملتقى, the meeting place) gathers your team's channels, TODO, calendar, docs and whiteboards in one place that runs on your own computer, with your data in your own Git repo.">
+<meta name="description" content="Multaqa (ملتقى, the meeting place) gathers your team's channels, tasks, calendar, docs and whiteboards in one place that runs on your own computer, with your data in your own Git repo.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#0d3826">
 <link rel="icon" href="demo/icons/icon.svg" type="image/svg+xml">
@@ -80,7 +80,7 @@
               <span class="mini-name"><span class="mini-star"></span>Community Garden</span>
               <span class="mini-row on"># general</span>
               <span class="mini-row"># planting</span>
-              <span class="mini-row">TODO</span>
+              <span class="mini-row">Tasks</span>
               <span class="mini-row">Calendar</span>
             </div>
             <div class="mini-main">
@@ -138,13 +138,13 @@
           <span class="tour-count" id="tour-count" aria-hidden="true"></span>
         </div>
         <ul class="chapters" id="chapters" aria-label="Chapters">
-          <li><button type="button" class="chap" data-ch="0"><span class="ch-t">Overview</span><span class="ch-d">What's next, TODO progress, open decisions.</span></button></li>
+          <li><button type="button" class="chap" data-ch="0"><span class="ch-t">Overview</span><span class="ch-d">What's next, task progress, open decisions.</span></button></li>
           <li><button type="button" class="chap" data-ch="1"><span class="ch-t">Chat</span><span class="ch-d">A channel per subject; replies and emoji reactions.</span></button></li>
-          <li><button type="button" class="chap" data-ch="2"><span class="ch-t">Tasks</span><span class="ch-d">One shared TODO. Tick an item and the bar moves.</span></button></li>
+          <li><button type="button" class="chap" data-ch="2"><span class="ch-t">Tasks</span><span class="ch-d">One shared task list. Tick an item and the bar moves.</span></button></li>
           <li><button type="button" class="chap" data-ch="3"><span class="ch-t">Calendar</span><span class="ch-d">Work days, meetings, deadlines; also as .ics.</span></button></li>
           <li><button type="button" class="chap" data-ch="4"><span class="ch-t">Docs</span><span class="ch-d">Markdown docs in folders, by the team or your AI.</span></button></li>
           <li><button type="button" class="chap" data-ch="5"><span class="ch-t">Board</span><span class="ch-d">Stickies, frames and arrows, shared live.</span></button></li>
-          <li><button type="button" class="chap" data-ch="6"><span class="ch-t">Projects</span><span class="ch-d">Every project, each with its own channels and TODO.</span></button></li>
+          <li><button type="button" class="chap" data-ch="6"><span class="ch-t">Projects</span><span class="ch-d">Every project, each with its own channels and tasks.</span></button></li>
         </ul>
         <p class="chap-count">Chapter <span id="chap-n">2 of 7</span></p>
         <p class="full-demo"><a class="btn btn-small btn-line" href="demo/" target="_blank" rel="noopener">Open the full demo &#8599;<span class="sr-only"> (new tab)</span></a></p>
@@ -197,7 +197,7 @@
           <span class="y-row on"># general</span>
           <span class="y-row"># planting</span>
           <span class="y-row y-new"># seeds</span>
-          <span class="y-row">TODO</span>
+          <span class="y-row">Tasks</span>
         </div>
         <div class="y-main"><span class="y-line w1"></span><span class="y-line w2"></span><span class="y-line w3"></span><span class="y-line w2"></span><span class="y-btn">Send</span></div>
       </div>
@@ -283,7 +283,7 @@
       <h2 id="ai-h">AI is optional.</h2>
       <p>Ask Claude about your project, or connect another AI through MCP.</p>
       <p class="ai-try"><a class="btn btn-small btn-gold" href="demo/?ai=1#/garden" target="_blank" rel="noopener">Try Ask AI in the demo &#8599;<span class="sr-only"> (new tab)</span></a></p>
-      <p class="ai-sent">Ask AI sends your question and what it reads (the project guide, channel and doc names, open TODO items, upcoming events, the open doc) to Claude's service, so it needs Claude Code installed and logged in. <code>--no-ai</code> turns it off.</p>
+      <p class="ai-sent">Ask AI sends your question and what it reads (the project guide, channel and doc names, open tasks, upcoming events, the open doc) to Claude's service, so it needs Claude Code installed and logged in. <code>--no-ai</code> turns it off.</p>
       <details class="ai-more">
         <summary>How AI access works</summary>
         <p><b>Ask AI</b> runs Claude Code on your computer with only Multaqa's own tools: no shell, no general file access, no delete tool. It says what it will do and shows each step.</p>

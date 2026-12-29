@@ -16,7 +16,7 @@
 
   // The seven chapters. sel: the small thing to point at (text: only the text inside it); prep: put the app in the state the chapter expects
   const CH = [
-    { hash: "#/garden/home", sel: () => q("#main .hero .when"), text: true, cap: "Overview: what's next, TODO progress, your open items." },
+    { hash: "#/garden/home", sel: () => q("#main .hero .when"), text: true, cap: "Overview: what's next, task progress, your open items." },
     { hash: "#/garden/c/general", sel: () => q("#main article.msg.reply .meta"), text: true, cap: "Chat: replies sit under their message, with reactions." },
     { hash: "#/garden/todo", prep: () => clickIf("#main .tabs button", /^Open/), sel: () => [...doc().querySelectorAll("#main .task-group")].find(g => /^Decide/.test(g.textContent.trim()))?.querySelector("h2"), text: true,
       cap: "Tasks: grouped items, with who does them." },

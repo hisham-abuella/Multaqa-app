@@ -16,21 +16,22 @@
 <title>Multaqa</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; frame-src 'self' http://127.0.0.1:* https://*.ts.net:*; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <link rel="preload" href="fonts/nunito-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="app.css?v=1b941fee06">
+<link rel="stylesheet" href="app.css?v=71dd2618df">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header id="top">
-  <button id="menu" class="icon-btn" type="button" aria-label="Projects and channels" aria-expanded="false" aria-controls="side">☰</button>
+  <button id="menu" class="icon-btn" type="button" aria-label="Projects and channels" aria-expanded="false" aria-controls="side"></button>
   <a class="brandline" href="#/" title="All projects">Multaqa</a>
   <div class="search" role="search">
-    <input id="q" dir="auto" type="search" placeholder="Search this project" aria-label="Search messages, TODO and docs in this project" autocomplete="off">
+    <input id="q" dir="auto" type="search" placeholder="Search this project" aria-label="Search messages, tasks and docs in this project" autocomplete="off">
     <kbd>⌘K</kbd>
   </div>
   <div class="top-right">
-    <button id="ai-btn" class="ai-btn" type="button" aria-expanded="false" aria-controls="ai" hidden title="Ask AI (⌘J)"><span aria-hidden="true">✦</span> Ask AI</button>
-    <button id="colors" class="icon-btn" type="button" aria-label="Choose colors" aria-haspopup="dialog" title="Colors">🎨</button>
-    <button id="theme" class="icon-btn" type="button" aria-label="Switch between light and dark">◐</button>
+    <button id="ai-btn" class="ai-btn" type="button" aria-expanded="false" aria-controls="ai" hidden title="Ask AI (⌘J)">Ask AI</button>
+    <button id="home-more" type="button" aria-haspopup="dialog">More</button>
+    <button id="colors" class="icon-btn" type="button" aria-label="Choose colors" aria-haspopup="dialog" title="Colors"></button>
+    <button id="theme" class="icon-btn" type="button" aria-label="Switch between light and dark"></button>
   </div>
 </header>
 <div id="disconnected" role="alert" hidden></div>
@@ -56,8 +57,14 @@
   <div id="scrim"></div>
   <main id="main" tabindex="-1"><p class="muted pad">Loading…</p></main>
 </div>
+<nav id="bottom" aria-label="Project" hidden>
+  <a id="overview">Overview</a>
+  <button id="channels" type="button" aria-haspopup="dialog">Channels<span class="badge" hidden></span></button>
+  <a id="tasks">Tasks</a>
+  <button id="more" type="button" aria-haspopup="dialog">More</button>
+</nav>
 <div id="save-warning" role="alert" hidden><span></span><button type="button">Dismiss</button></div>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="app.js?v=47c9194c04"></script>
+<script src="app.js?v=3c8b10bd22"></script>
 </body>
 </html>

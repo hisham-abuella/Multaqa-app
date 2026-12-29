@@ -983,7 +983,7 @@ async function runPass(label, cdp, opts, stack) {
       })()`), "summary direction or list padding incorrect");
     });
 
-    await check(`${label}: Home card facts (unread, open TODO, next up, live site link)`, async () => {
+    await check(`${label}: Home card facts (unread, open tasks, next up, live site link)`, async () => {
       const info = await p.evalJS(`
         (() => {
           const item = [...document.querySelectorAll(".home-item")].find(li => li.textContent.includes("Alpha Project"));
@@ -996,10 +996,21 @@ async function runPass(label, cdp, opts, stack) {
       `);
       assert(info, "Alpha Project card not found");
       assert(Number(info.badge) >= 3, `expected unread badge >= 3, got ${info.badge}`);
-      assert(info.facts["Open TODO"] === "2", `expected Open TODO=2, got ${info.facts["Open TODO"]}`);
+      assert(info.facts["Open tasks"] === "2", `expected Open tasks=2, got ${info.facts["Open tasks"]}`);
       // the all-day event sorts before the 10:00 meeting, so either is a correct "next up" for today
-      assert(/Design sync|sprint day/.test(info.facts["Next up"] || ""), `unexpected Next up: ${info.facts["Next up"]}`);
+      assert(/Design sync|sprint day/.test(info.facts["Next"] || ""), `unexpected Next up: ${info.facts["Next"]}`);
       assert(info.siteHref === "https://alpha.example.test" && info.siteTarget === "_blank" && info.siteRel.includes("noopener"), q(info));
+    });
+
+    await check(`${label}: project cards keep counts and next event side by side`, async () => {
+      const r = await p.evalJS(`(() => {
+        const card = $(".home-card"), rect = s => $(s, card).getBoundingClientRect();
+        return { title: getComputedStyle($(".head h1")).fontSize, section: getComputedStyle($("h2", card)).fontSize,
+          body: getComputedStyle(document.body).fontSize, star: rect(".mark").width, sameRow: rect(".hc-open dt").top === rect(".hc-open dd").top &&
+          rect(".hc-open").top === rect(".hc-next").top && rect(".hc-open").right < rect(".hc-next").left };
+      })()`);
+      assert(r.sameRow && r.star >= 44 && r.star <= 48 && r.section === "17px" &&
+        r.title === (isPhone ? "22px" : "24px") && r.body === (isPhone ? "16px" : "15px"), q(r));
     });
 
     await check(`${label}: Ask AI not available on Home`, async () => {
@@ -1016,7 +1027,7 @@ async function runPass(label, cdp, opts, stack) {
         const open = await p.evalJS(`document.body.classList.contains("nav-open")`);
         await p.evalJS(`document.body.classList.remove("nav-open")`);
         assert(!open, "the nav drawer opened on Home, where the sidebar is hidden");
-        assert(await p.evalJS('!$("#menu").offsetWidth && $(".brandline").offsetWidth > 0'), "empty drawer button still shown");
+        assert(await p.evalJS('!$("#bottom").offsetWidth && !$("#menu").offsetWidth && $(".brandline").offsetWidth > 0'), "empty drawer button still shown");
       });
     }
 
@@ -1039,6 +1050,34 @@ async function runPass(label, cdp, opts, stack) {
       await p.evalJS(`document.querySelector('a.home-card[href="#/alpha/home"]').click()`);
       await waitFor(() => p.evalJS(`location.hash === "#/alpha/home" && document.querySelector("#ws-name")?.textContent === "Alpha Project"`));
       assert(await p.evalJS(`!document.querySelector("#ai-btn").hidden`), "Ask AI button should be visible inside a project");
+    });
+
+    if (isPhone) await check(`${label}: project bar opens channel list and More, restores focus and clears the composer`, async () => {
+      assert(await p.evalJS('$("#bottom").offsetHeight === 56 && $("#overview").matches("[aria-current]") && !$("#colors").offsetWidth && !$("#theme").offsetWidth && +$("#channels .badge").textContent > 0'), "bar, unread count or appearance");
+      await tapSel(p, "#more");
+      await waitFor(() => p.evalJS('!!$(".phone-menu:modal")'));
+      assert(await p.evalJS('["Calendar","Docs","Whiteboards","Files","Links","Appearance","Settings"].every(s => $(".phone-menu").innerText.includes(s))'), "missing menu destinations");
+      const dark = await p.evalJS('document.documentElement.classList.contains("dark")');
+      await tapSel(p, ".phone-menu .theme-toggle");
+      assert(await p.evalJS('document.documentElement.classList.contains("dark")') !== dark, "theme did not change from More");
+      await tapSel(p, ".phone-menu .theme-toggle");
+      await p.pressKey("Escape", "Escape", 27);
+      await waitFor(() => p.evalJS('!$(".phone-menu") && document.activeElement === $("#more")'));
+      await tapSel(p, "#channels");
+      await waitFor(() => p.evalJS('!!$(".phone-menu:modal a[href$=general]")'));
+      assert(await p.evalJS(`(() => {
+        const cls = document.documentElement.classList, wasDark = cls.contains("dark");
+        try {
+          cls.add("dark");
+          applyColors({ side: "#ffffff", action: "#14724c", accent: "#ebb820" });
+          return (${contrast})($(".phone-menu .unread")) >= 4.5 && (${contrast})($("#bottom [aria-current]")) >= 4.5;
+        } finally { cls.toggle("dark", wasDark); applyColors(savedColors()); }
+      })()`), "unread channel or active tab lost contrast with a light sidebar");
+      await tapSel(p, ".phone-menu a[href$=general]");
+      await waitFor(() => p.evalJS('!!$("#composer textarea") && !$(".phone-menu")'));
+      assert(await p.evalJS('$("#composer").getBoundingClientRect().bottom <= $("#bottom").getBoundingClientRect().top + 1'), "composer covered");
+      await tapSel(p, "#tasks");
+      await waitFor(() => p.evalJS('!!$(".task") && $("#tasks").matches("[aria-current]")'));
     });
 
     await check(`${label}: Overview shows the earliest event and opens it`, async () => {
@@ -1224,15 +1263,17 @@ async function runPass(label, cdp, opts, stack) {
     });
 
     await check(`${label}: Colors dialog keeps focus and returns it on Escape`, async () => {
-      await p.evalJS('$("#colors").focus(); $("#colors").click(); $("#theme").focus()');
+      if (isPhone) await p.evalJS('$("#home-more").click(); $(".phone-menu [aria-haspopup]").focus(); $(".phone-menu [aria-haspopup]").click(); $(".phone-menu .dialog-close").focus()');
+      else await p.evalJS('$("#colors").focus(); $("#colors").click(); $("#theme").focus()');
       assert(await p.evalJS('!!document.activeElement.closest(".color-pop:modal")'), "focus escaped Colors");
       assert(await p.evalJS('document.activeElement.matches("h2") && $(".color-pop .dialog-close svg") && getComputedStyle($(".color-pop"), "::backdrop").backgroundColor !== "rgba(0, 0, 0, 0)"'), "Colors backdrop or initial focus missing");
       await p.pressKey("Escape", "Escape", 27);
-      await waitFor(() => p.evalJS('!$(".color-pop") && document.activeElement === $("#colors")'));
+      await waitFor(() => p.evalJS(`!$(".color-pop") && document.activeElement === $("${isPhone ? ".phone-menu [aria-haspopup]" : "#colors"}")`));
+      if (isPhone) await p.pressKey("Escape", "Escape", 27);
     });
 
     await check(`${label}: focus visible indicator`, async () => {
-      await p.evalJS(`document.querySelector("#theme")?.focus()`);
+      await p.evalJS(`document.querySelector("${isPhone ? "#home-more" : "#theme"}").focus()`);
       await p.pressKey("Tab", "Tab", 9);
       await sleep(80);
       const f = await p.evalJS(`
@@ -1460,6 +1501,21 @@ async function runPass(label, cdp, opts, stack) {
       }
     });
 
+    if (isPhone) await check(`${label}: message ellipsis and text taps reveal the same actions`, async () => {
+      assert(await p.evalJS(`[...document.querySelectorAll(".msg")].every(m => {
+        const b = $(".msg-more", m);
+        return b.offsetWidth >= 44 && b.offsetHeight >= 44 && b.querySelector("svg") && b.getAttribute("aria-controls") === $(".actions", m).id;
+      })`), "missing action button");
+      for (const sel of [".msg-more", ".md"]) {
+        await tapSel(p, "#m2 " + sel);
+        await waitFor(() => p.evalJS('$("#m2 .msg-more").getAttribute("aria-expanded") === "true" && getComputedStyle($("#m2 .actions")).opacity === "1"'));
+        await tapSel(p, "#m2 .msg-more");
+        await waitFor(() => p.evalJS('$("#m2 .msg-more").getAttribute("aria-expanded") === "false" && getComputedStyle($("#m2 .actions")).opacity === "0"'));
+      }
+      await p.evalJS('$("#m2 .msg-more").click(); $("#m2 .actions button").focus()');
+      await p.pressKey("Escape", "Escape", 27);
+      assert(await p.evalJS('document.activeElement === $("#m2 .msg-more") && !$("#m2").matches(".tapped")'), "Escape lost focus");
+    });
     const replyTo = async (needle, tok) => {
       const idx = await p.evalJS(`[...document.querySelectorAll(".msg")].findIndex(m => m.innerText.includes(${q(needle)}))`);
       assert(idx >= 0, `no message with ${needle}`);
@@ -1534,15 +1590,36 @@ async function runPass(label, cdp, opts, stack) {
         const state = await p.evalJS(`(() => {
           const cr = document.querySelector("#composer").getBoundingClientRect();
           const s = document.querySelector("#main .scroll");
-          return { innerHeight: window.innerHeight, compTop: Math.round(cr.top), compBottom: Math.round(cr.bottom), dist: Math.round(s.scrollHeight - s.scrollTop - s.clientHeight) };
+          return { bar: $("#bottom").offsetHeight, innerHeight: window.innerHeight, compTop: Math.round(cr.top), compBottom: Math.round(cr.bottom), dist: Math.round(s.scrollHeight - s.scrollTop - s.clientHeight) };
         })()`);
         await p.setViewportHeight(opts.height);
-        assert(state.compTop >= 0 && state.compBottom <= state.innerHeight + 2, `composer clipped: ${q(state)}`);
+        assert(!state.bar && state.compTop >= 0 && state.compBottom <= state.innerHeight + 2, `composer clipped: ${q(state)}`);
         assert(state.dist < 80, `chat not pinned to bottom: ${q(state)}`);
       });
       await p.evalJS(`(() => { const m = [...document.querySelectorAll(".msg")].pop(); m?.classList.add("tapped"); })()`);
       await checkTapTargets(p, `${label} Channel`);
     }
+    await check(`${label}: navigation and formatting use local line icons`, async () => {
+      assert(await p.evalJS(`["#menu","#theme","#colors","#ai-btn","#bottom > *","#nav .item",".fmt button"].every(sel => {
+        const buttons = [...document.querySelectorAll(sel)];
+        return buttons.length && buttons.every(b => {
+          const svg = b.querySelector('svg[viewBox="0 0 24 24"][aria-hidden=true]');
+          return svg && getComputedStyle(svg).stroke === getComputedStyle(svg).color && getComputedStyle(svg).strokeWidth === "1.8px";
+        });
+      })`), "missing or inconsistent icons");
+    });
+    await check(`${label}: Arabic and mixed message blocks stay beside the author`, async () => {
+      assert(await p.evalJS(`(() => {
+        const msg = $(".msg:not(.cont)"), body = $(".md", msg), old = body.innerHTML;
+        try {
+          body.innerHTML = md("العربية ABC 123\\n\\nEnglish مرحبا\\n\\n- بذور ABC\\n- English نص\\n\\n1. الأول");
+          const left = $(".who", msg).getBoundingClientRect().left;
+          return [...body.children].every(e => Math.abs(e.getBoundingClientRect().left - left) < 2 && e.offsetWidth < 230 && e.scrollWidth <= e.clientWidth + 1) &&
+            [...body.querySelectorAll("p, li")].map(e => getComputedStyle(e).direction).join() === "rtl,ltr,rtl,ltr,rtl" &&
+            getComputedStyle($("ol", body)).direction === "rtl";
+        } finally { body.innerHTML = old; }
+      })()`), "detached text or incorrect direction");
+    });
     await check(`${label}: populated channel has one heading and no introduction`, async () => {
       assert(await p.evalJS('!!$(".msg") && !$(".intro") && $(".head h1").innerText === "#general"'), "duplicate introduction");
     });
@@ -1627,6 +1704,18 @@ async function runPass(label, cdp, opts, stack) {
 
     // ===== 4. TODO =====
     await go(p, "#/alpha/todo", `document.querySelectorAll(".task").length >= 2`);
+    await check(`${label}: Arabic tasks sit by their checkbox and keep mixed text direction`, async () => {
+      assert(await p.evalJS(`(() => {
+        const text = $(".task-text span"), old = text.innerHTML, x = $(".task .check").getBoundingClientRect().right;
+        try {
+          return ["شراء بذور ABC", "Buy بذور"].every((s, i) => {
+            text.textContent = s;
+            const r = text.getBoundingClientRect();
+            return r.left > x && r.left - x < 24 && r.width < 200 && getComputedStyle(text).direction === (i ? "ltr" : "rtl");
+          });
+        } finally { text.innerHTML = old; }
+      })()`), "detached task or incorrect direction");
+    });
     if (isPhone) await check(`${label}: 320px TODO checkbox leaves room for text`, async () => {
       await p.setViewportHeight(opts.height, 320);
       try {
@@ -1636,6 +1725,7 @@ async function runPass(label, cdp, opts, stack) {
       } finally { await p.setViewportHeight(opts.height); }
     });
     await check(`${label}: TODO progress sits by the bar and Comment is visible without hover`, async () => {
+      assert(await p.evalJS(`$(".head h1").textContent === "Tasks" && $("#nav .item.on .lbl").textContent === "Tasks" && location.hash.endsWith("/todo")`), "Tasks label or route");
       assert(await p.evalJS(`$(".meter.wide").parentElement.innerText.includes("1 of 3 done") &&
         $(".ccount.zero").innerText === "Comment" && getComputedStyle($(".ccount.zero")).opacity === "1"`), "missing count or Comment");
     });
@@ -1820,7 +1910,7 @@ async function runPass(label, cdp, opts, stack) {
     await check(`${label}: calendar event details card, Escape closes it`, async () => {
       await p.evalJS(`(() => {
         const b = [...document.querySelectorAll(".cal-ev")].find(b => b.innerText.includes("Design sync"));
-        b.focus(); b.click(); $("#theme").focus();
+        b.focus(); b.click(); $(phoneWidth() ? "#more" : "#theme").focus();
       })()`);
       await waitFor(() => p.evalJS(`!!document.activeElement.closest("dialog.cal-sheet:modal .cal-card")`), { msg: "details dialog did not open" });
       assert(await p.evalJS(`document.activeElement.matches("h2") && $(".cal-card .dialog-close svg") &&
@@ -1965,6 +2055,8 @@ async function runPass(label, cdp, opts, stack) {
     await check(`${label}: docs edit, autosave and preview`, async () => {
       await p.setHash("#/alpha/edit/notes/plan.md");
       await waitFor(() => p.evalJS(`!!document.querySelector(".md-src")`), { msg: "doc editor did not load" });
+      assert(await p.evalJS('!$("#bottom").offsetHeight'), "bar in editor");
+      assert(await p.evalJS('$(".tb") && [...document.querySelectorAll(".tb")].every(b => b.getAttribute("aria-label") && b.querySelector("svg"))'), "editor tool missing label or icon");
       await checkChoice(p, ".autosave input");
       if (isPhone) assert(await p.evalJS(`(() => {
         const tools = document.querySelector(".ed-toolbar"), box = tools.getBoundingClientRect();
@@ -2173,6 +2265,15 @@ async function runPass(label, cdp, opts, stack) {
     }
     if (isPhone) await checkTapTargets(p, `${label} Ask AI`);
 
+    await check(`${label}: live Ask AI keeps free text and readable starter questions`, async () => {
+      await p.evalJS('Promise.all($("#ai").getAnimations().map(a => a.finished)).then(() => true)');
+      assert(await p.evalJS(`(() => {
+        const list = $(".ai-chips"), log = $(".ai-log");
+        return $("#ai-in").matches("textarea:enabled") && !$(".demo-presets") && $("#ai .send") && list.children.length &&
+          [...list.children].every(b => b.scrollWidth <= b.clientWidth && (!phoneWidth() || b.offsetHeight >= 44)) &&
+          (!phoneWidth() || (!$("#bottom").offsetHeight && $(".ai-empty").getBoundingClientRect().top - log.getBoundingClientRect().top < 40));
+      })()`), "starter layout or live input");
+    });
     await check(`${label}: Ask AI Latest respects reduced motion`, async () => {
       try {
         for (const [value, expected] of [["reduce", "instant"], ["no-preference", "smooth"]]) {
@@ -2235,6 +2336,7 @@ async function runPass(label, cdp, opts, stack) {
     // ===== 8. Whiteboard =====
     await check(`${label}: whiteboard full screen with Close`, async () => {
       await openBoard(c, "e1");
+      assert(await p.evalJS('!$("#bottom").offsetHeight'), "bar on whiteboard");
       const info = await p.evalJS(`({ full: document.body.classList.contains("board-full"), exit: document.querySelector(".board-exit")?.textContent.trim() })`);
       assert(info.full && info.exit.includes("Close"), q(info));
       if (isPhone) {
@@ -2242,6 +2344,38 @@ async function runPass(label, cdp, opts, stack) {
         assert(small.length === 0, `whiteboard buttons under 40x40: ${small.join(", ")}`);
       }
       await closeBoard(p);
+    });
+
+    if (isPhone) await check(`${label}: narrow board starts at content, fits distant notes and exposes all tools`, async () => {
+      await p.setViewportHeight(640, 320);
+      try {
+        await openBoard(c, "e1");
+        const result = await p.boardEval(`(() => {
+          const rect = s => $(s).getBoundingClientRect();
+          const visible = b => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.width >= 44 && r.height >= 44 && r.bottom <= innerHeight; };
+          const tools = [...document.querySelectorAll("#toolbar button")].filter(b => b.offsetWidth);
+          if (tools.length !== 7 || !tools.every(visible) || ![...document.querySelectorAll("#corner button")].every(visible)) return "clipped controls";
+          for (const group of ["shapes", "extras"]) {
+            $('[popovertarget=' + group + ']').click();
+            if (![...document.querySelectorAll("#" + group + " button")].every(visible)) return group;
+            $("#" + group + " [data-tool]").click();
+            if (!$("#" + group + " .on") || $("#" + group).matches(":popover-open")) return "tool state";
+          }
+          setTool("select");
+          els.set("distant", { ...els.get("e1"), id:"distant", x:2600, y:3400 }); order.push("distant");
+          localStorage.removeItem("wb-view:fresh-test"); restoreView("fresh-test");
+          const first = rect(".el");
+          if (view.z < .85 || view.z > 1 || first.left < 10 || first.right > innerWidth || first.top < rect("#toolbar").bottom || first.bottom > rect("#corner").top) return "first note";
+          fit();
+          const dots = parseFloat(stage.style.backgroundSize);
+          if (dots < 18 || dots > 32 || view.z >= .2 || view.y + 3580 * view.z > rect("#corner").top - 15 || view.y + 140 * view.z < rect("#toolbar").bottom + 15) return "fit";
+          sel.add("e1"); renderOverlay(); updateToolbar();
+          if (![...document.querySelectorAll("#styles button")].every(visible) || rect("#styles").bottom > rect("#corner").top) return "selection";
+          status("live");
+          return parseFloat(getComputedStyle($("#status"), "::before").marginInlineEnd) >= 6 || "status gap";
+        })()`);
+        assert(result === true, String(result));
+      } finally { await closeBoard(p); await p.setViewportHeight(opts.height); }
     });
 
     await check(`${label}: whiteboard status contrast for live and failure`, async () => {

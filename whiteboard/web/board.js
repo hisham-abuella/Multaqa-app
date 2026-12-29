@@ -16,6 +16,7 @@ const DEFFONT = { sticky: 16, rect: 16, ellipse: 16, diamond: 16, text: 20 };
 const BOXY = ['sticky', 'rect', 'ellipse', 'diamond', 'text', 'frame'];
 
 const $ = (s) => document.querySelector(s);
+const compact = matchMedia('(max-width: 760px)');
 const stage = $('#stage'), world = $('#world'), framesL = $('#frames'), elsL = $('#els');
 const svg = $('#lines'), overlay = $('#overlay'), marquee = $('#marquee');
 
@@ -207,7 +208,7 @@ function renderOverlay() {
   if (sel.size === 1) {
     const el = els.get([...sel][0]);
     if (el && BOXY.includes(el.type)) {
-      const b = box(el), hs = (matchMedia('(any-pointer: coarse)').matches ? 40 : 10) / view.z;
+      const b = box(el), hs = (matchMedia('(any-pointer: coarse)').matches ? 44 : 10) / view.z;
       s += `<div class="handle" data-handle="1" style="left:${b.x + b.w + pad - hs / 2}px;top:${b.y + b.h + pad - hs / 2}px;width:${hs}px;height:${hs}px;border-width:${1.5 / view.z}px"></div>`;
     }
   }
@@ -228,35 +229,51 @@ function placeDel() {
   delBtn.hidden = false;
   const one = sel.size === 1 ? els.get([...sel][0]) : null;
   editBtn.hidden = !one || one.type === 'pen';   // text can be edited on one item at a time
-  const w = delBtn.offsetWidth, h = delBtn.offsetHeight, top = 60;
+  const w = delBtn.offsetWidth, h = delBtn.offsetHeight, top = $('#toolbar').getBoundingClientRect().bottom + 4;
+  const bottom = compact.matches ? $('#styles').getBoundingClientRect().top - 4 : innerHeight - 60;
   let left = view.x + x1 * view.z - w, y = view.y + y0 * view.z - h - 10;
-  if (y < top) y = Math.min(innerHeight - h - 60, view.y + y1 * view.z + 10);   // no room above: below it
+  if (y < top) y = view.y + y1 * view.z + 10;   // no room above: below it
   left = Math.max(6, Math.min(innerWidth - w - 6, left));
-  y = Math.max(top, y);
+  y = Math.max(top, Math.min(y, bottom - h));
   delBtn.style.left = left + 'px'; delBtn.style.top = y + 'px';
 }
 
 function applyView() {
   world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`;
-  stage.style.backgroundSize = `${22 * view.z}px ${22 * view.z}px`;
+  const step = 22 * view.z;
+  const spacing = Math.min(32, step * Math.ceil(18 / step));
+  stage.style.backgroundSize = `${spacing}px ${spacing}px`;
   stage.style.backgroundPosition = `${view.x}px ${view.y}px`;
   $('#zlabel').textContent = Math.round(view.z * 100) + '%';
   if (sel.size) placeDel();
 }
 let viewTimer, viewKey;
+function storeView() {
+  if (viewTimer) localStorage.setItem(viewKey, JSON.stringify(view));
+  viewTimer = null;
+}
 function saveView() {
   clearTimeout(viewTimer);
-  if (viewKey) viewTimer = setTimeout(() => localStorage.setItem(viewKey, JSON.stringify(view)), 300);
+  if (viewKey) viewTimer = setTimeout(storeView, 300);
 }
+window.addEventListener('pagehide', storeView);
 function restoreView(name) {
+  clearTimeout(viewTimer); viewTimer = null;
   viewKey = 'wb-view:' + encodeURIComponent(name);
   try {
     const v = JSON.parse(localStorage.getItem(viewKey));
-    if (v && [v.x, v.y, v.z].every(Number.isFinite) && v.z >= 0.1 && v.z <= 4) {
+    if (v && [v.x, v.y, v.z].every(Number.isFinite) && v.z > 0 && v.z <= 4) {
       view = v; applyView(); return;
     }
   } catch (_) {}
-  fit();
+  if (!compact.matches || !order.length) return fit();
+  // Start at a real object, even if the leftmost and topmost objects are far apart.
+  const boxes = order.map(id => els.get(id)).filter(el => BOXY.includes(el.type));
+  const first = boxes.filter(el => el.text).sort((a, b) => a.y - b.y || a.x - b.x)[0] || boxes[0] || els.get(order[0]);
+  const b = box(first), z = Math.max(.85, Math.min(1, (innerWidth - 32) / (b.w || 1)));
+  view = { z, x: 16 - b.x * z, y: $('#toolbar').getBoundingClientRect().bottom + 16 - (b.y - (first.type === 'frame' ? 34 : 0)) * z };
+  applyView();
+  $('#gesture-hint').hidden = !!localStorage.getItem('wb-gestures');
 }
 
 function divOf(id) { return world.querySelector(`.el[data-id="${CSS.escape(id)}"]`); }
@@ -756,7 +773,7 @@ stage.addEventListener('pointermove', (e) => {
   if (!pinch || touches.size < 2) return;
   e.stopImmediatePropagation(); e.preventDefault();
   const now = pinchState();
-  const z = Math.min(4, Math.max(0.1, pinch.z * now.d / pinch.d));
+  const z = Math.min(4, Math.max(Math.min(0.1, pinch.z), pinch.z * now.d / pinch.d));
   const wx = (pinch.mx - pinch.vx) / pinch.z, wy = (pinch.my - pinch.vy) / pinch.z;   // world point under the start midpoint
   view.z = z; view.x = now.mx - wx * z; view.y = now.my - wy * z;
   applyView(); renderOverlay();
@@ -980,7 +997,7 @@ stage.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 function zoomAt(sx, sy, f) {
-  const z = Math.min(4, Math.max(0.1, view.z * f));
+  const z = Math.min(4, Math.max(Math.min(0.1, view.z), view.z * f));
   const wx = (sx - view.x) / view.z, wy = (sy - view.y) / view.z;
   view.z = z; view.x = sx - wx * z; view.y = sy - wy * z;
   applyView(); renderOverlay(); saveView();
@@ -994,9 +1011,14 @@ function fit(ids = order) {
     x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y - top); x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h);
   }
   if (x0 === Infinity) { view = { x: 80, y: 90, z: 1 }; applyView(); return; }
-  const W = innerWidth, H = innerHeight - 70, pad = 60;
-  const z = Math.min(1.5, Math.max(0.1, Math.min((W - 2 * pad) / (x1 - x0 || 1), (H - 2 * pad) / (y1 - y0 || 1))));
-  view = { z, x: (W - (x1 - x0) * z) / 2 - x0 * z, y: 60 + (H - (y1 - y0) * z) / 2 - y0 * z };
+  const phone = compact.matches, W = innerWidth, pad = phone ? 16 : 60;
+  const top = phone ? $('#toolbar').getBoundingClientRect().bottom : 60;
+  if (sel.size) placeDel();
+  const bottom = phone ? $(delBtn.hidden ? '#corner' : '#styles').getBoundingClientRect().top : innerHeight - 10;
+  const H = Math.max(2 * pad + 1, bottom - top);
+  const z = Math.min(1.5, (W - 2 * pad) / (x1 - x0 || 1), (H - 2 * pad) / (y1 - y0 || 1));
+  view = { z, x: (W - (x1 - x0) * z) / 2 - x0 * z, y: top + (H - (y1 - y0) * z) / 2 - y0 * z };
+  $('#gesture-hint').hidden = true;
   applyView(); renderOverlay(); saveView();
 }
 
@@ -1012,6 +1034,7 @@ window.addEventListener('keydown', (e) => {
   if (mod && k === 'd') { e.preventDefault(); duplicate(); return; }
   if (k === 'delete' || k === 'backspace') { if (sel.size) { e.preventDefault(); deleteIds([...sel]); } return; }
   if (k === 'escape') {
+    if ($('.tool-group:popover-open')) return;
     const idle = !sel.size && tool === 'select' && $('#help').hidden;
     sel.clear(); setTool('select'); $('#help').hidden = true;
     if (idle && window.parent !== window) window.parent.postMessage({ type: 'multaqa:escape' }, '*');   // nothing left to dismiss: Multaqa closes the board
@@ -1045,9 +1068,33 @@ function duplicate() {
 }
 
 // ---------- toolbar ----------
+function compactTools() {
+  for (const group of document.querySelectorAll('.tool-group')) group.toggleAttribute('popover', compact.matches);
+  for (const btn of [$('#font'), $('#helpbtn')]) {
+    if (compact.matches) $('#extras').append(btn);
+    else $('#status').before(btn);
+  }
+  placeDel();
+}
+compact.addEventListener('change', compactTools);
+compactTools();
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty('--corner-height', $('#corner').offsetHeight + 'px');
+  placeDel();
+}).observe($('#corner'));
+$('#gesture-hint').onclick = () => {
+  $('#gesture-hint').hidden = true;
+  localStorage.setItem('wb-gestures', '1');
+  stage.focus();
+};
+stage.addEventListener('pointerdown', () => { $('#gesture-hint').hidden = true; });
+
 function updateToolbar() {
   const mark = (b, on) => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); };
   document.querySelectorAll('#toolbar [data-tool]').forEach((b) => mark(b, b.dataset.tool === tool));
+  for (const btn of document.querySelectorAll('#toolbar .compact')) {
+    btn.classList.toggle('on', !!btn.popoverTargetElement?.querySelector('[data-tool].on'));
+  }
   const one = sel.size ? els.get([...sel][sel.size - 1]) : null;
   const shown = one ? (one.color || DEFCOLOR[one.type]) : curColor;
   document.querySelectorAll('#swatches button').forEach((b) => mark(b, b.dataset.color === shown));
@@ -1069,6 +1116,7 @@ function updateToolbar() {
 $('#toolbar').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.tool) setTool(b.dataset.tool);
+  b.closest('.tool-group[popover]')?.hidePopover();
   if (b.dataset.color) {
     curColor = b.dataset.color;
     if (sel.size) updateFields([...sel].map((id) => [id, { color: curColor }]));
@@ -1090,18 +1138,26 @@ $('#seldel').onclick = () => { if (sel.size) deleteIds([...sel]); };
 editBtn.onclick = () => { if (sel.size === 1) startEdit([...sel][0]); };
 $('#undo').onclick = undo;
 $('#redo').onclick = redo;
-$('#font').onclick = () => { document.body.classList.toggle('plain'); localStorage.setItem('wb-plain', document.body.classList.contains('plain') ? '1' : ''); render(); };
-$('#helpbtn').onclick = () => { $('#help').hidden = !$('#help').hidden; };
-$('#helpclose').onclick = () => { $('#help').hidden = true; };
+$('#font').onclick = () => { $('#font').setAttribute('aria-pressed', document.body.classList.toggle('plain')); localStorage.setItem('wb-plain', document.body.classList.contains('plain') ? '1' : ''); render(); };
+$('#helpbtn').onclick = () => {
+  $('#help').hidden = !$('#help').hidden;
+  if (!$('#help').hidden) $('#helpclose').focus({ preventScroll: true });
+};
+$('#helpclose').onclick = () => {
+  $('#help').hidden = true;
+  $(compact.matches ? '[popovertarget="extras"]' : '#helpbtn').focus();
+};
+$('#help').onkeydown = e => { if (e.key === 'Escape') $('#helpclose').click(); };
 
 // ---------- start ----------
 stage.tabIndex = -1;
 if (localStorage.getItem('wb-plain')) document.body.classList.add('plain');
+$('#font').setAttribute('aria-pressed', document.body.classList.contains('plain'));
 applyView();
 setTool('select');
 reload().then((ok) => {
   const item = new URLSearchParams(location.search).get('item');
-  if (ok && els.has(item)) { sel = new Set([item]); fit(sel); }
+  if (ok && els.has(item)) { sel = new Set([item]); fit(sel); updateToolbar(); }
   connect();
 });
 

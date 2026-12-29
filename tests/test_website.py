@@ -203,6 +203,10 @@ class StaticMode(unittest.TestCase):
         mock = block(self.APP, "// ---------- Ask AI in the website demo: prepared answers, no AI ----------", "// ---------- version and")
         for bad in ("fetch(", "/api/", "XMLHttpRequest", "sendBeacon", "localStorage", "innerHTML = it.", "eval("):
             self.assertNotIn(bad, mock)
+        self.assertNotIn('h("textarea"', mock)
+        self.assertNotIn("daiFree", mock)
+        self.assertIn("Sample answers · No AI service is connected", mock)
+        self.assertIn('id: "ai-in"', block(self.APP, "function drawAI() {", "async function aiAttach"))
         # answers are computed from the exported data, not written out
         for word in ("D.todo", "D.calendar", "D.messages", "D.board", "D.docs"):
             self.assertIn(word, mock)
