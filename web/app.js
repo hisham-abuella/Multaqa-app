@@ -2310,7 +2310,9 @@ function hl(text, q, ranges) {
     out += esc(chars.slice(pos, start).join("")) + "<mark>" + esc(chars.slice(Math.max(pos, start), end).join("")) + "</mark>";
     pos = end;
   }
-  return out + esc(chars.slice(pos, hi).join("")) + (chars.length > Math.max(pos, hi) ? "…" : "");
+  out += esc(chars.slice(pos, hi).join("")) + (chars.length > Math.max(pos, hi) ? "…" : "");
+  // A clipped heading or table cell can leave its separator beside the ellipsis.
+  return out.replace(/^… ?[—·] /, "…").replace(/ [—·] ?…$/, "…");
 }
 async function viewSearch(q, all) {
   const current = viewGuard();

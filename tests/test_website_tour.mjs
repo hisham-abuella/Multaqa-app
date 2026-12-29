@@ -147,6 +147,13 @@ async function main() {
       const r = await p.eval(`({ hash: ${FR}.location.hash, cur: document.querySelector('.chap[aria-current=step] .ch-t')?.textContent, n: document.querySelector('#chap-n').textContent })`);
       return (r.hash === "#/garden/home" && r.cur === "Overview" && r.n === "1 of 7") || JSON.stringify(r);
     });
+    await check("demo: Ask AI fits on one line beside search", async () => {
+      return await p.eval(`(() => {
+        const doc = ${FR}.document, button = doc.querySelector("#ai-btn"), label = doc.createRange();
+        label.selectNodeContents(button.lastChild);
+        return label.getClientRects().length === 1 && button.getBoundingClientRect().left >= doc.querySelector("#q").getBoundingClientRect().right;
+      })()`) || "wrapped label or overlap";
+    });
     await check("demo: every write is refused with a read-only notice", async () => {
       const r = await p.eval(`(async () => {
         const w = ${FR}; const out = [];
@@ -165,6 +172,12 @@ async function main() {
     await check("demo: search works on the exported data", async () => {
       await p.eval(`${FR}.location.hash = '#/garden/search/seeds'`);
       return waitFor(() => p.eval(`${FR}.document.querySelectorAll('#main .results li').length > 0`), { timeout: 5000, msg: "no search results" }).then(() => true);
+    });
+    await check("demo: clipped search results omit orphaned heading and table separators", async () => {
+      await p.eval(`${FR}.location.hash = '#/garden/search/beds'`);
+      await waitFor(() => p.eval(`${FR}.document.querySelector('.excerpt mark')?.textContent.toLowerCase() === 'beds'`));
+      const texts = await p.eval(`[...${FR}.document.querySelectorAll('.excerpt')].map(e => e.textContent)`);
+      return texts.some(t => t.startsWith("…Planning")) && texts.some(t => t.includes("Garden plan —") && t.endsWith("basil…")) || JSON.stringify(texts);
     });
     await p.eval(`${FR}.location.hash = '#/garden/home'`);
     await sleep(600);
@@ -486,17 +499,21 @@ async function main() {
         return r.length === 0 || r.join(" ");
       });
       await check(`phone ${w}: one full-demo link, one scrolling chapter row and a preview until Tap to explore`, async () => {
+        await p.eval("document.querySelector('#demo').scrollIntoView({block:'center', behavior:'instant'})");
+        await waitFor(() => p.eval(`${FR}.document.querySelector('#bottom')?.offsetHeight`), { msg: "no preview navigation" });
         const r = await p.eval(`(() => {
           const q = s => document.querySelector(s), c = q("#chapters"), chips = [...c.querySelectorAll(".chap")];
           const f = q("#wbody").getBoundingClientRect(), b = q("#explore").getBoundingClientRect();
+          const nav = q("#demo").contentDocument.querySelector("#bottom").getBoundingClientRect();
           return { f: f.height, vh: innerHeight, scrolls: c.scrollWidth > c.clientWidth, rows: new Set(chips.map(b => b.offsetTop)).size,
+            navGap: q("#demo").getBoundingClientRect().top + nav.top - b.bottom,
             cue: q(".scroll-cue").offsetWidth, pe: getComputedStyle(q("#demo")).pointerEvents, inert: q("#demo").inert,
             title: q(".window-title").textContent, links: document.querySelectorAll('#app a[href="demo/"]').length,
             expandH: q(".window-open").offsetHeight, expandTxt: q(".window-open").textContent.trim(),
             overlay: b.height >= 44 && b.top >= f.top && b.bottom <= f.bottom && q("#explore").textContent === "Tap to explore",
             chipH: Math.min(...chips.map(b => b.offsetHeight)), chipF: getComputedStyle(chips[0]).fontSize };
         })()`);
-        if (!(r.f <= r.vh * .7 && r.scrolls && r.rows === 1 && r.cue && r.overlay && r.inert && r.pe === "none" && r.title === "Read-only demo" &&
+        if (!(r.f <= r.vh * .7 && r.scrolls && r.rows === 1 && r.cue && r.overlay && r.navGap > 0 && r.inert && r.pe === "none" && r.title === "Read-only demo" &&
           r.links === 1 && r.expandH >= 44 && /^Open the full demo ↗/.test(r.expandTxt) && r.chipH >= 44 && r.chipF === "14px")) return JSON.stringify(r);
         await p.eval("document.querySelector('#explore').focus(); document.querySelector('#explore').click()");
         if (!await p.eval("!document.querySelector('#demo').inert && getComputedStyle(document.querySelector('#demo')).pointerEvents === 'auto' && document.activeElement.textContent === 'Done' && document.activeElement.getBoundingClientRect().right <= document.querySelector('.window-open').getBoundingClientRect().left")) return "explore did not enable the app or covered the link";

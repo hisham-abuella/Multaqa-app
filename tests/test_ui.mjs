@@ -1119,6 +1119,21 @@ async function runPass(label, cdp, opts, stack) {
       await go(p, "#/alpha/home", '$(".head h1")?.innerText === "Alpha Project" && !!$(".overview")');
     });
 
+    await check(`${label}: Arabic Overview excerpts stay under the author in both themes`, async () => {
+      await waitFor(() => p.evalJS('!!$(".feed .one")'));
+      assert(await p.evalJS(`(() => {
+        const text = $(".feed .one"), old = text.textContent, cls = document.documentElement.classList, dark = cls.contains("dark");
+        try {
+          text.textContent = "بذور ABC";
+          return [false, true].every(on => {
+            cls.toggle("dark", on);
+            const box = text.getBoundingClientRect(), author = $(".feed-meta b").getBoundingClientRect();
+            return getComputedStyle(text).direction === "rtl" && box.width < 200 && Math.abs(box.left - author.left) < 2;
+          });
+        } finally { text.textContent = old; cls.toggle("dark", dark); }
+      })()`), "detached excerpt or incorrect direction");
+    });
+
     await check(`${label}: partial and total channel failures keep Overview honest and allow retry`, async () => {
       await p.evalJS(`(async () => {
         const real = fetch;
@@ -1190,6 +1205,16 @@ async function runPass(label, cdp, opts, stack) {
     await check(`${label}: excerpts keep whole words and trailing Arabic marks`, async () => {
       const excerpt = await p.evalJS(`hl(plainPreview("# Heading\\n" + "orchard ".repeat(16) + "🌟 إِدَارَةٌ " + "vegetables ".repeat(20)), "اداره")`);
       assert(/^…(orchard )+🌟 <mark>إِدَارَةٌ<\/mark>( vegetables)+…$/.test(excerpt), excerpt);
+    });
+
+    await check(`${label}: clipped excerpts drop only the separators at the cut`, async () => {
+      const [heading, table] = await p.evalJS(`(() => {
+        const text = plainPreview("# Community Garden\\nPlanning the shared garden on Elm Street: beds");
+        const i = text.indexOf("beds");
+        return [hl(text, "beds", [[i, i + 4]]), hl("beds · " + "beans ".repeat(23) + "· tomatoes", "beds", [[0, 4]])];
+      })()`);
+      assert(heading === "…Planning the shared garden on Elm Street: <mark>beds</mark>", heading);
+      assert(table === "<mark>beds</mark> · " + "beans ".repeat(23).trimEnd() + "…", table);
     });
 
     await check(`${label}: clean doc and reply previews keep the query and Arabic highlight`, async () => {
@@ -1821,6 +1846,19 @@ async function runPass(label, cdp, opts, stack) {
       await p.evalJS(`(() => { const row = document.getElementById(${q(todoId)}); row.querySelector(".addc input").value = ${q(commentTxt)}; [...row.querySelectorAll(".addc button")].find(b => b.textContent.trim() === "Comment").click(); })()`);
       await waitMainContains(p, commentTxt);
       assert(await p.evalJS(`$("#${todoId} .addc input").value === ""`), "posted text came back");
+    });
+
+    if (isPhone) await check(`${label}: comment field has its own row at 390 and 320px`, async () => {
+      try {
+        for (const width of [opts.width, 320]) {
+          await p.setViewportHeight(opts.height, width);
+          assert(await p.evalJS(`(() => {
+            const row = $("#${todoId} .addc"), field = $("input", row).getBoundingClientRect();
+            return field.width === row.getBoundingClientRect().width && field.height >= 44 && field.right <= innerWidth &&
+              [...row.querySelectorAll("button")].every(b => b.getBoundingClientRect().top >= field.bottom);
+          })()`), "cramped comment field at " + width);
+        }
+      } finally { await p.setViewportHeight(opts.height); }
     });
 
     await check(`${label}: comment drafts stay with the task when a thread closes`, async () => {

@@ -338,6 +338,9 @@ class WebsitePage(unittest.TestCase):
         self.assertNotRegex(self.PAGE, r"(?i)<style\b")
         self.assertIn("default-src 'self'", self.PAGE)
 
+    def test_ai_disclosure_keeps_flag_together(self):
+        self.assertIn('<code class="nw">--no-ai</code>', block(self.PAGE, 'class="ai-sent"', '</p>'))
+
     def test_commands_are_the_readmes(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         blocks = re.findall(r"<pre><code>(.*?)</code></pre>", self.PAGE, re.S)
