@@ -648,7 +648,11 @@ alpha.add_event({"title": "Overlap review", "start": today, "time": "10:30", "du
 alpha.add_event({"title": "All-day sprint day", "start": today, "who": "Team"})
 alpha.add_event({"title": "Milestone: Beta launch", "start": tomorrow, "who": "Team"})
 
+beta.add_event({"title": "Team walk", "start": tomorrow, "time": "16:00", "who": "Dana", "where": "Elm Street"})
+beta.add_event({"title": "Milestone: Finish", "start": tomorrow, "time": "18:00"})
+
 alpha.save_doc("notes/plan.md", "# Alpha Plan\\n\\nInitial plan text with SHARED_SEARCH_TOKEN.\\n")
+alpha.save_doc("beds.md", "# Garden plan\\n\\n| Bed | Crop |\\n| :--- | ---: |\\n| 🌟 إِدَارَة | Beans |\\n")
 alpha.save_doc("notes/conflict.md", "# Conflict doc\\n\\nOriginal text.\\n")
 alpha.links_file.write_text(json.dumps([
     {"title": "Alpha live site", "url": "https://alpha.example.test", "site": True},
@@ -772,6 +776,14 @@ function contrast(el) {
 }
 
 // ---------- phone tap targets and accessible names ----------
+async function checkChoice(p, selector) {
+  assert(await p.evalJS(`(() => {
+    const el = document.querySelector(${q(selector)}), mark = getComputedStyle(el, "::before");
+    return el.offsetWidth >= 44 && el.offsetHeight >= 44 && mark.width === "22px" && mark.height === "22px" &&
+      getComputedStyle(el).accentColor !== "auto";
+  })()`), selector + " should have a small mark in a full tap target");
+}
+
 async function checkTapTargets(p, label) {
   await check(`${label}: no horizontal overflow on phone`, async () => {
     const m = await p.evalJS(`({ sw: document.documentElement.scrollWidth, iw: window.innerWidth })`);
@@ -1029,6 +1041,58 @@ async function runPass(label, cdp, opts, stack) {
       assert(await p.evalJS(`!document.querySelector("#ai-btn").hidden`), "Ask AI button should be visible inside a project");
     });
 
+    await check(`${label}: Overview shows the earliest event and opens it`, async () => {
+      await go(p, "#/beta/home", '$(".event-link")?.innerText.includes("Team walk")');
+      await waitFor(() => p.evalJS('!!$(".feed-meta time")'));
+      const next = await p.evalJS('$(".event-link").innerText');
+      assert(/4:00|16:00/.test(next) && next.includes("Dana") && next.includes("Elm Street"), next);
+      assert(await p.evalJS(`$(".p-decide").children.length === 1 && $(".feed-meta time").innerText.length < 15`), "sparse sections or timestamp");
+      if (!isPhone) {
+        assert(await p.evalJS('$(".p-feed").offsetLeft > $(".summary").offsetLeft'), "wide columns missing");
+        await p.evalJS('$("#ai-btn").click()');
+        await waitFor(() => p.evalJS('$(".p-feed").offsetLeft === $(".summary").offsetLeft'));
+        await p.evalJS('$("#ai-btn").click()');
+      }
+      await p.evalJS('$(".event-link").click()');
+      await waitFor(() => p.evalJS('$(".cal-sheet:modal")?.innerText.includes("Team walk")'));
+      await p.pressKey("Escape", "Escape", 27);
+      await go(p, "#/alpha/home", '$(".head h1")?.innerText === "Alpha Project" && !!$(".overview")');
+    });
+
+    await check(`${label}: partial and total channel failures keep Overview honest and allow retry`, async () => {
+      await p.evalJS(`(async () => {
+        const real = fetch;
+        try {
+          window.fetch = (u, o) => String(u).includes("/api/channel/claude-log") ? Promise.reject(new Error("offline")) : real(u, o);
+          await render();
+          window.partialFeed = !!$(".feed li") && !!$(".p-feed [role=alert]");
+          window.fetch = (u, o) => String(u).includes("/api/channel/") ? Promise.reject(new Error("offline")) : real(u, o);
+          await render();
+        } finally { window.fetch = real; }
+      })()`);
+      assert(await p.evalJS('window.partialFeed && !!$(".hero") && !!$(".p-feed [role=alert]") && !$(".p-feed").innerText.includes("No messages")'), "failed channels shown as empty");
+      await p.evalJS('$(".p-feed button").click()');
+      await waitFor(() => p.evalJS('!!$(".feed li") && !$(".p-feed [role=alert]")'));
+    });
+    await check(`${label}: page failure offers Retry, distinct from an empty Done filter`, async () => {
+      await p.evalJS(`(() => {
+        const real = fetch;
+        window.fetch = (u, o) => {
+          if (!String(u).startsWith("/api/todo")) return real(u, o);
+          window.fetch = real;
+          return Promise.reject(new Error("TODO offline"));
+        };
+      })()`);
+      await go(p, "#/beta/todo", '$(".load-error")?.innerText.includes("TODO offline")');
+      await p.evalJS('$(".load-error button").click()');
+      await waitFor(() => p.evalJS('!!$(".todo-head")'));
+      await p.evalJS('$(".tabs button:nth-child(3)").click()');
+      await waitFor(() => p.evalJS('$(".empty-art")?.innerText.includes("No completed tasks")'));
+      await p.evalJS('$(".tabs button").click()');
+      await waitFor(() => p.evalJS('$(".empty-art")?.innerText.includes("Add the first")'));
+      await go(p, "#/alpha/home", '!!$(".feed li")');
+    });
+
     await check(`${label}: search one project stays inside it`, async () => {
       await p.evalJS(`(() => { const q = document.querySelector("#q"); q.value = "BETA_ONLY_TOKEN"; q.focus(); })()`);
       await p.pressKey("Enter", "Enter", 13);
@@ -1063,6 +1127,24 @@ async function runPass(label, cdp, opts, stack) {
       await p.evalJS("render()");
     });
 
+    await check(`${label}: clean doc and reply previews keep the query and Arabic highlight`, async () => {
+      assert(await p.evalJS(`(() => {
+        const old = STATIC, text = "Re: 2026-12-25 20:00 - Amira Ali #2\\n\\n# Beds\\n| --- | --- |\\n| Beans | 🌟 إِدَارَة |";
+        try {
+          STATIC = {p:{alpha:{state:{}, messages:{general:[{by:"Sam", text}]}, todo:[], calendar:[], docs:{}}}};
+          const hit = staticSearch("اداره", 1, true)[0];
+          return plainPreview(text) === "Beds Beans · 🌟 إِدَارَة" &&
+            hl(plainPreview(hit.snippet), "اداره").includes("Sam: Beds Beans · 🌟 <mark>إِدَارَة</mark>");
+        } finally { STATIC = old; }
+      })()`), "read-only preview or Arabic marks");
+      await go(p, "#/search-all/" + encodeURIComponent("اداره"), '!!$(".results a[href*=beds]")');
+      assert(await p.evalJS(`$("#q").value === "اداره" && $(".r-meta").innerText.includes("Garden plan") &&
+        $(".results mark").innerText === "إِدَارَة" && !/[#|]|---/.test($(".excerpt").innerText)`), "title, query or cleaned highlight");
+      await go(p, "#/alpha/search/Initial%20reply", '!!$(".results a[href*=general]")');
+      assert(await p.evalJS(`$("#q").value === "Initial reply" && !$(".excerpt").innerText.includes("Re:") &&
+        $(".excerpt mark").innerText === "Initial"`), "reply metadata leaked or shifted match");
+    });
+
     await check(`${label}: search links reveal the message, completed task, event and board item`, async () => {
       for (const [query, target] of [
         ["ALPHA_ONLY_TOKEN", '$(".msg.hit")?.innerText.includes("Welcome to Alpha")'],
@@ -1092,6 +1174,34 @@ async function runPass(label, cdp, opts, stack) {
       assert(await p.evalJS(`document.documentElement.classList.contains("dark")`) === startDark, "toggle back failed");
     });
 
+    await check(`${label}: dark presets and custom actions, accents and ticks stay legible`, async () => {
+      const failed = await p.evalJS(`(() => {
+        const root = document.documentElement, wasDark = root.classList.contains("dark"), failed = [];
+        const get = k => getComputedStyle(root).getPropertyValue("--" + k).trim();
+        const ratio = (a, b) => (Math.max(lum(a), lum(b)) + .05) / (Math.min(lum(a), lum(b)) + .05);
+        const tick = h("input", { type: "checkbox", checked: true });
+        document.body.append(tick);
+        try {
+          if (!wasDark) $("#theme").click();
+          for (const c of [...PRESETS, {name:"Custom", side:"#eeeeee", action:"#111111", accent:"#111111"}]) {
+            applyColors(c);
+            if (ratio(get("emerald"), get("paper")) < 4.5 || ratio(get("goldtext"), get("gold-soft")) < 4.5 ||
+                ratio(get("on-action"), get("emerald")) < 4.5 ||
+                getComputedStyle(tick, "::after").borderRightColor === getComputedStyle(tick, "::before").backgroundColor)
+              failed.push(c.name);
+          }
+          localStorage.setItem("multaqa-colors", JSON.stringify(PRESETS[0]));
+          $("#theme").click(); $("#theme").click();
+          if (get("emerald") !== "#6cc497" || get("goldtext") !== "#e9b949") failed.push("theme switch");
+        } finally {
+          tick.remove(); localStorage.removeItem("multaqa-colors"); applyColors(null);
+          if (!wasDark) $("#theme").click();
+        }
+        return failed;
+      })()`);
+      assert(!failed.length, q(failed));
+    });
+
     await check(`${label}: old browser storage names move to the new ones on load, keeping theme, name and colours`, async () => {
       const old = LEGACY_PREFIX, oldPreset = LEGACY_THEME;   // synthetic names injected into the test copy of app.js
       await p.evalJS(`(() => {
@@ -1116,6 +1226,7 @@ async function runPass(label, cdp, opts, stack) {
     await check(`${label}: Colors dialog keeps focus and returns it on Escape`, async () => {
       await p.evalJS('$("#colors").focus(); $("#colors").click(); $("#theme").focus()');
       assert(await p.evalJS('!!document.activeElement.closest(".color-pop:modal")'), "focus escaped Colors");
+      assert(await p.evalJS('document.activeElement.matches("h2") && $(".color-pop .dialog-close svg") && getComputedStyle($(".color-pop"), "::backdrop").backgroundColor !== "rgba(0, 0, 0, 0)"'), "Colors backdrop or initial focus missing");
       await p.pressKey("Escape", "Escape", 27);
       await waitFor(() => p.evalJS('!$(".color-pop") && document.activeElement === $("#colors")'));
     });
@@ -1234,6 +1345,31 @@ async function runPass(label, cdp, opts, stack) {
         t.click();
         return visible && !t.matches(".show") && style.pointerEvents === "none";
       })()`), "toast hidden behind drawer or intercepting taps after dismissal");
+    });
+
+    await check(`${label}: local sync and update status are accurate`, async () => {
+      if (isPhone) {
+        await tapSel(p, "#menu");
+        await waitFor(() => p.evalJS('$("#side").getBoundingClientRect().left >= 0 && getComputedStyle($("#side")).visibility === "visible"'));
+      }
+      try {
+        assert(await p.evalJS(`$("#sync").innerText === "Sync spaces" && $("#gitline").innerText.includes("Local only") &&
+          !!$("#gitline a[href='#/spaces']")`), "local storage unclear");
+      } finally { if (isPhone) await p.evalJS("setNav(false)"); }
+      const ok = await p.evalJS(`(async () => {
+        const real = fetch;
+        try {
+          for (const n of [0, 2]) {
+            window.fetch = (u, o) => String(u).includes("/api/about") ?
+              Promise.resolve(Response.json({date:"", commit:"", can_update:true, app_updates:n})) : real(u, o);
+            await drawAbout();
+            if ($("#about span").textContent !== "Multaqa" || $(".update").classList.contains("has") !== !!n ||
+                (parseInt(getComputedStyle($(".update")).borderWidth) > 0) !== !!n) return false;
+          }
+          return true;
+        } finally { window.fetch = real; await drawAbout(); }
+      })()`);
+      assert(ok, "version or update emphasis");
     });
 
     await check(`${label}: failed Sync keeps details even without error words`, async () => {
@@ -1407,7 +1543,17 @@ async function runPass(label, cdp, opts, stack) {
       await p.evalJS(`(() => { const m = [...document.querySelectorAll(".msg")].pop(); m?.classList.add("tapped"); })()`);
       await checkTapTargets(p, `${label} Channel`);
     }
+    await check(`${label}: populated channel has one heading and no introduction`, async () => {
+      assert(await p.evalJS('!!$(".msg") && !$(".intro") && $(".head h1").innerText === "#general"'), "duplicate introduction");
+    });
     await checkNames(p, `${label} Channel`);
+
+    await check(`${label}: Files opens from the sidebar even before uploading`, async () => {
+      assert(await p.evalJS(`$("#nav a[href='#/alpha/files']").textContent.includes("Files (0)")`), "empty Files link missing");
+      await p.evalJS(`$("#nav a[href='#/alpha/files']").click()`);
+      await waitFor(() => p.evalJS('$("#main").innerText.includes("No files yet") && $(".head button")?.innerText === "Upload file"'));
+      await go(p, "#/alpha/c/general", '!!$("#composer")');
+    });
 
     // ===== 3. Files: drop a file in the message box, view it =====
     let uploaded = "";
@@ -1488,6 +1634,10 @@ async function runPass(label, cdp, opts, stack) {
           row.querySelector(".check").getBoundingClientRect().right < row.querySelector(".task-text").getBoundingClientRect().left)`),
           "checkbox overlaps task text");
       } finally { await p.setViewportHeight(opts.height); }
+    });
+    await check(`${label}: TODO progress sits by the bar and Comment is visible without hover`, async () => {
+      assert(await p.evalJS(`$(".meter.wide").parentElement.innerText.includes("1 of 3 done") &&
+        $(".ccount.zero").innerText === "Comment" && getComputedStyle($(".ccount.zero")).opacity === "1"`), "missing count or Comment");
     });
     const todoTitle = `UI_TODO_${stamp}`;
     let todoId = "";
@@ -1603,12 +1753,34 @@ async function runPass(label, cdp, opts, stack) {
       assert(counts.Open === String(t.filter((x) => !x.done).length) && counts.All === String(t.length) && counts.Done === String(t.filter((x) => x.done).length), q(counts));
     });
 
+    await check(`${label}: TODO checkbox size`, () => checkChoice(p, ".task .check"));
     if (isPhone) await checkTapTargets(p, `${label} TODO`);
     await checkNames(p, `${label} TODO`);
 
     // ===== 5. Calendar =====
     await go(p, "#/alpha/cal", `!!document.querySelector(".cal-month")`);
 
+    if (isPhone) await check(`${label}: compact calendar header keeps month and arrows together`, async () => {
+      assert(await p.evalJS(`$(".head h1").getBoundingClientRect().top >= $("#top").getBoundingClientRect().bottom + 6 &&
+        $(".cal-title").getBoundingClientRect().top < $(".cal-nav").getBoundingClientRect().bottom &&
+        $(".cal-title").getBoundingClientRect().bottom > $(".cal-nav").getBoundingClientRect().top &&
+        $(".cal-grid").getBoundingClientRect().top <= 230 && $(".cal-bar .seg").getBoundingClientRect().right <= $(".cal-new").getBoundingClientRect().left`), "calendar header stacked or crowded");
+    });
+    await check(`${label}: calendar fits four, five and six Monday-first weeks`, async () => {
+      const sizes = await p.evalJS(`(async () => {
+        const saved = {...CAL}, counts = [];
+        try {
+          for (const start of ["2021-02-01","2026-12-01","2026-03-01"]) {
+            CAL.pick = CAL.at = start;
+            await render();
+            counts.push(document.querySelectorAll(".cal-cell").length);
+          }
+        } finally { Object.assign(CAL, saved); await render(); }
+        return counts;
+      })()`);
+      assert(sizes.join() === "28,35,42", q(sizes));
+      assert(await p.evalJS(`getComputedStyle($(".cal-ev .n")).whiteSpace !== "nowrap"`), "event title cannot wrap");
+    });
     await check(`${label}: calendar arrows move focus and Enter and Space select a day`, async () => {
       await p.evalJS('$(".cal-cell.today").focus()');
       for (const [key, code, vk] of [["ArrowRight", "ArrowRight", 39], ["Enter", "Enter", 13],
@@ -1651,6 +1823,8 @@ async function runPass(label, cdp, opts, stack) {
         b.focus(); b.click(); $("#theme").focus();
       })()`);
       await waitFor(() => p.evalJS(`!!document.activeElement.closest("dialog.cal-sheet:modal .cal-card")`), { msg: "details dialog did not open" });
+      assert(await p.evalJS(`document.activeElement.matches("h2") && $(".cal-card .dialog-close svg") &&
+        $(".cal-card .dialog-close").offsetWidth >= 44 && getComputedStyle($(".cal-card .dialog-close")).color === getComputedStyle($(".cal-card")).color`), "close button or initial focus");
       assert((await p.evalJS(`document.querySelector(".cal-card").innerText`)).includes("Alice"), "organiser missing in details");
       await p.pressKey("Escape", "Escape", 27);
       await waitFor(() => p.evalJS(`!$(".cal-sheet").open && document.activeElement.matches(".cal-ev") && document.activeElement.innerText.includes("Design sync")`), { msg: "Escape did not close the details" });
@@ -1781,13 +1955,35 @@ async function runPass(label, cdp, opts, stack) {
     // ===== 6. Docs =====
     await go(p, "#/alpha/doc/notes/plan.md", `document.querySelector("#main")?.innerText.includes("Alpha Plan")`);
 
+    await check(`${label}: document path and move action open from the compact header`, async () => {
+      assert(await p.evalJS(`$(".head").offsetHeight <= 62 && !$("#doc-options").offsetWidth`), "doc header too tall");
+      await p.evalJS(`$("[popovertarget=doc-options]").click()`);
+      assert(await p.evalJS(`$("#doc-options").innerText.includes("docs/notes/plan.md") && $("#doc-options button").offsetWidth > 0`), "missing path or move");
+      await p.pressKey("Escape", "Escape", 27);
+      await waitFor(() => p.evalJS(`!$("#doc-options").offsetWidth`));
+    });
     await check(`${label}: docs edit, autosave and preview`, async () => {
       await p.setHash("#/alpha/edit/notes/plan.md");
       await waitFor(() => p.evalJS(`!!document.querySelector(".md-src")`), { msg: "doc editor did not load" });
+      await checkChoice(p, ".autosave input");
+      if (isPhone) assert(await p.evalJS(`(() => {
+        const tools = document.querySelector(".ed-toolbar"), box = tools.getBoundingClientRect();
+        const save = document.querySelector(".autosave").getBoundingClientRect();
+        const mode = document.querySelector(".ed-bar .seg").getBoundingClientRect();
+        return box.width >= innerWidth - 32 && box.top >= mode.bottom && save.top < mode.bottom &&
+          tools.scrollWidth > box.width && getComputedStyle(tools).maskImage !== "none" &&
+          [...tools.querySelectorAll("button")].every(b => b.offsetWidth >= 44 && b.offsetHeight >= 44);
+      })()`), "formatting needs a full scrollable row below autosave and view controls");
+      if (isPhone) {
+        assert(await p.evalJS('getComputedStyle($(".ed-bar"), "::after").content !== "none"'), "missing scroll cue");
+        await p.evalJS('$(".ed-toolbar").scrollLeft = $(".ed-toolbar").scrollWidth');
+        await waitFor(() => p.evalJS('getComputedStyle($(".ed-bar"), "::after").content === "none" && $(".tb:last-child").getBoundingClientRect().right <= innerWidth - 24'));
+      }
       const marker = `AUTOSAVE_${stamp}`;
       await p.evalJS(`(() => { const ta = document.querySelector(".md-src"); ta.value = "# Alpha Plan\\n\\nUpdated with **${marker}**.\\n"; ta.dispatchEvent(new Event("input")); })()`);
       await p.evalJS(`document.querySelector('.seg button[data-m="preview"]').click()`);
       await waitFor(() => p.evalJS(`document.querySelector(".ed-grid.preview") && document.querySelector(".md-preview b")?.textContent === ${q(marker)}`), { msg: "preview did not render the bold text" });
+      if (isPhone) assert(await p.evalJS(`!document.querySelector(".ed-toolbar").offsetHeight`), "preview still shows formatting");
       await waitFor(() => p.evalJS(`/^Saved\\b/.test(document.querySelector(".ed-status")?.textContent || "")`), { timeout: 8000, msg: "autosave did not finish" });
       const saved = (await getJson(appBase, "/api/doc?p=alpha&path=notes/plan.md")).json;
       assert(saved.text.includes(marker), "autosaved text is not on the server");
@@ -2393,6 +2589,7 @@ async function runPass(label, cdp, opts, stack) {
     // ===== 9. Spaces: the Spaces page and the New project picker =====
     await check(`${label}: Spaces page lists both spaces and says where they live`, async () => {
       await go(p, "#/spaces", `document.querySelectorAll(".space-row").length >= 2`);
+      await checkChoice(p, ".radio input");
       const rows = await p.evalJS(`[...document.querySelectorAll(".space-row")].map(r => r.innerText)`);
       assert(rows.length === 2, `rows: ${rows.length}`);
       assert(rows[0].includes("Team") && rows[0].includes("alpha") && rows[0].includes("beta"), rows[0]);
@@ -2429,6 +2626,16 @@ async function runPass(label, cdp, opts, stack) {
 
     await check(`${label}: New project asks which space and files it there`, async () => {
       await go(p, "#/new-project", `document.querySelector("select[name=space]")?.options.length === 3 && !document.querySelector(".form-actions .btn.primary").disabled`);
+      assert(await p.evalJS(`(() => {
+        const f = $(".project-form"), name = f.elements.name, id = f.elements.slug;
+        if ($(".proj.on:not(.home)") || $("#side").offsetWidth || !id.closest("details:not([open])")) return false;
+        const count = n => {
+          name.value = "A".repeat(n); name.dispatchEvent(new Event("input"));
+          return name.closest("label").querySelector(".text-limit");
+        };
+        return count(48).hidden && !count(55).hidden && count(61).classList.contains("over") && !name.validity.valid &&
+          count(10).hidden && name.validity.valid;
+      })()`), "project context, optional ID or counter threshold");
       assert(await p.evalJS(`!document.querySelector("label.space-pick").hidden`), "the space picker should show with 3 spaces");
       await p.evalJS(`(() => {
         const f = document.querySelector("form.form-card");
@@ -2443,6 +2650,8 @@ async function runPass(label, cdp, opts, stack) {
       await waitFor(() => p.evalJS(`location.hash === "#/gamma-plan/home"`), { msg: "did not open the new project" });
       const pr = (await getJson(appBase, "/api/projects")).json.find((x) => x.slug === "gamma-plan");
       assert(pr && pr.space === scratchId && pr.local_only === true, `project: ${q(pr)}`);
+      await go(p, "#/gamma-plan/c/general", '!!$(".intro")');
+      assert(await p.evalJS('$(".intro").innerText.includes("Start the conversation") && !$(".intro").innerText.includes("#general")'), "empty channel prompt");
       await go(p, "#/", `document.querySelectorAll(".space-sec").length === 3`);
       assert(await p.evalJS(`[...document.querySelectorAll(".space-sec")].find(s => s.getAttribute("aria-label") === "Scratch Space")?.innerText.includes("Gamma Plan")`), "Gamma Plan is not under Scratch Space");
     });
@@ -2498,11 +2707,16 @@ async function runEmptyPass(cdp, stack) {
     });
     await check("empty: the first project is made from that page, with the name typed there", async () => {
       await p.evalJS(`(() => { const f = document.querySelector("form.first-project");
+        if (!f.slug.closest("details:not([open])")) throw new Error("first project ID must be optional");
         f.who.value = "Amira"; f.name.value = "Community Garden"; f.slug.value = "garden"; f.requestSubmit(); })()`);
       await waitFor(() => p.evalJS(`location.hash.startsWith("#/garden")`), { msg: "first project was not opened" });
       await waitFor(() => p.evalJS(`document.querySelector("#main .head h1")?.textContent.includes("Community Garden")`), { msg: "project page missing" });
       const st = await p.evalJS(`({ me: localStorage.getItem("multaqa-me"), proj: localStorage.getItem("multaqa-project"), field: document.querySelector("#me").value })`);
       assert(st.me === "Amira" && st.proj === "garden" && st.field === "Amira", q(st));
+      assert(await p.evalJS(`(() => {
+        const name = $(".proj.on .proj-name");
+        return name.innerText === "Community Garden" && name.offsetHeight > 20 && name.scrollHeight <= name.offsetHeight + 1;
+      })()`), "rail clipped Community Garden");
       const r = await getJson(stack.appBase, "/api/projects");
       assert(r.json.length === 1 && r.json[0].slug === "garden", q(r));
     });

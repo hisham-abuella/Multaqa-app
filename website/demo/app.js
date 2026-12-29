@@ -60,7 +60,8 @@ function changedOnly(form, item) {
 function countText(input, limit) {
   if (!input.dir) input.dir = "auto";
   const update = () => {
-    const box = input.closest("form, .addc, .box, .ai-box, .ws");
+    const field = input.closest(".project-form label");
+    const box = field || input.closest("form, .addc, .box, .ai-box, .ws");
     if (!box) return;
     let hint = $(".text-limit", box);
     if (!hint) { hint = h("small", { class: "text-limit", dir: "ltr" }); box.append(hint); }
@@ -69,7 +70,8 @@ function countText(input, limit) {
     input.setCustomValidity(n > limit ? `Use up to ${limit} characters.` : "");
     hint.classList.toggle("over", n > limit);
     const label = input.id === "me" ? "Name" : input.labels?.[0]?.firstChild?.textContent || input.getAttribute("aria-label") || input.name;
-    hint.textContent = `${label} · ${n}/${limit}` +
+    hint.hidden = !!field && n < limit * .9;
+    hint.textContent = (field ? "" : `${label} · `) + `${n}/${limit}` +
       (n > limit ? " · Shorten this text" : "");
   };
   input.addEventListener("focus", update);
@@ -183,7 +185,15 @@ function daysSince(built, today) {
 
 // <search>
 // Local search over the exported data: messages, TODO, docs, calendar and the whiteboards' text (Arabic marks ignored).
-const foldText = s => String(s || "").normalize("NFKD").replace(/[\u064B-\u065F\u0670\u0640\u06D6-\u06ED]/g, "").replace(/ى/g, "ي").replace(/ة/g, "ه").toLowerCase();
+const replyHeader = /^Re: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) - (.+?)(?: #\d+)?\n+/;
+function plainPreview(text) {
+  return text.replace(replyHeader, "").split(/\r?\n/).map(line => {
+    line = line.trim().replace(/^(…?)(?:#{1,6}\s+|>\s*)/, "$1").replace(/\s+#+$/, "");
+    if (line.includes("|") && /^…?[|:\s-]+$/.test(line)) return "";
+    return line.replace(/^\||\|$/g, "").replace(/\s*\|\s*/g, " · ");
+  }).join(" ").replace(/[*`]/g, "").replace(/\s+/g, " ").trim();
+}
+const foldText = s => String(s || "").normalize("NFKD").replace(/[\u064B-\u065F\u0670\u0640\u06D6-\u06ED]/g, "").replace(/ٱ/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").toLowerCase();
 function staticSearch(query, limit, all) {
   const words = foldText(query).split(/\s+/).filter(Boolean);
   if (!words.length) return [];
@@ -193,12 +203,22 @@ function staticSearch(query, limit, all) {
     const look = (kind, where, text, at = "", extra = {}) => {
       const t = foldText(text);
       if (!words.every(w => t.includes(w))) return;
-      const lo = Math.max(0, t.indexOf(words[0]) - 90);
-      hits.push({ kind, where, at, project: slug, snippet: (lo ? "…" : "") + String(text).slice(lo, lo + 260).replace(/\s+/g, " "), ...extra });
+      let index = t.indexOf(words[0]);
+      if (t.length !== text.length) {
+        let offset = 0, folded = 0;
+        for (const ch of text) {
+          folded += foldText(ch).length;
+          if (folded > index) break;
+          offset += ch.length;
+        }
+        index = offset;
+      }
+      const lo = Math.max(0, index - 90);
+      hits.push({ kind, where, at, project: slug, snippet: (lo ? "…" : "") + text.slice(lo, lo + 260), ...extra });
     };
-    for (const [ch, msgs] of Object.entries(D.messages)) for (const m of msgs) look("message", `#${ch} key ${m.key}`, `${m.by}: ${m.text}`, m.at, { id: m.id, channel: ch });
+    for (const [ch, msgs] of Object.entries(D.messages)) for (const m of msgs) look("message", `#${ch} key ${m.key}`, `${m.by}:\n${m.text.replace(replyHeader, "")}`, m.at, { id: m.id, channel: ch });
     for (const t of D.todo) look("todo", t.id, [t.text, t.who, t.group, ...(t.comments || []).map(c => c.text)].join(" "));
-    for (const [path, d] of Object.entries(D.docs)) look("doc", path, d.text);
+    for (const [path, d] of Object.entries(D.docs)) look("doc", path, d.text, "", { title: D.state.docs?.find(x => x.path === path)?.title || path });
     for (const e of D.calendar) look("event", e.id, [e.title, e.who, e.where, e.notes].join(" "), e.start);
     let board = D.state.boards?.[0]?.name || slug;
     for (const line of String(D.board || "").split("\n")) {
@@ -397,22 +417,44 @@ function drawNav() {
     }
     if (!S.docs.length) nav.append(h("div", { class: "empty" }, "No docs yet"));
   }
-  if (sec("files", "Files", LIVE ? h("button", { class: "plus write", title: "Upload a file", "aria-label": "Upload a file", onclick: () => pickFiles(null) }, "+") : null)) {
-    for (const f of (S.files || []).slice(0, 12)) nav.append(item("file/" + f.name, { image: "▣", pdf: "▥", html: "◫", md: "▤", text: "▤" }[f.kind] || "▤", f.name.replace(/^\d{8}-\d{4}-/, ""), { title: f.name }));
-    if ((S.files || []).length > 12) nav.append(item("files", "…", `All ${S.files.length} files`));
-    if (!(S.files || []).length) nav.append(h("div", { class: "empty" }, "No files yet"));
+  const files = S.files || [];
+  nav.append(h("div", { class: "sec files-nav" }, item("files", "▤", `Files (${files.length})`),
+    LIVE ? h("button", { class: "plus write", title: "Upload a file", "aria-label": "Upload a file", onclick: () => pickFiles(null) }, "+") : null));
+  if (files.length && sec("files", "Recent files")) {
+    for (const f of files.slice(0, 5)) nav.append(item("file/" + f.name, { image: "▣", pdf: "▥", html: "◫" }[f.kind] || "▤", f.name.replace(/^\d{8}-\d{4}-/, ""), { title: f.name }));
   }
   if (S.history.length && sec("hist", "Saved Claude chats"))
     for (const n of S.history) nav.append(item("history/" + n, "✦", n.replace(/\.md$/, "").replace(/^\d{4}-\d{2}-\d{2}-/, "").replace(/-/g, " "), { title: n }));
   if (S.links.length && sec("links", "Links")) for (const l of S.links.filter(l => /^https?:\/\//.test(l.url || ""))) nav.append(item(l.url, "↗", l.title, { ext: true, title: l.note || l.url }));
 
   const g = S.git || {};
-  const status = g.unavailable ? "Git status unavailable" : !g.remote ? "Only on this computer" : gitWords(g.branch);
-  $("#gitline").replaceChildren(...(LIVE ? [h("bdi", {}, S.project.space_name || ""), " · ", status,
-    g.dirty ? " · Local changes pending" : ""] : ["Read-only copy"]));
+  const local = !g.unavailable && !g.remote;
+  const status = g.unavailable ? "Git status unavailable" : local ? "Local only. Sync saves changes on this computer." : gitWords(g.branch);
+  $("#gitline").replaceChildren(...(LIVE ? [...(S.project.space_name ? [h("bdi", {}, S.project.space_name), " · "] : []), status,
+    g.dirty ? " · Local changes pending" : "", ...(local ? [" ", h("a", { href: "#/spaces" }, "Manage spaces")] : [])] : ["Read-only copy"]));
   $("#gitline").title = g.branch || "";
 }
 
+function loadError(message, retry = render) {
+  return h("p", { class: "load-error", role: "alert" }, message, " ",
+    h("button", { type: "button", class: "btn", onclick: retry }, "Retry"));
+}
+function failedView(error) {
+  const notice = loadError(error.message || "Couldn't load this page.");
+  // Leave typed fields in place on a failed refresh so Retry can restore them.
+  if ($("#main form, #main textarea")) {
+    $("#main > .load-error")?.remove();
+    $("#main").prepend(notice);
+  } else frame("Couldn't load this", "", scroll(page("", notice)));
+}
+function loadingView(title) {
+  if ($("#main").childElementCount) return;
+  const rows = h("div", { class: "loading", role: "status" });
+  frame(title, "", scroll(page("", rows)));
+  setTimeout(() => {
+    if (rows.isConnected) rows.append("Loading…", h("i"), h("i"), h("i"));
+  }, 200);
+}
 function frame(title, topic, body, tools, footer) {
   $("#main").replaceChildren(
     h("div", { class: "head" }, h("h1", { dir: "auto" }, title), topic ? h("div", { dir: "auto", class: "topic", title: topic }, topic) : null,
@@ -493,9 +535,12 @@ async function render() {
       localStorage.setItem("multaqa-project", P);
     } catch (err) {
       if (!current()) return;
-      toast(err.message, true);
+      const target = location.hash;
       history.replaceState(null, "", location.pathname + (P ? R("home") : "#/"));
-      return render();
+      const fallback = location.hash;
+      await render();
+      if (location.hash === fallback) $("#main").prepend(loadError(err.message, () => location.hash = target));
+      return;
     }
   }
   if (!same) {
@@ -510,7 +555,7 @@ async function render() {
   if (Object.keys(keep).length) refill(keep);
 }
 
-const atHome = () => { const v = parseHash().view; return v === "projects" || v === "spaces" || v === "spaces/join" || v.startsWith("search-all/"); };
+const atHome = () => { const v = parseHash().view; return v === "projects" || v === "new-project" || v === "spaces" || v === "spaces/join" || v.startsWith("search-all/"); };
 async function renderView(current) {
   const { view } = parseHash();
   const home = atHome();
@@ -520,27 +565,29 @@ async function renderView(current) {
   $("#q").setAttribute("aria-label", home ? "Search all projects" : "Search this project");
   $("#q").placeholder = matchMedia("(max-width: 760px)").matches ? "Search" : home ? "Search all projects" : "Search this project";
   $("#ai-btn").hidden = home || !aiOn();   // the AI works inside one project
-  if (home && !LIVE && view.startsWith("spaces")) { toast(READ_ONLY); location.replace(location.pathname + location.search + "#/"); return; }
+  if (home && !LIVE && (view.startsWith("spaces") || view === "new-project")) { toast(READ_ONLY); location.replace(location.pathname + location.search + "#/"); return; }
   if (home) {
     if (document.body.classList.contains("ai-open")) toggleAI();
     drawRail();
     document.title = "Multaqa";
+    if (view === "new-project") return viewNewProject();
+    loadingView(view === "projects" ? "Projects" : view.startsWith("spaces") ? "Spaces" : "Search");
     try { return view === "projects" ? await viewProjects() : view.startsWith("spaces") ? await viewSpaces(view === "spaces/join") : await viewSearch(view.slice(11), true); }
-    catch (e) { if (current()) frame("Something went wrong", "", h("p", { class: "muted pad" }, String(e.message || e))); return; }
+    catch (e) { if (current()) failedView(e); return; }
   }
   const VIEW = { home: "Overview", todo: "TODO", cal: "Calendar", files: "Files", board: "Whiteboard", guide: "AI guide", newdoc: "New doc" };
   const vname = VIEW[view] || (view.startsWith("c/") ? "#" + view.slice(2) : view.startsWith("doc/") || view.startsWith("edit/") ? (S.docs.find(d => d.path === view.replace(/^(doc|edit)\//, ""))?.title || "Doc")
     : view.startsWith("search/") ? "Search" : view.startsWith("board/") ? "Whiteboard" : "");
   updateBadges(vname);
-  if (!LIVE && /^(new-project|new-channel|new-board|newdoc|guide|edit\/)/.test(view)) {   // read-only: no create or edit pages
+  if (!LIVE && /^(new-channel|new-board|newdoc|guide|edit\/)/.test(view)) {   // read-only: no create or edit pages
     toast(READ_ONLY);
     location.replace(location.pathname + location.search + R("home"));
     return;
   }
   drawRail(); drawNav();
+  loadingView(vname || "Loading…");
   try {
     if (view === "home") return await viewHome();
-    if (view === "new-project") return viewNewProject();
     if (view === "new-channel") return viewNewChannel();
     if (view.startsWith("c/")) return await viewChannel(view.slice(2));
     if (view === "todo") return await viewTodo();
@@ -548,7 +595,7 @@ async function renderView(current) {
     if (view === "board") return viewBoard(P);
     if (view.startsWith("board/")) return viewBoard(view.slice(6));
     if (view === "new-board") return viewNewBoard();
-    if (view === "newdoc") return viewEdit(null);
+    if (view === "newdoc") return await viewEdit(null);
     if (view === "guide") return await viewEdit("@guide");
     if (view.startsWith("doc/")) return await viewDoc(view.slice(4));
     if (view.startsWith("edit/")) return await viewEdit(view.slice(5));
@@ -557,12 +604,14 @@ async function renderView(current) {
     if (view === "files") return viewFiles();
     if (view.startsWith("search/")) return await viewSearch(view.slice(7));
     frame("Not found", "", scroll(page("", h("p", { class: "muted" }, "There's nothing at this address. Pick something in the sidebar."))));
-  } catch (e) { if (current()) frame("Couldn't load this", "", scroll(page("", h("p", {}, e.message)))); }
+  } catch (e) { if (current()) failedView(e); }
 }
 
 // ---------- overview ----------
 async function viewHome() {
   const current = viewGuard();
+  const channels = S.channels;
+  const conversations = Promise.allSettled(channels.map(c => api("/api/channel/" + encodeURIComponent(c.name))));
   const [todo, evs] = await Promise.all([api("/api/todo"), api("/api/calendar")]);
   if (!current()) return;
   const today = localISO();
@@ -571,16 +620,17 @@ async function viewHome() {
   const open = todo.filter(t => !t.done);
   const mine = open.filter(t => who && (t.who || "").toLowerCase().includes(who));
   const decide = open.filter(t => t.group === "Decide");
-  const milestones = evs.filter(e => /milestone/i.test(e.title));
-  const next = milestones.find(e => (e.end || e.start) >= today) || evs.find(e => (e.end || e.start) >= today);
-  const todays = evs.filter(e => e.start <= today && (e.end || e.start) >= today && !/milestone/i.test(e.title));
+  const now = new Date(), mins = now.getHours() * 60 + now.getMinutes();
+  const upcoming = evs.filter(e => evLast(e) > today || (evLast(e) === today &&
+    (!e.time || e.start < today || hm(e.time) + (e.duration || 60) > mins)))
+    .sort((a, b) => a.start.localeCompare(b.start) || hm(a.time) - hm(b.time));
+  const next = upcoming[0];
+  const todays = upcoming.filter(e => e !== next && e.start <= today);
+  const eventLink = e => RQ("event=" + encodeURIComponent(e.id), "cal");
+  const eventTime = e => e.time ? clock(hm(e.time)) : "All day";
+  const stamp = at => day(at) === today ? time(at) : day(at) === addDays(today, -1) ? "Yesterday"
+    : dt(day(at)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   const daysTo = d => Math.round((Date.parse(d + "T12:00:00") - Date.parse(today + "T12:00:00")) / 864e5);
-  const recent = [];
-  const lists = await Promise.all(S.channels.map(c => api("/api/channel/" + encodeURIComponent(c.name)).catch(() => [])));   // all at once
-  if (!current()) return;
-  S.channels.forEach((c, k) => { for (const m of lists[k].slice(-4)) recent.push({ ...m, ch: c.name }); });
-  recent.sort((a, b) => b.at.localeCompare(a.at));
-
   const hour = new Date().getHours();
   const hello = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const rowLink = (href, text, extra) => h("li", {}, h("a", { dir: "auto", href, html: inline(text) }), extra || null);
@@ -591,37 +641,51 @@ async function viewHome() {
 
   const hero = h("section", { class: "hero" },
     h("p", { class: "hello" }, hello, me() ? [", ", h("bdi", {}, me())] : null),
-    next ? h("h2", { class: "next" }, h("span", { class: "when" }, daysTo(next.start) <= 0 ? "Today" : daysTo(next.start) === 1 ? "Tomorrow" : `In ${daysTo(next.start)} days`),
-      h("span", { dir: "auto", html: inline(cap(next.title.replace(/^Milestone:\s*/i, ""))) }))
+    next ? h("a", { class: "event-link", href: eventLink(next) },
+      h("span", { class: "when" }, daysTo(next.start) <= 0 ? "Today" : daysTo(next.start) === 1 ? "Tomorrow" : shortDate(next.start),
+        " · ", eventTime(next)),
+      h("h2", { dir: "auto", class: "next" }, evName(next)),
+      next.where || next.who ? h("div", { class: "event-meta" }, next.where ? h("bdi", {}, next.where) : null,
+        next.where && next.who ? " · " : "", next.who ? h("bdi", {}, next.who) : null) : null)
       : h("h2", { dir: "auto", class: "next" }, S.project.description || S.project.name),
     h("div", { class: "hero-meta" }, meter, h("span", {}, `${done} of ${todo.length} items done`),
       h("a", { href: R("todo") }, "Open the checklist")));
 
+  const personal = (me() ? mine : open).slice(0, 7);
   const grid = h("div", { class: "overview" },
     hero,
-    panel("p-mine", me() ? "Yours to do" : "Open items",
-      (() => { const list = (me() ? mine : open).slice(0, 7);
-        return list.length ? h("ul", { class: "rows" }, list.map(t => rowLink(RQ("t=" + t.id, "todo"), t.text, t.ref ? h("bdi", { class: "chip ref" }, t.ref) : null)))
-          : h("p", { class: "muted" }, me() ? "Nothing open with your name on it." : "Add your name in the sidebar to see your items."); })()),
-    panel("p-decide", "Waiting on a decision", decide.length ? h("ul", { class: "rows" }, decide.map(t => rowLink(RQ("t=" + t.id, "todo"), t.text)))
-      : h("p", { class: "muted" }, "Nothing is waiting on a decision. Put “Decide” as the group of a TODO item to list it here.")),
-    panel("p-today", "On the calendar today", todays.length ? h("ul", { class: "rows" }, todays.map(e => h("li", { dir: "auto", html: inline(e.title) })))
-      : h("p", { class: "muted" }, "Nothing scheduled today."), h("a", { class: "more", href: R("cal") }, "See the calendar")),
-    panel("p-feed", "Latest in channels", recent.length ? h("ul", { class: "feed" }, recent.slice(0, 6).map(m => h("li", {}, h("a", { href: RQ("m=" + m.id, "c/" + m.ch) },
-      h("div", { class: "feed-meta" }, h("b", {}, h("bdi", {}, m.by)), h("bdi", {}, "#" + m.ch), h("span", {}, dayLabel(day(m.at)) + ", " + time(m.at))),
-      h("div", { dir: "auto", class: "one" }, m.text.replace(/[*`#>]/g, "").replace(/\s+/g, " ").slice(0, 160))))))
-      : h("p", { class: "muted" }, "No messages yet. Say hello in #general.")));
+    h("div", { class: "summary" },
+      panel("p-mine", personal.length ? (me() ? "Yours to do" : "Open items") : me() ? "No open tasks for you" : "No open tasks",
+        personal.length ? h("ul", { class: "rows" }, personal.map(t => rowLink(RQ("t=" + t.id, "todo"), t.text, t.ref ? h("bdi", { class: "chip ref" }, t.ref) : null))) : null),
+      panel("p-decide", decide.length ? "Waiting on a decision" : "No pending decisions",
+        decide.length ? h("ul", { class: "rows" }, decide.map(t => rowLink(RQ("t=" + t.id, "todo"), t.text))) : null),
+      panel("p-today", h("a", { href: R("cal") }, todays.length ? "Also today" : next?.start <= today ? "Nothing else today" : "Nothing scheduled today"),
+        todays.length ? h("ul", { class: "rows" }, todays.map(e => rowLink(eventLink(e), evName(e), h("span", {}, eventTime(e))))) : null)),
+    panel("p-feed", "Latest in channels", h("span", { class: "muted", role: "status" }, "Loading…")));
   frame(S.project.name, "Overview", scroll(page("wide", grid)));
+  const results = await conversations;
+  if (!current()) return;
+  const recent = [], failed = results.filter(r => r.status === "rejected").length;
+  results.forEach((r, k) => {
+    if (r.status === "fulfilled") for (const m of r.value.slice(-4)) recent.push({ ...m, ch: channels[k].name });
+  });
+  recent.sort((a, b) => b.at.localeCompare(a.at));
+  $(".p-feed", grid).replaceWith(panel("p-feed", recent.length || failed ? "Latest in channels" : "No messages yet",
+      failed ? loadError(failed === channels.length ? "Couldn't load conversations." : "Some conversations couldn't load.") : null,
+      recent.length ? h("ul", { class: "feed" }, recent.slice(0, 6).map(m => h("li", {}, h("a", { href: RQ("m=" + m.id, "c/" + m.ch) },
+        h("div", { class: "feed-meta" }, h("span", {}, h("b", {}, h("bdi", {}, m.by)), " ", h("bdi", {}, "#" + m.ch)),
+          h("time", { datetime: m.at.replace(" ", "T"), title: dayLabel(day(m.at)) + ", " + time(m.at) }, stamp(m.at))),
+        h("div", { dir: "auto", class: "one" }, plainPreview(m.text).slice(0, 160)))))) : null));
 }
 
 // ---------- home: pick a project ----------
 async function viewProjects() {
   const current = viewGuard();
-  const cards = await api("/api/home").catch(async () => (await api("/api/projects")).map(p => ({ ...p, channels: [] })));
+  const cards = !LIVE && !STATIC.home ? STATIC.projects.map(p => ({ ...p, channels: [] })) : await api("/api/home");
   if (!current()) return;
-  const spaces = LIVE ? await api("/api/spaces").catch(() => []) : [];
+  const spaces = LIVE ? await api("/api/spaces") : [];
   if (!current()) return;
-  if (!cards.length && LIVE) return viewFirstProject(spaces);
+  if (!cards.length && LIVE) return viewNewProject(spaces);
   const today = localISO();
   const when = d => d === today ? "Today" : shortDate(d);
   const name = me();
@@ -659,34 +723,37 @@ async function viewProjects() {
   frame("Projects", name ? `Welcome back, ${name.split(" ")[0]}. Pick a project to open.` : "Pick a project to open.", scroll(page("wide", body)));
 }
 
-// No project yet (a new, empty data folder): say so, and make the first one right here. The name is asked
-// here too, so nothing else has to be filled in first.
-function viewFirstProject(spaces) {
-  const f = h("form", { class: "form-card first-project", onsubmit: async e => {
+// The first project and later projects share the same fields and validation.
+function viewNewProject(spaces) {
+  const first = !!spaces;
+  const f = h("form", { class: "form-card project-form" + (first ? " first-project" : ""), onsubmit: async e => {
     e.preventDefault();
-    const data = Object.fromEntries(new FormData(e.target));
+    const data = Object.fromEntries(new FormData(f));
     if (!data.space) { toast("Choose a space first."); return; }
-    const who = String(data.who || "").trim();
+    const who = String(data.who ?? me()).trim();
     if (!who) { toast("Type your name first."); return; }
     $("#me").value = who; localStorage.setItem("multaqa-me", who);
     delete data.who;
-    const btn = e.target.querySelector("button"); btn.disabled = true;
+    const btn = $(".form-actions button", f); btn.disabled = true;
     try {
       const pr = await api("/api/projects", data);
       if (!f.isConnected) return;
       toast(`Created ${pr.name}`); location.hash = R("home", pr.slug);
     } catch (err) { toast(err.message); btn.disabled = false; }
   } },
-    h("label", {}, "Your name", countText(h("input", { name: "who", dir: "auto", required: true, value: me(), placeholder: "e.g. Amira" }), 60)),
+    first || !me() || [...me()].length > 60 ? h("label", {}, "Your name", countText(h("input", { name: "who", dir: "auto", required: true, value: me(), placeholder: "e.g. Amira" }), 60)) : null,
     h("label", {}, "Project name", countText(h("input", { name: "name", dir: "auto", required: true, placeholder: "e.g. Community Garden" }), 60)),
-    h("label", {}, "Short id", countText(h("input", { name: "slug", pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "garden (letters, digits, -)" }), 40),
-      h("small", {}, "Used in links and folder names. Leave empty to make one from the name.")),
-    h("label", {}, "What it's about", countText(h("input", { name: "description", dir: "auto", placeholder: "One sentence" }), 200)),
+    h("label", {}, "Description (optional)", countText(h("input", { name: "description", dir: "auto", placeholder: "One sentence" }), 200)),
     spacePicker(),
-    h("div", { class: "form-actions" }, h("button", { class: "btn primary", disabled: true, title: "Loading the spaces…" }, "Create project")),
+    h("details", {}, h("summary", {}, "Choose a project ID (optional)"),
+      h("label", {}, "Project ID", countText(h("input", { name: "slug", pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "garden" }), 40),
+        h("small", {}, "Use lowercase letters, digits and hyphens. Leave blank to use the project name."))),
+    h("div", { class: "form-actions" }, h("button", { class: "btn primary", disabled: true, title: "Loading the spaces…" }, "Create project"),
+      first ? null : h("a", { class: "btn", href: "#/" }, "Cancel")),
     h("p", { class: "muted" }, "A new project starts with #general and #claude-log, an empty TODO, calendar, docs and its own whiteboard."));
-  frame("No projects yet", "Create the first one to start.", scroll(page("narrow", h("div", {}, joinLink(), f))));
-  f.querySelector("input[name=who]").value ? f.querySelector("input[name=name]").focus() : f.querySelector("input").focus();
+  frame(first ? "No projects yet" : "New project", first ? "Create the first one to start." : "",
+    scroll(page("narrow", first ? h("div", {}, joinLink(), f) : f)));
+  (me() ? f.elements.name : f.elements.who).focus();
   fillSpaces(f, spaces);
 }
 
@@ -806,27 +873,10 @@ function fillSpaces(f, spaces) {
     sel.closest("label").hidden = sps.length < 2;
     if (sps.length === 1) f.querySelector(".form-actions").before(h("small", {}, "Create in ", h("bdi", {}, sps[0].name)));
     const b = f.querySelector(".form-actions .btn.primary"); b.disabled = false; b.removeAttribute("title");
-  }).catch(() => toast("Couldn't load the spaces, so the project can't be placed safely. Reload the page.", true));
-}
-function viewNewProject() {
-  const f = h("form", { class: "form-card", onsubmit: async e => {
-    e.preventDefault(); if (needName()) return;
-    const data = Object.fromEntries(new FormData(e.target));
-    if (!data.space) { toast("Choose a space first."); return; }
-    try { const pr = await api("/api/projects", data); if (!f.isConnected) return; toast(`Created ${pr.name}`); location.hash = R("home", pr.slug); }
-    catch (err) { toast(err.message); }
-  } },
-    h("label", {}, "Name", countText(h("input", { name: "name", dir: "auto", required: true, placeholder: "e.g. Community Garden" }), 60)),
-    h("label", {}, "Short id", countText(h("input", { name: "slug", pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "garden (letters, digits, -)" }), 40),
-      h("small", {}, "Used in links and folder names. Leave empty to make one from the name.")),
-    h("label", {}, "What it's about", countText(h("input", { name: "description", dir: "auto", placeholder: "One sentence" }), 200)),
-    spacePicker(),
-    h("div", { class: "form-actions" }, h("button", { class: "btn primary", disabled: true, title: "Loading the spaces…" }, "Create project"),
-      h("a", { class: "btn", href: R("home") }, "Cancel")),
-    h("p", { class: "muted" }, "A new project starts with #general and #claude-log, an empty TODO, calendar, docs and its own whiteboard."));
-  frame("New project", "", scroll(page("narrow", f)));
-  f.querySelector("input").focus();
-  fillSpaces(f);
+  }).catch(() => {
+    const error = loadError("Couldn't load spaces.", () => { error.remove(); fillSpaces(f); });
+    $(".form-actions", f).before(error);
+  });
 }
 function viewNewChannel() {
   const current = viewGuard(), proj = P;
@@ -858,7 +908,7 @@ async function viewChannel(name) {
   const params = new URLSearchParams(location.search);
   const hit = params.has("key") ? msgs.find(m => m.key === params.get("key"))?.id?.toString() : params.get("m");
 
-  const list = scroll(h("div", { class: "intro" }, h("p", { class: "big" }, "#" + name), h("p", { class: "muted", dir: "auto" }, c.topic)));
+  const list = scroll();
   // replies sit under their top message, one level deep, in time order; a reply whose top message is gone stays in place
   const byKey = new Map(msgs.map(m => [m.key, m]));
   const kids = new Map();
@@ -871,7 +921,7 @@ async function viewChannel(name) {
     if (!isReply && (!prevTop || day(prevTop.at) !== day(m.at))) list.append(h("div", { class: "divider", role: "separator" }, h("span", {}, dayLabel(day(m.at)))));
     const cont = !isReply && prev && prev === prevTop && prev.by === m.by && day(prev.at) === day(m.at) && minutes(m.at) - minutes(prev.at) < 6;
     let text = m.text, quote = null;
-    const re = text.match(/^Re: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) - (.+?)(?: #\d+)?\n+/);
+    const re = text.match(replyHeader);
     if (re) {
       text = text.slice(re[0].length);
       if (!isReply) {   // its message is gone or out of view: say what it answered
@@ -896,8 +946,8 @@ async function viewChannel(name) {
     prev = m;
     if (!isReply) prevTop = m;   // day dividers and grouping follow the top messages, not the replies under them
   }
-  if (!msgs.length) list.append(h("div", { class: "empty-art" }, h("img", { src: "icons/empty-channel.jpg", alt: "" }),
-    h("p", { class: "muted" }, "No messages yet. Start the conversation below.")));
+  if (!msgs.length) list.append(h("div", { class: "intro empty-art" }, h("img", { src: "icons/empty-channel.jpg", alt: "" }),
+    h("p", { class: "muted" }, LIVE ? "No messages yet. Start the conversation below." : "No messages yet.")));
   const old = $("#main .scroll"), same = old && old.dataset.chan === name;
   const wasBottom = !same || old.scrollHeight - old.scrollTop - old.clientHeight < 80, top = same ? old.scrollTop : 0;
   list.dataset.chan = name;
@@ -1058,7 +1108,10 @@ async function uploadAll(files, onInsert, proj = P) {
       toast(onInsert ? "Attached " + label : "Uploaded. Link: " + link);
     } catch (e) { toast(e.message); }
   }
-  if (P === proj && await reloadState()) drawNav();
+  if (P === proj && await reloadState()) {
+    drawNav();
+    if (parseHash().view === "files") viewFiles();
+  }
 }
 function pickFiles(onInsert, proj = P) {
   const inp = h("input", { type: "file", multiple: true, accept: ".png,.jpg,.jpeg,.gif,.webp,.pdf,.md,.html,.htm,.txt,.csv" });
@@ -1092,10 +1145,12 @@ async function viewFile(name) {
 }
 function viewFiles() {
   const files = S.files || [];
-  frame("Files", `${files.length} in ${S.project.name}. Drop files into a message box, or use + next to Files.`,
-    scroll(page("", h("ul", { class: "results" }, files.map(f => h("li", {}, h("a", { href: R("file/" + f.name) },
-      h("div", { class: "r-meta" }, h("span", { class: "chip" }, f.kind), h("span", {}, f.name.slice(0, 8).replace(/(\d{4})(\d{2})(\d{2})/, "$1-$2-$3"))),
-      h("div", {}, f.name.replace(/^\d{8}-\d{4}-/, "")))))))));
+  const list = h("ul", { class: "results" }, files.map(f => h("li", {}, h("a", { href: R("file/" + f.name) },
+    h("div", { class: "r-meta" }, h("span", { class: "chip" }, f.kind), h("span", {}, f.name.slice(0, 8).replace(/(\d{4})(\d{2})(\d{2})/, "$1-$2-$3"))),
+    h("div", {}, f.name.replace(/^\d{8}-\d{4}-/, ""))))));
+  frame("Files", files.length ? `${files.length} in ${S.project.name}` : "",
+    scroll(page("", files.length ? list : h("p", { class: "muted" }, LIVE ? "No files yet. Upload a file here or attach one to a message." : "No files yet."))),
+    LIVE ? h("button", { class: "btn", onclick: () => pickFiles(null) }, "Upload file") : null);
 }
 
 // ---------- emoji ----------
@@ -1245,7 +1300,7 @@ async function viewTodo() {
         h("span", { class: "task-meta" },
           t.ref ? h("bdi", { class: "chip ref" }, t.ref) : null,
           t.who ? h("bdi", { class: "who" }, t.who) : null,
-          h("button", { class: "ccount" + (cs.length ? "" : " zero"), onclick: toggle, "aria-label": `${cs.length} comments` }, cs.length ? `${cs.length} ${cs.length === 1 ? "comment" : "comments"}` : "Comment"))),
+          h("button", { class: "ccount" + (cs.length ? "" : " zero"), onclick: toggle, "aria-expanded": String(open), "aria-label": cs.length ? `${cs.length} comments` : "Comment" }, cs.length ? `${cs.length} ${cs.length === 1 ? "comment" : "comments"}` : "Comment"))),
       open ? h("div", { class: "thread" },
         cs.map(c => h("div", { class: "comment" }, h("div", { class: "c-meta" }, h("b", {}, h("bdi", {}, c.by)), h("span", {}, dayLabel(day(c.at)) + ", " + time(c.at))),
           h("div", { class: "md", html: md(c.text) }))),
@@ -1253,13 +1308,20 @@ async function viewTodo() {
         h("div", { class: "addc write" }, input, h("button", { class: "btn", onclick: addC }, "Comment"),
           h("button", { class: "btn", onclick: ev => editTodo(ev.currentTarget.closest(".thread"), t) }, "Edit item"))) : null);
   };
+  const empty = todoFilter === "done" ? "No completed tasks yet."
+    : todoFilter === "mine" ? (me() ? "No open tasks assigned to you." : "Add your name in the sidebar to see your tasks.")
+    : items.length ? "All tasks are done." : LIVE ? "No tasks yet. Add the first one above." : "No tasks yet.";
+  const progress = `${done} of ${items.length} done`;
+  const fill = h("i");
+  fill.style.width = (items.length ? 100 * done / items.length : 0) + "%";
   const body = scroll(page("", h("div", { class: "todo-head" }, tabs,
-      h("div", { class: "meter wide", role: "img", "aria-label": `${done} of ${items.length} done` }, (() => { const i = h("i"); i.style.width = (items.length ? 100 * done / items.length : 0) + "%"; return i; })())),
+      h("div", { class: "todo-progress" }, h("div", { class: "meter wide", role: "img", "aria-label": progress }, fill),
+        h("span", { "aria-hidden": "true" }, progress))),
     addForm,
     ...Object.entries(groups).map(([g, ts]) => h("section", { class: "task-group" }, h("h2", {}, g, h("span", { class: "n" }, ts.length)), h("ul", { class: "tasks" }, ts.map(row)))),
     shown.length ? null : h("div", { class: "empty-art" }, h("img", { src: "icons/empty-todo.jpg", alt: "" }),
-      h("p", { class: "muted" }, todoFilter === "mine" ? (me() ? "Nothing open with your name on it." : "Add your name in the sidebar to see your items.") : "Nothing here yet. Add the first item above."))));
-  frame("TODO", `${done} of ${items.length} done. Click an item to read and add comments.`, body);
+      h("p", { class: "muted" }, empty))));
+  frame("TODO", "", body);
   for (const t of shown) {
     const draft = inlineEdits.get(editKey("todo", t.id)), box = draft && $(".thread", document.getElementById(t.id));
     if (box) editTodo(box, draft.item);
@@ -1334,8 +1396,8 @@ async function viewCal() {
   const openEv = e => {
     const when = (e.end && e.end > e.start ? `${shortDate(e.start)} – ${shortDate(e.end)}` : shortDate(e.start)) + (e.time ? `, ${clock(hm(e.time))}–${clock(hm(e.time) + (e.duration || 60))}` : "");
     const card = h("div", { class: "cal-card " + evKind(e) },
-      h("div", { class: "cal-card-top" }, h("span", { class: "cal-swatch" }), h("h2", { dir: "auto", html: inline(evName(e)) }),
-        h("button", { class: "icon-btn", "aria-label": "Close", onclick: closeSheet }, "✕")),
+      h("div", { class: "cal-card-top" }, h("span", { class: "cal-swatch" }), h("h2", { dir: "auto", tabindex: "-1", autofocus: true, html: inline(evName(e)) }),
+        dialogClose(closeSheet)),
       h("p", { class: "cal-when" }, when),
       e.who ? h("p", {}, h("b", {}, "Who "), h("bdi", {}, e.who)) : null,
       e.where ? h("p", {}, h("b", {}, "Where "), h("bdi", { html: inline(e.where) })) : null,
@@ -1350,7 +1412,6 @@ async function viewCal() {
     sheet.replaceChildren(card);
     if (document.activeElement.dataset.event !== e.id) focusEvent(e.id);
     sheet.showModal();
-    card.querySelector(".icon-btn").focus();
   };
   const chip = (e, d) => h("button", { type: "button", "data-event": e.id, class: "cal-ev " + evKind(e) + (e.start < d ? " cont" : "") + (evLast(e) > d ? " more" : ""),
     title: evName(e) + (e.time ? " · " + clock(hm(e.time)) : ""), onclick: ev => { ev.stopPropagation(); openEv(e); } },
@@ -1382,7 +1443,10 @@ async function viewCal() {
 
   let grid;
   if (view === "month") {
-    const first = weekStart(monthStart(CAL.at)), last = addDays(first, 41), m = CAL.at.slice(0, 7);
+    const start = monthStart(CAL.at), first = weekStart(start), m = start.slice(0, 7);
+    const end = dt(start);
+    end.setMonth(end.getMonth() + 1, 0);   // final day of this month
+    const last = addDays(weekStart(localISO(end)), 6);
     const by = calByDay(evs, first, last), phone = phoneWidth(), max = phone ? 0 : 3;
     const cells = [];
     const tabDay = CAL.pick >= first && CAL.pick <= last ? CAL.pick : CAL.at;
@@ -1392,8 +1456,8 @@ async function viewCal() {
       cell.tabIndex = 0;
       cell.focus();
     };
-    for (let i = 0; i < 42; i++) {
-      const d = addDays(first, i), list = by[d] || [];
+    for (let d = first, i = 0; d <= last; d = addDays(d, 1), i++) {
+      const list = by[d] || [];
       cells.push(h("div", { class: "cal-cell" + (d.slice(0, 7) !== m ? " out" : "") + (d === today ? " today" : "") + (d === CAL.pick ? " cal-pick" : "") + (d < today ? " past" : ""),
         role: "gridcell", tabindex: d === tabDay ? "0" : "-1", "aria-label": shortDate(d) + (list.length ? `, ${list.length} event${list.length > 1 ? "s" : ""}` : ""),
         "aria-selected": String(d === CAL.pick),
@@ -1479,8 +1543,8 @@ async function viewCal() {
   // A refresh after Save or Cancel replaces the opening button too.
   const previous = $(".cal-sheet[open]")?.dataset.event;
   const body = scroll(page("cal-page", bar, form, grid), sheet);
-  frame("Calendar", "Get the .ics file and open it to add these dates to Google or Apple Calendar", body,
-    h("a", { class: "btn", href: LIVE ? `/api/calendar.ics?p=${encodeURIComponent(P)}` : `${P}.ics`, download: `${P}.ics` }, "Get .ics file"));
+  frame("Calendar", "", body,
+    h("a", { class: "btn", href: LIVE ? `/api/calendar.ics?p=${encodeURIComponent(P)}` : `${P}.ics`, download: `${P}.ics` }, "Export .ics"));
   if (previous) focusEvent(previous);
   sheet.addEventListener("keydown", e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeSheet(); } });
   for (const row of grid.querySelectorAll(".ev[data-event]")) {
@@ -1790,14 +1854,18 @@ function viewNewBoard() {
 }
 
 // ---------- docs ----------
+function docOptions(path, canMove = false) {
+  const panel = h("div", { id: "doc-options", popover: "auto" }, h("bdi", {}, "docs/" + path),
+    canMove ? h("button", { class: "btn write", onclick: () => { panel.hidePopover(); moveDoc(path); } }, "Move or rename") : null);
+  return [h("button", { class: "btn", popovertarget: panel.id, "aria-label": "Document details" }, "•••"), panel];
+}
 async function viewDoc(path) {
   const current = viewGuard();
   const d = await api("/api/doc?path=" + encodeURIComponent(path));
   if (!current()) return;
-  const tools = h("span", { class: "write btn-row" },
-    h("button", { class: "btn", onclick: () => location.hash = R("edit/" + path) }, "Edit"),
-    h("button", { class: "btn", onclick: () => moveDoc(path) }, "Move or rename"));
-  frame(S.docs.find(x => x.path === path)?.title || path, "docs/" + path,
+  const tools = h("span", { class: "btn-row" },
+    h("button", { class: "btn write", onclick: () => location.hash = R("edit/" + path) }, "Edit"), docOptions(path, true));
+  frame(S.docs.find(x => x.path === path)?.title || path, "",
     scroll(page("", h("div", { class: "edit-bar", id: "movebar" }), h("article", { class: "doc md", html: md(d.text) }))), tools);
 }
 function moveDoc(path) {
@@ -2017,7 +2085,10 @@ async function viewEdit(path) {
     ["Write", "Split", "Preview"].map((t, k) => h("button", { type: "button", "data-m": modes[k], onclick: () => setMode(modes[k]) }, t)));
   setMode(localStorage.getItem("multaqa-edmode") || "split", false);
   const bar = h("div", { class: "ed-bar" },
-    h("div", { class: "ed-toolbar", role: "toolbar", "aria-label": "Formatting" },
+    h("div", { class: "ed-toolbar", role: "toolbar", "aria-label": "Formatting", onscroll: e => {
+      const row = e.currentTarget;
+      row.classList.toggle("at-end", row.scrollLeft + row.clientWidth >= row.scrollWidth - 1);
+    } },
       MDTOOLS.map(t => t ? h("button", { type: "button", class: "tb", title: t[1], "aria-label": t[1], onmousedown: e => e.preventDefault(), onclick: () => t[2](ta) }, t[0]) : h("span", { class: "tb-sep" }))),
     path ? h("label", { class: "autosave", title: "Save to Multaqa 1.5 s after you stop typing. Your text is always kept on this device too." },
       h("input", { type: "checkbox", checked: auto(), onchange: e => { localStorage.setItem("multaqa-autosave", e.target.checked ? "on" : "off"); upd(); } }), "Autosave") : "",
@@ -2030,11 +2101,11 @@ async function viewEdit(path) {
     editing = false; localStorage.removeItem(key); location.hash = G ? R("home") : path ? R("doc/" + path) : R("home");
   };
   frame(G ? "AI guide" : path ? (S.docs.find(x => x.path === path)?.title || path) : "New doc",
-    G ? "CLAUDE.md: what every AI reads first in this project. Keep it short." : path ? "docs/" + path : "Write in Markdown; the page shows beside it",
+    G ? "CLAUDE.md: what every AI reads first in this project. Keep it short." : path ? "" : "Write in Markdown",
     h("div", { class: "editor" },
       path ? null : h("div", { class: "edit-bar" }, h("span", {}, "docs/"), pathIn, h("span", { class: "muted" }, "Use / for folders, like plan/week-1.md")),
       bar, banner, h("div", { class: "ed-recovery" }, retry, restore), grid),
-    h("span", { class: "btn-row" }, status, S.ai && LIVE ? h("button", { class: "btn ai-mini", onclick: () => openAI("") }, "✦ Ask AI") : null,
+    h("span", { class: "btn-row" }, status, path && !G ? docOptions(path) : null, S.ai && LIVE ? h("button", { class: "btn ai-mini", onclick: () => openAI("") }, "✦ Ask AI") : null,
       h("button", { class: "btn", onclick: cancel }, path ? "Close" : "Cancel"), h("button", { class: "btn primary", onclick: save }, "Save")));
   ta.focus(); ta.setSelectionRange(0, 0);
 }
@@ -2055,28 +2126,31 @@ async function viewHistory(name) {
 // ---------- search ----------
 function hl(text, q, ranges) {
   const chars = [...text];
-  if (!ranges) {   // static export or older server
+  if (!ranges) {   // static export or text changed by preview cleanup
     const offsets = chars.flatMap((ch, i) => foldText(ch).split("").map(() => i));
     offsets.push(chars.length);
     const folded = foldText(text);
     ranges = [];
     for (const word of foldText(q).split(/\s+/).filter(Boolean)) {
       for (let i = folded.indexOf(word); i >= 0; i = folded.indexOf(word, i + word.length)) {
-        ranges.push([offsets[i], offsets[i + word.length]]);
+        ranges.push([offsets[i], Math.max(offsets[i] + 1, offsets[i + word.length])]);
       }
     }
     ranges.sort((a, b) => a[0] - b[0]);
   }
-  let out = "", pos = 0;
+  const lo = Math.max(0, (ranges[0]?.[0] || 0) - 48), hi = Math.max(lo + 150, ranges[0]?.[1] || 0);
+  let out = lo ? "…" : "", pos = lo;
   for (const [start, end] of ranges) {
+    if (start >= hi) break;
     if (end <= pos) continue;
     out += esc(chars.slice(pos, start).join("")) + "<mark>" + esc(chars.slice(Math.max(pos, start), end).join("")) + "</mark>";
     pos = end;
   }
-  return out + esc(chars.slice(pos).join(""));
+  return out + esc(chars.slice(pos, hi).join("")) + (chars.length > Math.max(pos, hi) ? "…" : "");
 }
 async function viewSearch(q, all) {
   const current = viewGuard();
+  if (shownView !== location.hash) $("#q").value = q;
   q = q.trim();
   const scope = all ? "all projects" : S.project.name;
   frame("Search", `Searching ${scope}…`, scroll(page("", h("p", { class: "muted pad" }, h("span", { class: "shimmer" }, "Searching…")))));
@@ -2105,18 +2179,22 @@ async function viewSearch(q, all) {
       return { kind: "#" + channel, href: RQ(target, "c/" + channel, project) };
     }
     if (x.kind === "todo") return { kind: "TODO", href: RQ("t=" + encodeURIComponent(x.id || x.where), "todo", project) };
-    if (x.kind === "doc") return { kind: "Doc", href: R("doc/" + (x.path || x.where), project) };
+    if (x.kind === "doc") return { kind: "Doc", title: x.title || x.path || x.where, href: R("doc/" + (x.path || x.where), project) };
     if (x.kind === "event") return { kind: "Calendar", href: RQ("event=" + encodeURIComponent(x.id || x.where), "cal", project) };
     const b = x.board || x.where.split(" ")[0], item = x.id || x.where.split(" item ")[1];
     const view = b === project ? "board" : "board/" + b;
     return { kind: "Whiteboard", href: item ? RQ("item=" + encodeURIComponent(item), view, project) : R(view, project) };
   };
-  const found = hits.slice(0, 60).map(x => ({ ...where(x), by: x.at ? dayLabel(day(x.at)) : "", text: x.snippet, ranges: x.ranges }));
+  const found = hits.slice(0, 60).map(x => {
+    const text = plainPreview(x.snippet);
+    return { ...where(x), by: x.at ? dayLabel(day(x.at)) : "", text, ranges: text === x.snippet ? x.ranges : null };
+  });
   const body = scroll(page("",
     response.partial ? h("p", { role: "alert" }, "Some projects could not be searched. ", retry) : null,
     hits.length > 60 ? h("p", { role: "status" }, "Showing the first 60 results. Add more words to narrow your search.") : null,
     found.length ? h("ul", { class: "results" }, found.map(f => h("li", {}, h("a", { href: f.href },
-      h("div", { class: "r-meta" }, h("span", { class: "chip" }, f.project ? [h("bdi", {}, f.project), " · "] : null, h("bdi", {}, f.kind)), h("span", {}, f.by)), h("div", { dir: "auto", html: hl(f.text, q, f.ranges) })))))
+      h("div", { class: "r-meta" }, h("span", { class: "chip" }, f.project ? [h("bdi", {}, f.project), " · "] : null, h("bdi", {}, f.kind)), f.title ? h("bdi", {}, f.title) : null, h("span", {}, f.by)),
+      h("div", { class: "excerpt", dir: "auto", html: hl(f.text, q, f.ranges) })))))
     : response.partial ? null : h("p", { class: "muted pad" }, q ? `Nothing in ${scope} matches “${q}”.` : "Type in the search box at the top and press Enter.")));
   frame("Search", `${found.length} ${found.length === 1 ? "result" : "results"} for “${q}” in ${scope}`, body);
 }
@@ -2137,23 +2215,49 @@ function lum(hex) {   // relative luminance, to keep sidebar text readable on an
   return .2126 * r + .7152 * g + .0722 * b;
 }
 const HEX = /^#[0-9a-f]{6}$/i;
+// Keep the chosen hue, moving toward black or white only as far as contrast requires.
+const onColor = hex => lum(hex) > .179 ? "#000000" : "#ffffff";
+function mix(a, b, amount) {
+  const channel = (hex, i) => parseInt(hex.slice(i, i + 2), 16);
+  return "#" + [1, 3, 5].map(i => Math.round(channel(a, i) * (1 - amount) + channel(b, i) * amount)
+    .toString(16).padStart(2, "0")).join("");
+}
+function readable(hex, background) {
+  const bg = lum(background) + .05, end = onColor(background);
+  for (let i = 0; i < 20; i++) {
+    const color = mix(hex, end, i / 20), fg = lum(color) + .05;
+    if (Math.max(bg / fg, fg / bg) >= 4.5) return color;
+  }
+  return end;
+}
 function applyColors(c) {
-  const st = document.documentElement.style;
-  const names = ["--on-action", "--deep", "--deeper", "--emerald", "--gold", "--goldtext", "--gold-soft", "--side-ink", "--side-mute", "--side-hover"];
+  const root = document.documentElement, st = root.style;
+  const names = ["--on-action", "--deep", "--deeper", "--emerald", "--gold", "--goldtext", "--gold-soft",
+    "--on-gold", "--side-accent", "--side-ink", "--side-mute", "--side-hover"];
   names.forEach(n => st.removeProperty(n));
   document.body.classList.remove("light-side");
   if (!c || !HEX.test(c.side) || !HEX.test(c.action) || !HEX.test(c.accent)) return;
-  const light = lum(c.side) > .45;
+  const dark = root.classList.contains("dark"), light = lum(c.side) > .179;
+  const token = name => getComputedStyle(root).getPropertyValue(name).trim();
+  const paper = token("--paper"), soft = mix(paper, c.accent, .14);
+  const action = dark && c.action === PRESETS[0].action ? token("--emerald") : readable(c.action, token("--hover"));
+  const accent = dark && c.accent === PRESETS[0].accent ? token("--goldtext") : readable(c.accent, soft);
+  const rail = mix(c.side, "#000000", light && lum(c.side) < .23 ? 0 : light ? .04 : .28);
+  const sideBase = light ? rail : c.side;
   st.setProperty("--deep", c.side);
-  st.setProperty("--deeper", `color-mix(in srgb, ${c.side}, #000 ${light ? 8 : 28}%)`);
-  st.setProperty("--emerald", c.action);
-  st.setProperty("--on-action", lum(c.action) > .179 ? "#000000" : "#ffffff");   // readable text on buttons in that colour
+  st.setProperty("--deeper", rail);
+  st.setProperty("--emerald", action);
+  st.setProperty("--on-action", onColor(action));
   st.setProperty("--gold", c.accent);
-  st.setProperty("--goldtext", `color-mix(in srgb, ${c.accent}, #000 42%)`);
-  st.setProperty("--gold-soft", `color-mix(in srgb, ${c.accent} 22%, var(--paper))`);
+  st.setProperty("--on-gold", onColor(c.accent));
+  st.setProperty("--goldtext", accent);
+  st.setProperty("--gold-soft", soft);
+  st.setProperty("--side-accent", readable(c.accent, sideBase));
+  st.setProperty("--side-ink", readable(light ? "#1d2a24" : "#e9f0eb", sideBase));
+  st.setProperty("--side-mute", readable(light ? "#4f5d56" : "#a7c1b1", sideBase));
   if (light) {
     document.body.classList.add("light-side");
-    st.setProperty("--side-ink", "#1d2a24"); st.setProperty("--side-mute", "#4f5d56"); st.setProperty("--side-hover", "rgba(0,0,0,.06)");
+    st.setProperty("--side-hover", "rgba(0,0,0,.06)");
   }
 }
 const SHAPES = [["star", "Star"], ["circle", "Circle"], ["rounded", "Rounded"], ["square", "Square"]];
@@ -2166,6 +2270,9 @@ function savedColors() {
     if (c && LEGACY && c.name === LEGACY.theme) c.name = "Emerald";   // a saved choice under the old name still selects it
     return c;
   } catch { return null; }
+}
+function dialogClose(close) {
+  return h("button", { type: "button", class: "icon-btn dialog-close", "aria-label": "Close", onclick: close, html: ICON.close });
 }
 function colorMenu() {
   const old = document.querySelector(".color-pop");
@@ -2181,8 +2288,8 @@ function colorMenu() {
     return h("label", { class: "pick" }, label, inp);
   };
   const pop = h("dialog", { class: "color-pop", "aria-label": "Colors", onclose: () => { pop.remove(); $("#colors").focus(); } },
-    h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => pop.close() }, "✕"),
-    h("h2", {}, "Colors"),
+    dialogClose(() => pop.close()),
+    h("h2", { tabindex: "-1", autofocus: true }, "Colors"),
     h("div", { class: "swatches" }, PRESETS.map(p => {
       const sw = h("i"); sw.style.background = `linear-gradient(135deg, ${p.side} 0 55%, ${p.action} 55% 80%, ${p.accent} 80%)`;
       return h("button", { type: "button", class: "swatch" + (cur.name === p.name ? " on" : ""), "data-name": p.name, onclick: () => set({ ...p }) }, sw, p.name);
@@ -2247,6 +2354,7 @@ async function init() {
   $("#theme").addEventListener("click", () => {
     const dark = document.documentElement.classList.toggle("dark");
     localStorage.setItem("multaqa-theme", dark ? "dark" : "light");
+    applyColors(savedColors());
   });
   if (!LIVE) {
     document.body.classList.add("ro");
@@ -2276,7 +2384,7 @@ async function init() {
   $("#sync").addEventListener("click", async () => {
     const b = $("#sync"); b.disabled = true; b.textContent = "Syncing…";
     try { await syncNow(); }
-    finally { b.disabled = false; b.textContent = "Sync with GitHub"; }
+    finally { b.disabled = false; b.textContent = "Sync spaces"; }
   });
   let restoringHash = false;
   window.addEventListener("hashchange", async e => {
@@ -2341,7 +2449,7 @@ init().catch(e => {   // e.g. the Mac is asleep, or Tailscale is off on this pho
     h("h1", {}, "Can't reach Multaqa"),
     h("p", {}, "The computer that runs Multaqa didn't answer. Check that it's awake and that Tailscale is on, on this device and on that computer."),
     h("p", { class: "muted" }, String(e.message || e)),
-    h("button", { type: "button", class: "btn primary", onclick: () => location.reload() }, "Try again")));
+    h("button", { type: "button", class: "btn primary", onclick: () => location.reload() }, "Retry")));
 });
 
 // ---------- Ask AI: a side panel that runs Claude on this computer with Multaqa's tools only ----------
@@ -2945,7 +3053,7 @@ async function drawAbout() {
     a.app_updates ? `Update available (${a.app_updates})` : "Update to latest");
   if (a.last_sync || a.sync) showSync(a.last_sync || a.sync);
   else $("#sync-result").hidden = true;
-  el.replaceChildren(h("span", { title: `Running since ${a.started}` }, `Multaqa ${a.date} · ${a.commit}`),
+  el.replaceChildren(h("span", { title: `Running since ${a.started}` }, ["Multaqa", a.date, a.commit].filter(Boolean).join(" · ")),
     a.can_update ? btn : h("span", { class: "upd-note", title: "Updates are applied on the computer that runs Multaqa" }, a.app_updates ? "Update waiting" : ""));
 }
 async function updateApp(btn) {

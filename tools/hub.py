@@ -796,12 +796,15 @@ class Project:
             if DOC_RE.match(rel) and self._try(p) and p.is_file():
                 yield rel, p
 
+    @staticmethod
+    def _doc_title(text, path):
+        return next((line[2:].strip() for line in text.splitlines() if line.startswith("# ")), "") or path.stem
+
     def doc_tree(self):
         out = []
         for rel, p in self._docs():
             text, mtime = self._read_with_rev(p)
-            title = next((line[2:].strip() for line in text.splitlines() if line.startswith("# ")), "")
-            out.append({"path": rel, "title": title or p.stem, "mtime": mtime})
+            out.append({"path": rel, "title": self._doc_title(text, p), "mtime": mtime})
         return out
 
     def read_doc(self, rel):
@@ -1158,7 +1161,7 @@ class Project:
                             i = pos
                             break
                 lo = max(0, i - 90)
-                snip = ("…" if lo else "") + " ".join(text[lo:lo + 260].split())
+                snip = ("…" if lo else "") + text[lo:lo + 260].strip()  # keep Markdown line boundaries for display
                 hit = {"kind": kind, "where": where, "at": at, "snippet": snip, **target}
                 order += 1
                 heapq.heappush(hits, (at, -order, hit))
@@ -1166,7 +1169,7 @@ class Project:
                     heapq.heappop(hits)
         for d in self._channel_dirs():
             for m in self.messages(d.name):
-                look("message", f"#{d.name} key {m['key']}", f"{m['by']}: {m['text']}", m["at"],
+                look("message", f"#{d.name} key {m['key']}", f"{m['by']}:\n{REPLY_RE.sub('', m['text'])}", m["at"],
                      channel=d.name, id=m["id"], key=m["key"])
         for t in self.todos():
             if len(hits) == limit:
@@ -1175,7 +1178,8 @@ class Project:
                                            [c.get("text", "") for c in t.get("comments", [])]), id=t["id"])
         if len(hits) < limit:
             for rel, p in self._docs():
-                look("doc", rel, self._read_with_rev(p)[0], path=rel)
+                text = self._read_with_rev(p)[0]
+                look("doc", rel, text, path=rel, title=self._doc_title(text, p))
                 if len(hits) == limit:
                     break
         for e in self.events():
