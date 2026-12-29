@@ -1,7 +1,7 @@
 // Multaqa website: the guided tour and the chapter list. They drive the real app (read-only copy in demo/, same
 // origin) inside the window: an animated cursor "clicks" the sidebar, the app changes view, and a hand-drawn ring
-// marks the small thing the caption talks about. The tour is five stops of about four seconds (under 30 s in all);
-// the seven chapters are for exploring by hand. Play / Pause / Resume, Next and Stop work with mouse and keyboard;
+// marks the small thing the caption talks about. The tour follows the same seven chapters as the buttons.
+// Play / Pause / Resume, Next and Stop work with mouse and keyboard;
 // Escape stops; touching the app clears the cursor and ring and pauses; leaving the screen pauses.
 //
 // Every step runs under a "generation" number. Pause, Stop, Next, a chapter click and a new start all bump it, and
@@ -16,14 +16,13 @@
 
   // The seven chapters. sel: the small thing to point at (text: only the text inside it); prep: put the app in the state the chapter expects
   const CH = [
-    { hash: "#/garden/home", sel: () => q("#main .hero .when"), text: true, cap: "Overview: what's next, task progress, your open items." },
-    { hash: "#/garden/c/general", sel: () => q("#main article.msg.reply .meta"), text: true, cap: "Chat: replies sit under their message, with reactions." },
-    { hash: "#/garden/todo", prep: () => clickIf("#main .tabs button", /^Open/), sel: () => [...doc().querySelectorAll("#main .task-group")].find(g => /^Decide/.test(g.textContent.trim()))?.querySelector("h2"), text: true,
-      cap: "Tasks: grouped items, with who does them." },
-    { hash: "#/garden/cal", prep: () => clickIf("#main .seg button", /^Month$/), sel: () => q("#main .cal-ev"), cap: "Calendar: work days and meetings, also as .ics." },
-    { hash: "#/garden/doc/plan.md", sel: () => q("#main .md h1, #main .md h2"), text: true, cap: "Docs: Markdown in folders, by the team or your AI." },
-    { hash: "#/garden/board", sel: boardNote, cap: "Board: stickies, frames and arrows. Drag to move, scroll to zoom." },
-    { hash: "#/", sel: () => q("#main .home-card h2"), text: true, cap: "Projects: all your projects. Click around." },
+    { hash: "#/garden/home", sel: () => q("#main .hero .when"), text: true },
+    { hash: "#/garden/c/general", sel: () => q("#main article.msg.reply .meta"), text: true },
+    { hash: "#/garden/todo", prep: () => clickIf("#main .tabs button", /^Open/), sel: () => [...doc().querySelectorAll("#main .task-group")].find(g => /^Decide/.test(g.textContent.trim()))?.querySelector("h2"), text: true },
+    { hash: "#/garden/cal", prep: () => clickIf("#main .seg button", /^Month$/), sel: () => q("#main .cal-ev") },
+    { hash: "#/garden/doc/plan.md", sel: () => q("#main .md h1, #main .md h2"), text: true },
+    { hash: "#/garden/board", sel: boardNote },
+    { hash: "#/", sel: () => q("#main .home-card h2"), text: true },
   ];
   // the board's open question; in a small window it starts out of view, so show the whole board once
   function boardNote() {
@@ -31,11 +30,10 @@
     if (n && v && !inView(n) && !v.dataset.fitted) { v.dataset.fitted = "1"; q("#main .sb-fit")?.click(); }
     return n;
   }
-  const AUTO = [0, 1, 2, 3, 5];   // the tour: Overview, Chat, Tasks, Calendar, Board
 
   const ui = {};
   // mode: "idle", "tour" (the timed tour) or "manual" (a chapter was picked: it drives the app there and waits)
-  let mode = "idle", ci = -1, ai = -1, gen = 0, timer = 0, paused = false, ctl = null, resizeT = 0, visible = true;
+  let mode = "idle", ci = 0, gen = 0, timer = 0, paused = false, resizeT = 0, visible = true;
   const hooked = new WeakSet();
 
   function doc() { try { return ui.frame.contentDocument; } catch { return null; } }
@@ -158,6 +156,11 @@
 
   function syncChapters() {
     [...ui.chapters.querySelectorAll(".chap")].forEach((b, k) => { if (k === ci) b.setAttribute("aria-current", "step"); else b.removeAttribute("aria-current"); });
+    const current = ui.chapters.querySelector('[aria-current="step"]');
+    if (current && ui.chapters.scrollWidth > ui.chapters.clientWidth) {
+      const row = ui.chapters.getBoundingClientRect(), b = current.getBoundingClientRect();
+      if (b.left < row.left || b.right > row.right) ui.chapters.scrollLeft += b.left - row.left - (row.width - b.width) / 2;
+    }
     ui.chapN.textContent = `${ci + 1} of ${CH.length}`;
   }
   function setCap(text) { ui.bar.hidden = !text; ui.cap.textContent = text || ""; }
@@ -168,11 +171,11 @@
   async function go(n) {
     const my = ++gen, t0 = performance.now();
     clearTimeout(timer);
-    ctl?.abort(); ctl = null;
     ci = n;
     ui.fail.hidden = true;
     syncChapters(); syncButtons();
     hideRing();
+    ui.cap.textContent = "";
     if (!(await ready(my))) { if (my === gen) fail(); return; }
     const s = CH[ci];
     if (win().location.hash !== s.hash) {
@@ -201,15 +204,16 @@
       if (!await sleep(450, my)) return;
       if (ringable(r)) ring(boxOf(target, s.text)); else hideRing();
     }
-    setCap(s.cap);   // the target is on screen: now say what it is
+    const button = ui.chapters.querySelector('[aria-current="step"]');
+    setCap(button.querySelector(".ch-t").textContent + " — " + button.querySelector(".ch-d").textContent);
     if (mode === "tour" && !paused) schedule(my, Math.max(400, STEP_MS - (performance.now() - t0)));
   }
   function schedule(my, ms) {
     clearTimeout(timer);
-    timer = setTimeout(() => { if (my !== gen) return; if (ai < AUTO.length - 1) { ai++; go(AUTO[ai]); } else stop(true); }, ms);
+    timer = setTimeout(() => { if (my === gen) next(); }, ms);
   }
   function fail() {   // the app never drew a page: say so, and offer another try
-    mode = "idle"; paused = false; ai = -1;
+    mode = "idle"; paused = false;
     clearOverlay();
     ui.fail.hidden = false;
     syncButtons();
@@ -219,56 +223,60 @@
   function syncButtons() {
     const running = mode === "tour";
     ui.start.hidden = running;
+    ui.explore.hidden = running || !ui.fail.hidden;
     ui.pause.hidden = ui.next.hidden = ui.skip.hidden = !running;
     ui.pause.textContent = paused ? "Resume" : "Pause";
-    ui.next.textContent = ai === AUTO.length - 1 ? "Finish" : "Next";
-    ui.count.textContent = running ? `${ai + 1} of ${AUTO.length}` : "";
+    ui.chapN.parentElement.hidden = running;
+    ui.next.textContent = ci === CH.length - 1 ? "Finish" : "Next";
+    ui.count.textContent = running ? ui.chapN.textContent : "";
   }
   function reveal() {   // the whole window on screen, with the least scrolling
-    ui.body.scrollIntoView({ block: "nearest", behavior: reduced.matches ? "auto" : "smooth" });
+    // Keep room below the phone preview for the caption.
+    const target = wide.matches ? ui.body : ui.side;
+    target.scrollIntoView({ block: wide.matches ? "nearest" : "start", behavior: reduced.matches ? "instant" : "smooth" });
   }
-  function exploring(on) {   // phones: the app only takes touches after "Explore app"
+  function exploring(on) {   // phones: the app only takes touches after "Tap to explore"
+    ui.frame.inert = !wide.matches && !on;
     ui.wrap.classList.toggle("exploring", on);
     ui.explore.setAttribute("aria-pressed", String(on));
-    ui.explore.textContent = on ? "Done exploring" : "Explore app";
+    ui.explore.textContent = on ? "Done" : "Tap to explore";
   }
   function start() {
     if (mode === "tour") return;
     if (ui.frame.getAttribute("loading") === "lazy") ui.frame.removeAttribute("loading");
     const from = document.activeElement;   // Play disappears: keep the keyboard on the tour's buttons
     exploring(false);
-    mode = "tour"; paused = false; ai = 0;
+    mode = "tour"; paused = false;
     reveal();
-    go(AUTO[0]);
-    if (from === ui.start || from === $("#pill")) ui.pause.focus({ preventScroll: true });
+    go(0);
+    if (from === ui.start) ui.pause.focus({ preventScroll: true });
   }
   function chapter(n) {   // a chapter button: drive the app there and stay there (no tour, no timer)
     if (ui.frame.getAttribute("loading") === "lazy") ui.frame.removeAttribute("loading");
     reveal();
-    if (mode === "tour") { mode = "manual"; paused = false; ai = -1; }
-    else mode = "manual";
+    mode = "manual"; paused = false;
     go(n);
   }
   function pause(on = !paused) {
     if (mode !== "tour") return;
     paused = on;
-    if (on) { gen++; clearTimeout(timer); ctl?.abort(); ctl = null; }   // whatever was in flight is dropped
+    if (on) { gen++; clearTimeout(timer); }   // whatever was in flight is dropped
     syncButtons();
-    if (!on) go(AUTO[ai]);   // resume deliberately: the current stop again, then on
+    if (!on) go(ci);   // resume deliberately: the current stop again, then on
   }
   function next() {
     if (mode !== "tour") return;
-    if (ai < AUTO.length - 1) { ai++; go(AUTO[ai]); } else stop(true);
+    if (ci < CH.length - 1) go(ci + 1); else stop(true);
   }
   function stop(finished) {
     if (mode !== "tour") return;
     const hadFocus = ui.side.contains(document.activeElement) || document.activeElement === document.body;
     gen++; clearTimeout(timer);
-    mode = "idle"; paused = false; ai = -1;
+    mode = "idle"; paused = false;
     clearOverlay();
     ui.fail.hidden = true;
     syncButtons();
-    setCap(finished ? "That's the tour. Click around, or play it again." : "Tour stopped. Click around or pick a chapter.");
+    setCap(finished ? "Tour complete. Pick a chapter or play again." : "Tour stopped. Pick a chapter or play again.");
     if (hadFocus) ui.start.focus({ preventScroll: true });
   }
 
@@ -279,11 +287,15 @@
     hooked.add(d);
     const touched = () => { dismissHint(); clearOverlay(); if (mode === "tour" && !paused) pause(true); };
     d.addEventListener("pointerdown", touched, true);
-    d.addEventListener("keydown", e => { if (mode === "tour" && e.key === "Escape") stop(false); else touched(); }, true);
+    d.addEventListener("keydown", e => {
+      if (e.key === "Escape" && mode === "tour") stop(false);
+      else if (e.key === "Escape" && !wide.matches && !e.defaultPrevented) { exploring(false); ui.explore.focus(); }
+      else touched();
+    });
   }
   // the page changed size: put the ring and the board back on their targets (whatever the tour is doing)
   function refreshGeometry() {
-    if (ci < 0 || !ui.ring.classList.contains("on")) return;
+    if (!ui.ring.classList.contains("on")) return;
     const t = CH[ci].sel();
     if (t && inView(t)) { const r = boxOf(t, CH[ci].text); if (ringable(r)) ring(r); }
   }
@@ -296,25 +308,29 @@
       start: $("#tour-start"), pause: $("#tour-pause"), next: $("#tour-next"), skip: $("#tour-skip"), explore: $("#explore"), wrap: $(".window-wrap"),
     });
     if (!ui.frame) return;
-    ci = 1;   // the demo opens on #general
-    syncChapters(); syncButtons();
+    syncButtons();
     ui.start.addEventListener("click", () => start());
     ui.pause.addEventListener("click", () => pause());
     ui.next.addEventListener("click", next);
     ui.skip.addEventListener("click", () => stop(false));
-    ui.explore.addEventListener("click", () => { const on = ui.explore.getAttribute("aria-pressed") !== "true"; if (on && mode === "tour") stop(false); if (on) clearOverlay(); exploring(on); });
+    ui.explore.addEventListener("click", () => {
+      const on = !ui.wrap.classList.contains("exploring");
+      if (on) { gen++; clearOverlay(); setCap(""); }
+      exploring(on);
+    });
     $("#tour-retry").addEventListener("click", () => {
       ui.fail.hidden = true;
       try { win().location.reload(); } catch { ui.frame.src = ui.frame.src; }
-      mode = "tour"; paused = false; ai = 0; syncButtons();
-      go(AUTO[0]);
+      start();
+      ui.pause.focus({ preventScroll: true });
     });
     ui.chapters.addEventListener("click", e => { const b = e.target.closest(".chap"); if (b) chapter(+b.dataset.ch); });
     document.addEventListener("keydown", e => { if (e.key === "Escape" && mode === "tour") stop(false); });
     ui.vDesktop.addEventListener("click", () => setView(false, true));
     ui.vPhone.addEventListener("click", () => setView(true, true));
-    setView(remembered(), false);
-    wide.addEventListener("change", () => setView(remembered(), false));
+    function resizeView() { setView(remembered(), false); exploring(false); syncChapters(); }
+    resizeView();
+    wide.addEventListener("change", resizeView);
     ui.frame.addEventListener("load", hookFrame);
     hookFrame();   // the frame may have finished loading before this ran
     // the tour waits while its window is off screen
