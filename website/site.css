@@ -164,7 +164,9 @@ h3 { font-size: 1.3rem; }
 .mini-msg.reply { margin-left: 1.2em; padding-left: .8em; border-left: 3px solid var(--emerald); }
 .mini-todos { display: flex; flex-direction: column; gap: .4em; margin-top: 16px; padding-top: .7em; border-top: 1px solid var(--line); }
 .mini-todo { display: flex; align-items: center; gap: .55em; }
-.mini-todo i { flex: none; width: 1.15em; height: 1.15em; border-radius: 4px; border: 2px solid var(--emerald); background: var(--emerald); }
+.mini-todo i { display: grid; place-items: center; flex: none; width: 1.15em; height: 1.15em; border-radius: 4px; border: 2px solid var(--emerald); background: var(--emerald); }
+.mini-todo i::after { content: ""; width: .36em; height: .66em; border: solid white; border-width: 0 2px 2px 0;
+  transform: translateY(-.08em) rotate(45deg); }
 .mini-todo > span { color: var(--mute); text-decoration: line-through; }
 .tag-after { position: absolute; right: 4%; top: 4%; z-index: 25; rotate: 4deg; padding: .55em 1em; border-radius: 999px; background: var(--gold); color: #1d1606; font: 800 clamp(12px, 2.7cqw, 15px)/1 var(--font); box-shadow: 0 10px 24px -12px rgba(0, 0, 0, .6); }
 
@@ -403,7 +405,7 @@ h3 { font-size: 1.3rem; }
 /* set it up */
 .how { padding: 72px 0 64px; background: var(--paper); }
 .how .sec-lede { margin-bottom: 0; }
-.setup-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; margin-top: 12px; }
+.setup-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 12px; }
 .license { display: inline-flex; align-items: center; min-height: 44px; font-size: 1rem; font-weight: 800; }
 .methods { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(100%, 440px); }
 .methods button { background: none; color: var(--mute); border: 0; border-bottom: 3px solid var(--line-strong); min-height: 48px; padding: 6px; font: 800 1rem/1.3 var(--font); cursor: pointer; }
@@ -476,40 +478,20 @@ details p { color: #2b3832; padding-bottom: 6px; max-width: 58ch; margin: 0 0 10
   .js .v-ai:not(.play) .m { opacity: 0; }
   .js .v-ai.play .m-q { animation: rise .5s var(--ease) .2s both; }
   .js .v-ai.play .m-a { animation: rise .5s var(--ease) 1s both; }
-  /* git */
-  .js .v-git:not(.play) .c { opacity: 0; }
-  .js .v-git.play .c1 { animation: rise .45s var(--ease) .2s both; }
-  .js .v-git.play .c2 { animation: rise .45s var(--ease) .8s both; }
-  .js .v-git.play .c3 { animation: rise .45s var(--ease) 1.4s both; }
+  /* Host details stay visible. Only the sync button changes state. */
   .js .v-git.play .g-sync { animation: press .3s 2.1s both; }
   .js .v-git.play .g-sync-a { animation: fade .3s reverse 2.4s both; }
   .js .v-git:not(.play) .g-sync-a { opacity: 1; }
   .js .v-git:not(.play) .g-sync-b { opacity: 0; }
   .js .v-git.play .g-sync-b { animation: fade .3s 2.4s both; }
-  /* phone */
-  .js .v-phone:not(.play) .ph-allow li, .js .v-phone:not(.play) .ph-msg, .js .v-phone:not(.play) .tn-head { opacity: 0; }
-  .js .v-phone.play .tn-head { animation: fade .35s .8s both; }
-  .js .v-phone.play .ph-msg.first { animation: rise .4s var(--ease) .2s both; }
-  .js .v-phone.play .ph-msg.me { animation: rise .4s var(--ease) .6s both; }
-  .js .v-phone.play .ph-allow li:nth-child(1) { animation: popin .4s var(--spring) 1s both; }
-  .js .v-phone.play .ph-allow li:nth-child(2) { animation: popin .4s var(--spring) 1.3s both; }
-  .js .v-phone.play .ph-allow li:nth-child(3) { animation: shake .5s ease 1.7s both; }
-  /* pc */
-  .js .v-pc:not(.play) .pc-out, .js .v-pc:not(.play) .pc-badges span { opacity: 0; }
-  .js .v-pc.play .pc-out { animation: fade .3s .7s both; }
-  .js .v-pc.play .pc-badges span { animation: popin .4s var(--spring) both; }
-  .js .v-pc.play .pc-badges span:nth-child(1) { animation-delay: 1.1s; } .js .v-pc.play .pc-badges span:nth-child(2) { animation-delay: 1.3s; }
-  .js .v-pc.play .pc-badges span:nth-child(3) { animation-delay: 1.45s; } .js .v-pc.play .pc-badges span:nth-child(4) { animation-delay: 1.6s; }
 }
 @keyframes rise { from { opacity: 0; transform: translateY(14px); } }
 @keyframes slidein { from { opacity: 0; transform: translateX(-26px); } }
 @keyframes pop { from { opacity: 0; scale: .35; } }
-@keyframes popin { from { opacity: 0; transform: scale(.4); } }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes tick { from { background: none; border-color: var(--line-strong); transform: scale(.6); } }
 @keyframes done { from { color: var(--ink); text-decoration-color: transparent; } }
 @keyframes press { 50% { transform: scale(.94); } }
-@keyframes shake { 0% { opacity: 0; } 30% { opacity: 1; transform: translateX(-5px); } 50% { transform: translateX(5px); } 70% { transform: translateX(-3px); } }
 
 /* ================= the set-up timeline (emerald: it is progress) ================= */
 .timeline { position: relative; padding-left: 46px; }
@@ -526,7 +508,12 @@ details p { color: #2b3832; padding-bottom: 6px; max-width: 58ch; margin: 0 0 10
   .hero-head { align-self: start; }
   .stage { max-width: 640px; width: 100%; margin: 14px auto 8px; }
   .app-layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
-  .chapters { flex-direction: row; overflow-x: auto; border-left: 0; gap: 6px; }
+  .chapters { flex-direction: row; overflow-x: auto; border-left: 0; gap: 6px; scroll-padding-inline: 20px; }
+  .chapters.more-left { --left-edge: transparent; }
+  .chapters.more-right { --right-edge: transparent; }
+  .chapters:is(.more-left, .more-right) {
+    mask-image: linear-gradient(to right, var(--left-edge, black), black 20px, black calc(100% - 20px), var(--right-edge, black)); }
+  .chapters:is(.more-left, .more-right) + .chap-count .scroll-cue { display: block; float: right; }
   .chap { width: auto; margin: 0; border: 1px solid var(--line-strong); border-radius: 999px; padding: 0 12px; min-height: 44px; display: flex; align-items: center; background: var(--card); font-size: 14px; white-space: nowrap; }
   .chap[aria-current="step"] { border-color: var(--emerald); border-left: 1px solid var(--emerald); background: var(--emerald-soft); box-shadow: inset 0 0 0 1px var(--emerald); }
   .chap[aria-current="step"] .ch-d { display: none; }
@@ -646,9 +633,6 @@ details p { color: #2b3832; padding-bottom: 6px; max-width: 58ch; margin: 0 0 10
   .mini-row { padding: .25em .4em; }
   .mini-todos { margin-top: 6px; }
   .tag-after { top: 0; right: 4%; rotate: 2deg; }
-}
-@media (max-width: 600px) {
-  .scroll-cue { display: block; float: right; }
 }
 @media (max-width: 400px) {
   .menu-btn { padding: 0 14px; gap: 8px; }

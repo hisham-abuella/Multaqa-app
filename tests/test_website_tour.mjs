@@ -98,6 +98,16 @@ async function main() {
         bub: +getComputedStyle(x('.bub')).opacity, cap: x('#stage-cap').textContent, after: x('#ba-after').getAttribute('aria-pressed'), tagAfter: +getComputedStyle(x('.tag-after')).opacity }; })()`);
       return (r.flip === "One place. Yours." && r.fin && r.mini === 1 && r.w >= 85 && r.reply === 1 && /line-through/.test(r.t1) && r.bub === 0 && /^After/.test(r.cap) && r.after === "true" && r.tagAfter === 1) || JSON.stringify(r);
     });
+    await check("hero: both completed tasks have visible white check marks", async () => {
+      return await p.eval(`(() => {
+        const boxes = [...document.querySelectorAll(".mini-todo i")];
+        return boxes.length === 2 && boxes.every(box => {
+          const tick = getComputedStyle(box, "::after");
+          return box.offsetWidth && tick.content !== "none" && tick.borderRightWidth === "2px" &&
+            tick.borderBottomWidth === "2px" && tick.borderRightColor === "rgb(255, 255, 255)" && tick.transform !== "none";
+        });
+      })()`) || "missing check marks";
+    });
     await check("hero: the story takes 4.2 s (turn at 1.5, window at 2.4, rest at 4.2), with no wandering cursor, no second stroke", async () => {
       await p.eval("window.__t = []; const st = document.querySelector('#stage'); const t0 = performance.now(); new MutationObserver(() => window.__t.push([st.dataset.step, Math.round(performance.now() - t0)])).observe(st, { attributes: true, attributeFilter: ['data-step'] }); document.querySelector('#replay').click()");
       await waitFor(() => p.eval("window.__t.some(x => x[0] === '4')"), { timeout: 8000, msg: "replay never settled" });
@@ -108,6 +118,25 @@ async function main() {
     });
 
     await waitFor(() => p.eval(`!!(${FR}.document && ${FR}.document.querySelector('#main') && ${FR}.document.querySelector('#side a'))`), { msg: "demo app did not render" });
+    const hostVisible = () => p.eval(`(() => {
+      const details = document.querySelectorAll(".pc-out, .pc-badges span, .g-list li, .ph-msg, .tn-head, .ph-allow li");
+      const grid = document.querySelector("#host-grid").getBoundingClientRect();
+      return grid.top >= 0 && grid.bottom <= innerHeight && details.length === 14 &&
+        [...details].every(el => el.offsetHeight && getComputedStyle(el).opacity === "1" && getComputedStyle(el).visibility === "visible");
+    })()`);
+    await check("hosting: details are visible immediately on a jump", async () => {
+      await p.eval("document.querySelector('#host').scrollIntoView({behavior:'instant'})");
+      return await hostVisible() || "missing details on jump";
+    });
+    await check("hosting: fast scroll past the section and back keeps details visible", async () => {
+      await p.eval(`(async () => {
+        for (const id of ["top", "how", "host-grid"]) {
+          document.getElementById(id).scrollIntoView({block:"center", behavior:"instant"});
+          await new Promise(requestAnimationFrame);
+        }
+      })()`);
+      return await hostVisible() || "missing details after fast scroll";
+    });
     await p.eval("document.querySelector('#app').scrollIntoView()");
 
     await check("demo: the project rail shows no stray word \"null\" and the initials sit above the star", async () => {
@@ -261,11 +290,11 @@ async function main() {
         const r = await p.eval(`(() => {
           const q = s => document.querySelector(s), box = s => q(s).getBoundingClientRect();
           const a = box("#tab-manual"), b = box("#tab-agent"), l = box(".license");
-          return { before: box("#how .sec-lede").bottom <= a.top, beside: l.height >= 44 && l.bottom >= a.top - 10 && l.top <= a.bottom,
+          return { before: box("#how .sec-lede").bottom <= l.top, separate: l.height >= 44 && l.bottom + 8 <= a.top && l.left === a.left,
             match: a.width === b.width && a.height === b.height && a.height >= 44 && a.top === b.top,
             manual: !q("#manual-setup").hidden && q("#ai-setup").hidden };
         })()`);
-        if (!r.before || !r.beside || !r.match || !r.manual) return JSON.stringify(r);
+        if (!r.before || !r.separate || !r.match || !r.manual) return JSON.stringify(r);
         const arrow = key => p.eval(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'${key}', bubbles:true}))`);
         await p.eval("document.querySelector('#tab-manual').focus()");
         await arrow("ArrowRight");
@@ -385,6 +414,30 @@ async function main() {
     await p.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await p.goto(site);
     await endStates("390 animations", false);
+    await check("chapter cue and fade follow overflow through 960px and disappear when the row fits", async () => {
+      for (const width of [390, 600, 620, 760, 960]) {
+        await p.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        const state = await p.eval(`(async () => {
+          const row = document.querySelector("#chapters"), cue = document.querySelector(".scroll-cue");
+          const read = async () => {
+            await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);
+            const overflow = row.scrollWidth > row.clientWidth;
+            return { overflow, cue: !!cue.offsetWidth, fade: getComputedStyle(row).maskImage !== "none" };
+          };
+          const normal = await read(), label = row.querySelector(".ch-t"), old = label.textContent;
+          try {
+            label.textContent = old.repeat(12);
+            const long = await read();
+            row.scrollLeft = row.scrollWidth;
+            await read();
+            return { normal, long, end: row.matches(".more-left:not(.more-right)") };
+          } finally { label.textContent = old; row.scrollLeft = 0; }
+        })()`);
+        const {normal, long, end} = state;
+        if (normal.cue !== normal.overflow || normal.fade !== normal.overflow || (width === 960 && normal.overflow) ||
+            !long.overflow || !long.cue || !long.fade || !end) return width + " " + JSON.stringify(state);
+      }
+    });
     // ---- phones: layout, nav, tap sizes ----
     const phone = async (w, h) => {
       await p.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: true });

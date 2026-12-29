@@ -235,10 +235,11 @@ function daysSince(built, today) {
 const replyHeader = /^Re: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) - (.+?)(?: #\d+)?\n+/;
 function plainPreview(text) {
   return text.replace(replyHeader, "").split(/\r?\n/).map(line => {
+    const heading = /^…?#{1,6}\s/.test(line.trim());
     line = line.trim().replace(/^(…?)(?:#{1,6}\s+|>\s*)/, "$1").replace(/\s+#+$/, "");
     if (line.includes("|") && /^…?[|:\s-]+$/.test(line)) return "";
-    return line.replace(/^\||\|$/g, "").replace(/\s*\|\s*/g, " · ");
-  }).join(" ").replace(/[*`]/g, "").replace(/\s+/g, " ").trim();
+    return line.replace(/^\||\|$/g, "").replace(/\s*\|\s*/g, " · ") + (heading ? " —" : "");
+  }).join(" ").replace(/[*`]/g, "").replace(/\s+/g, " ").trim().replace(/ —$/, "");
 }
 const foldText = s => String(s || "").normalize("NFKD").replace(/[\u064B-\u065F\u0670\u0640\u06D6-\u06ED]/g, "").replace(/ٱ/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").toLowerCase();
 function staticSearch(query, limit, all) {
@@ -260,8 +261,12 @@ function staticSearch(query, limit, all) {
         }
         index = offset;
       }
-      const lo = Math.max(0, index - 90);
-      hits.push({ kind, where, at, project: slug, snippet: (lo ? "…" : "") + text.slice(lo, lo + 260), ...extra });
+      const lo = Math.max(0, index - 90), hi = lo + 260;
+      let before = text.slice(lo, index), after = text.slice(index, hi);
+      if (lo && /\S/.test(text[lo - 1])) before = before.replace(/^\S+(?=\s)/, "");
+      if (hi < text.length && /\S/.test(text[hi])) after = after.replace(/\s\S+$/, "");
+      const snippet = before + after;
+      hits.push({ kind, where, at, project: slug, snippet: (lo ? "…" : "") + snippet.trim() + (hi < text.length ? "…" : ""), ...extra });
     };
     for (const [ch, msgs] of Object.entries(D.messages)) for (const m of msgs) look("message", `#${ch} key ${m.key}`, `${m.by}:\n${m.text.replace(replyHeader, "")}`, m.at, { id: m.id, channel: ch });
     for (const t of D.todo) look("todo", t.id, [t.text, t.who, t.group, ...(t.comments || []).map(c => c.text)].join(" "));
@@ -415,15 +420,15 @@ function mark(project, size = "") {
 }
 
 function drawRail() {
-  const rail = $("#rail"), home = atHome();
-  rail.replaceChildren(h("a", { class: "proj home" + (home ? " on" : ""), href: "#/", title: "All projects", "aria-label": "Home: all projects",
-    "aria-current": home ? "page" : null }, h("span", { class: "mark logo", "aria-hidden": "true" }, h("img", { src: "icons/icon-192.png", alt: "" })),
+  const rail = $("#rail"), home = atHome(), adding = parseHash().view === "new-project";
+  rail.replaceChildren(h("a", { class: "proj home" + (home && !adding ? " on" : ""), href: "#/", title: "All projects", "aria-label": "Home: all projects",
+    "aria-current": home && !adding ? "page" : null }, h("span", { class: "mark logo", "aria-hidden": "true" }, h("img", { src: "icons/icon-192.png", alt: "" })),
     h("span", { class: "proj-name" }, "Home")),
   ...S.projects.map(p => h("a", {
     class: "proj" + (p.slug === P && !home ? " on" : ""), href: R("home", p.slug), title: p.name + (p.description ? "\n" + p.description : ""),
     "aria-label": "Project " + p.name, "aria-current": p.slug === P && !home ? "page" : null,
   }, mark(p), h("span", { class: "proj-name" }, p.name))),
-  ...(LIVE ? [h("a", { class: "proj add write", href: "#/new-project", title: "New project", "aria-label": "New project" },
+  ...(LIVE ? [h("a", { class: "proj add write" + (adding ? " on" : ""), "aria-current": adding ? "page" : null, href: "#/new-project", title: "New project", "aria-label": "New project" },
     h("span", { class: "mark plus", "aria-hidden": "true" }, icon("plus")), h("span", { class: "proj-name" }, "New"))] : []));   // (not null: replaceChildren(null) draws the word "null")
 }
 
@@ -548,7 +553,7 @@ function drawNav() {
 
   const g = S.git || {};
   const local = !g.unavailable && !g.remote;
-  const status = g.unavailable ? "Git status unavailable" : local ? "Local only. Sync saves changes on this computer." : gitWords(g.branch);
+  const status = g.unavailable ? "Git status unavailable" : local ? "Local only" : gitWords(g.branch);
   $("#gitline").replaceChildren(...(LIVE ? [...(S.project.space_name ? [h("bdi", {}, S.project.space_name), " · "] : []), status,
     g.dirty ? " · Local changes pending" : "", ...(local ? [" ", h("a", { href: "#/spaces" }, "Manage spaces")] : [])] : ["Read-only copy"]));
   $("#gitline").title = g.branch || "";
@@ -767,19 +772,21 @@ async function viewHome() {
       next.where || next.who ? h("div", { class: "event-meta" }, next.where ? h("bdi", {}, next.where) : null,
         next.where && next.who ? " · " : "", next.who ? h("bdi", {}, next.who) : null) : null)
       : h("h2", { dir: "auto", class: "next" }, S.project.description || S.project.name),
-    h("div", { class: "hero-meta" }, meter, h("span", {}, `${done} of ${todo.length} items done`),
-      h("a", { href: R("todo") }, "Open tasks")));
+    h("div", { class: "hero-meta" }, meter, h("span", {}, `${done} of ${todo.length} tasks done`),
+      h("a", { href: R("todo") }, "See tasks")));
 
   const personal = (me() ? mine : open).slice(0, 7);
   const grid = h("div", { class: "overview" },
     hero,
     h("div", { class: "summary" },
-      panel("p-mine", personal.length ? (me() ? "Yours to do" : "Open items") : me() ? "No open tasks for you" : "No open tasks",
+      panel("p-mine", personal.length ? (me() ? "Yours to do" : "Open tasks") : me() ? "No open tasks for you" : "No open tasks",
         personal.length ? h("ul", { class: "rows" }, personal.map(t => rowLink(RQ("t=" + t.id, "todo"), t.text, t.ref ? h("bdi", { class: "chip ref" }, t.ref) : null))) : null),
       panel("p-decide", decide.length ? "Waiting on a decision" : "No pending decisions",
         decide.length ? h("ul", { class: "rows" }, decide.map(t => rowLink(RQ("t=" + t.id, "todo"), t.text))) : null),
-      panel("p-today", h("a", { href: R("cal") }, todays.length ? "Also today" : next?.start <= today ? "Nothing else today" : "Nothing scheduled today"),
-        todays.length ? h("ul", { class: "rows" }, todays.map(e => rowLink(eventLink(e), evName(e), h("span", {}, eventTime(e))))) : null)),
+      todays.length ? panel("p-today", h("a", { href: R("cal") }, "Also today"),
+        h("ul", { class: "rows" }, todays.map(e => rowLink(eventLink(e), evName(e), h("span", {}, eventTime(e))))))
+        : h("div", { class: "p-today muted" }, next?.start <= today ? "Nothing else today" : "Nothing scheduled today",
+          " ", h("a", { href: R("cal") }, "See the calendar"))),
     panel("p-feed", "Latest in channels", h("span", { class: "muted", role: "status" }, "Loading…")));
   frame(S.project.name, "Overview", scroll(page("wide", grid)));
   const results = await conversations;
@@ -991,7 +998,14 @@ function fillSpaces(f, spaces) {
       sel.append(h("option", { value: sp.id }, `${sp.name} (${who})`));
     }
     sel.closest("label").hidden = sps.length < 2;
-    if (sps.length === 1) f.querySelector(".form-actions").before(h("small", {}, "Create in ", h("bdi", {}, sps[0].name)));
+    const destination = h("small", { role: "status" });
+    $(".form-actions", f).before(destination);
+    const showDestination = () => {
+      const sp = sps[sel.selectedIndex];
+      destination.replaceChildren("Create in ", h("bdi", {}, sp.name), sp.local_only ? " · Local only" : "");
+    };
+    sel.addEventListener("change", showDestination);
+    showDestination();
     const b = f.querySelector(".form-actions .btn.primary"); b.disabled = false; b.removeAttribute("title");
   }).catch(() => {
     const error = loadError("Couldn't load spaces.", () => { error.remove(); fillSpaces(f); });
@@ -1053,7 +1067,7 @@ async function viewChannel(name) {
     const isNew = seenBefore !== undefined && m.id >= seenBefore;
     list.append(h("article", { class: "msg" + (isReply ? " reply" : "") + (isNew ? " new" : "") + (cont ? " cont" : "") + (isAI(m.by) ? " ai" : "") + (String(m.id) === hit ? " hit" : ""),
                                id: "m" + m.id, "data-key": m.key },
-      h("div", { class: "gutter" }, cont ? time(m.at).replace(/ [AP]M/, "") : ""),
+      h("div", { class: "gutter" }),
       h("div", { class: "body" },
         cont ? null : h("header", { class: "meta" }, h("bdi", { class: "who" }, m.by), isAI(m.by) ? h("span", { class: "app" }, "AI") : null,
           h("time", { class: "time", datetime: m.at.replace(" ", "T"), title: m.at }, isReply && day(m.at) !== day(byKey.get(m.thread).at) ? `${dayLabel(day(m.at))} ${time(m.at)}` : time(m.at))),
@@ -1061,6 +1075,7 @@ async function viewChannel(name) {
       h("button", { class: "msg-more", type: "button", "aria-label": "More message actions", "aria-expanded": "false",
         "aria-controls": "actions-" + m.id }, icon("more")),
       h("div", { class: "actions", id: "actions-" + m.id, role: "group", "aria-label": "Message actions" },
+        cont ? h("time", { class: "time", datetime: m.at.replace(" ", "T") }, time(m.at)) : null,
         h("button", { class: "write", onclick: () => react(proj, name, m, "👍"), title: "Like", "aria-label": "Like" }, "👍"),
         h("button", { class: "write", onclick: e => emojiPicker(e.currentTarget, em => react(proj, name, m, em)), title: "Add a reaction", "aria-label": "Add a reaction" }, icon("smile")),
         isReply ? null : h("button", { class: "write", onclick: () => { replyTo = m; drawComposer(); } }, "Reply"),
@@ -1327,7 +1342,7 @@ function trackEdit(form, view, item) {
         draft.item = saved;
       }
       if (P !== proj || parseHash().view !== view) return;
-      editing = false; await refresh(true); toast(todo ? "Item changed" : "Event changed");
+      editing = false; await refresh(true); toast(todo ? "Task changed" : "Event changed");
     } catch (err) {
       if (form.isConnected && form.closest("dialog[open]")) {
         const error = h("div", { class: "edit-error", role: "alert", dir: "auto" }, err.message);
@@ -1377,9 +1392,9 @@ async function viewTodo() {
     e.preventDefault(); if (needName()) return;
     try { await api("/api/todo", Object.fromEntries(new FormData(e.target)), proj); if (!current()) return; e.target.reset(); await refresh(true); } catch (err) { toast(err.message); }
   } },
-    countText(h("input", { name: "text", placeholder: "Add an item", required: true, "aria-label": "New item" }), 300),
+    countText(h("input", { name: "text", placeholder: "Add a task", required: true, "aria-label": "New task" }), 300),
     countText(h("input", { name: "who", placeholder: "Who", size: 9, "aria-label": "Who" }), 120), countText(h("input", { name: "group", placeholder: "Group or day", size: 12, "aria-label": "Group or day" }), 120),
-    h("button", { class: "btn primary" }, "Add item"));
+    h("button", { class: "btn primary" }, "Add task"));
 
   const row = t => {
     const cs = t.comments || [];
@@ -1428,7 +1443,7 @@ async function viewTodo() {
           h("div", { class: "md", html: md(c.text) }))),
         cs.length ? null : h("p", { class: "muted" }, "No comments yet."),
         h("div", { class: "addc write" }, input, h("button", { class: "btn", onclick: addC }, "Comment"),
-          h("button", { class: "btn", onclick: ev => editTodo(ev.currentTarget.closest(".thread"), t) }, "Edit item"))) : null);
+          h("button", { class: "btn", onclick: ev => editTodo(ev.currentTarget.closest(".thread"), t) }, "Edit task"))) : null);
   };
   const empty = todoFilter === "done" ? "No completed tasks yet."
     : todoFilter === "mine" ? (me() ? "No open tasks assigned to you." : "Add your name in the sidebar to see your tasks.")
@@ -1453,7 +1468,7 @@ async function viewTodo() {
 
 function editTodo(box, t) {
   const f = h("form", { class: "quick-add edit-form" },
-    countText(h("input", { name: "text", value: t.text, required: true, "aria-label": "Item" }), 300),
+    countText(h("input", { name: "text", value: t.text, required: true, "aria-label": "Task" }), 300),
     countText(h("input", { name: "who", value: t.who || "", placeholder: "Who", size: 12, "aria-label": "Who" }), 120),
     countText(h("input", { name: "group", value: t.group || "", placeholder: "Group or day", size: 12, "aria-label": "Group or day" }), 120),
     countText(h("input", { name: "ref", value: t.ref || "", placeholder: "Ref", size: 6, "aria-label": "Reference" }), 120),
@@ -1547,18 +1562,19 @@ async function viewCal() {
     if (CAL.at.slice(0, 7) === today.slice(0, 7) && view === "month") CAL.pick = today;
     render();
   };
+  const phone = phoneWidth(), month = phone ? "short" : "long";
   const title = view === "week"
     ? (() => { const a = dt(weekStart(CAL.at)), b = dt(addDays(weekStart(CAL.at), 6));
-        return a.getMonth() === b.getMonth() ? a.toLocaleDateString(undefined, { month: "long", year: "numeric" })
+        return a.getMonth() === b.getMonth() ? a.toLocaleDateString(undefined, { month, year: "numeric" })
           : `${a.toLocaleDateString(undefined, { month: "short" })} – ${b.toLocaleDateString(undefined, { month: "short", year: "numeric" })}`; })()
-    : view === "month" ? dt(CAL.at).toLocaleDateString(undefined, { month: "long", year: "numeric" }) : "Everything ahead";
+    : view === "month" ? dt(CAL.at).toLocaleDateString(undefined, { month, year: "numeric" }) : "Everything ahead";
   const setView = v => { CAL.view = v; localStorage.setItem("multaqa-cal-view", v); render(); };
-  const bar = h("div", { class: "cal-bar" },
-    h("h2", { class: "cal-title" }, title),
-    view !== "agenda" ? h("div", { class: "cal-nav" },
+  const nav = view !== "agenda" ? h("div", { class: "cal-nav" },
       h("button", { class: "icon-btn", "aria-label": view === "week" ? "Previous week" : "Previous month", onclick: () => step(-1) }, icon("left")),
       h("button", { class: "btn", onclick: () => { CAL.at = CAL.pick = today; render(); } }, "Today"),
-      h("button", { class: "icon-btn", "aria-label": view === "week" ? "Next week" : "Next month", onclick: () => step(1) }, icon("right"))) : null,
+      h("button", { class: "icon-btn", "aria-label": view === "week" ? "Next week" : "Next month", onclick: () => step(1) }, icon("right"))) : null;
+  const bar = h("div", { class: "cal-bar" },
+    phone ? null : h("h2", { class: "cal-title" }, title), phone ? null : nav,
     h("div", { class: "seg", role: "tablist", "aria-label": "Calendar view" }, ...[["month", "Month"], ["week", "Week"], ["agenda", "Agenda"]].map(([v, l]) =>
       h("button", { role: "tab", "aria-selected": String(v === view), class: v === view ? "on" : "", onclick: () => setView(v) }, l))),
     view !== "agenda" ? h("button", { class: "btn primary write cal-new", onclick: () => newOn(CAL.pick || today) }, "+ New event") : null);
@@ -1569,7 +1585,7 @@ async function viewCal() {
     const end = dt(start);
     end.setMonth(end.getMonth() + 1, 0);   // final day of this month
     const last = addDays(weekStart(localISO(end)), 6);
-    const by = calByDay(evs, first, last), phone = phoneWidth(), max = phone ? 0 : 3;
+    const by = calByDay(evs, first, last), max = phone ? 0 : 3;
     const cells = [];
     const tabDay = CAL.pick >= first && CAL.pick <= last ? CAL.pick : CAL.at;
     const moveTo = cell => {
@@ -1665,8 +1681,12 @@ async function viewCal() {
   // A refresh after Save or Cancel replaces the opening button too.
   const previous = $(".cal-sheet[open]")?.dataset.event;
   const body = scroll(page("cal-page", bar, form, grid), sheet);
-  frame("Calendar", "", body,
-    h("a", { class: "btn", href: LIVE ? `/api/calendar.ics?p=${encodeURIComponent(P)}` : `${P}.ics`, download: `${P}.ics` }, "Export .ics"));
+  const download = h("a", { class: "btn", href: LIVE ? `/api/calendar.ics?p=${encodeURIComponent(P)}` : `${P}.ics`, download: `${P}.ics` }, "Export .ics");
+  if (phone) {
+    const options = h("div", { id: "cal-options", popover: "auto" }, download);
+    frame([h("span", { class: "sr-only" }, "Calendar "), h("span", { class: "cal-title" }, title)], "", body,
+      [nav, h("button", { class: "btn", popovertarget: options.id, "aria-label": "Calendar options" }, icon("more")), options]);
+  } else frame("Calendar", "", body, download);
   if (previous) focusEvent(previous);
   sheet.addEventListener("keydown", e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeSheet(); } });
   for (const row of grid.querySelectorAll(".ev[data-event]")) {
@@ -2214,10 +2234,7 @@ async function viewEdit(path) {
     ["Write", "Split", "Preview"].map((t, k) => h("button", { type: "button", "data-m": modes[k], onclick: () => setMode(modes[k]) }, t)));
   setMode(localStorage.getItem("multaqa-edmode") || "split", false);
   const bar = h("div", { class: "ed-bar" },
-    h("div", { class: "ed-toolbar", role: "toolbar", "aria-label": "Formatting", onscroll: e => {
-      const row = e.currentTarget;
-      row.classList.toggle("at-end", row.scrollLeft + row.clientWidth >= row.scrollWidth - 1);
-    } },
+    h("div", { class: "ed-toolbar", role: "toolbar", "aria-label": "Formatting" },
       MDTOOLS.map(t => t ? h("button", { type: "button", class: "tb", title: t[1], "aria-label": t[1], onmousedown: e => e.preventDefault(), onclick: () => t[2](ta) }, icon(t[0])) : h("span", { class: "tb-sep" }))),
     path ? h("label", { class: "autosave", title: "Save to Multaqa 1.5 s after you stop typing. Your text is always kept on this device too." },
       h("input", { type: "checkbox", checked: auto(), onchange: e => { localStorage.setItem("multaqa-autosave", e.target.checked ? "on" : "off"); upd(); } }), "Autosave") : "",
@@ -2236,6 +2253,16 @@ async function viewEdit(path) {
       bar, banner, h("div", { class: "ed-recovery" }, retry, restore), grid),
     h("span", { class: "btn-row" }, status, path && !G ? docOptions(path) : null, S.ai && LIVE ? h("button", { class: "btn ai-mini", onclick: () => openAI("") }, icon("spark"), "Ask AI") : null,
       h("button", { class: "btn", onclick: cancel }, path ? "Close" : "Cancel"), h("button", { class: "btn primary", onclick: save }, "Save")));
+  const tools = $(".ed-toolbar", bar);
+  const cue = () => {
+    // Measure the buttons without the extra space reserved for the arrow.
+    const last = tools.lastElementChild;
+    tools.classList.toggle("overflow", phoneWidth() && last.offsetLeft + last.offsetWidth > tools.clientWidth);
+    tools.classList.toggle("at-end", tools.scrollLeft + tools.clientWidth >= tools.scrollWidth - 1);
+  };
+  tools.addEventListener("scroll", cue);
+  new ResizeObserver(cue).observe(tools);
+  cue();
   ta.focus(); ta.setSelectionRange(0, 0);
 }
 const edState = {};
@@ -2267,7 +2294,15 @@ function hl(text, q, ranges) {
     }
     ranges.sort((a, b) => a[0] - b[0]);
   }
-  const lo = Math.max(0, (ranges[0]?.[0] || 0) - 48), hi = Math.max(lo + 150, ranges[0]?.[1] || 0);
+  const [start, end] = ranges[0] || [0, 0];
+  let lo = Math.max(0, start - 48);
+  while (lo && lo < start && chars[lo - 1] !== " ") lo++;
+  if (lo === start) while (lo && chars[lo - 1] !== " ") lo--;
+  while (chars[lo] === " ") lo++;
+  let hi = Math.min(chars.length, Math.max(lo + 150, end));
+  while (hi < chars.length && hi > end && chars[hi] !== " ") hi--;
+  if (hi === end) while (hi < chars.length && chars[hi] !== " ") hi++;
+  while (chars[hi - 1] === " ") hi--;
   let out = lo ? "…" : "", pos = lo;
   for (const [start, end] of ranges) {
     if (start >= hi) break;
@@ -2361,7 +2396,7 @@ function readable(hex, background) {
 }
 function applyColors(c) {
   const root = document.documentElement, st = root.style;
-  const names = ["--on-action", "--deep", "--deeper", "--emerald", "--gold", "--goldtext", "--gold-soft",
+  const names = ["--action-fill", "--on-action", "--deep", "--deeper", "--emerald", "--gold", "--goldtext", "--gold-soft",
     "--on-gold", "--side-accent", "--side-ink", "--side-mute", "--side-hover"];
   names.forEach(n => st.removeProperty(n));
   document.body.classList.remove("light-side");
@@ -2369,14 +2404,15 @@ function applyColors(c) {
   const dark = root.classList.contains("dark"), light = lum(c.side) > .179;
   const token = name => getComputedStyle(root).getPropertyValue(name).trim();
   const paper = token("--paper"), soft = mix(paper, c.accent, .14);
-  const action = dark && c.action === PRESETS[0].action ? token("--emerald") : readable(c.action, token("--hover"));
+  const link = dark && c.action === PRESETS[0].action ? token("--emerald") : readable(c.action, token("--hover"));
   const accent = dark && c.accent === PRESETS[0].accent ? token("--goldtext") : readable(c.accent, soft);
   const rail = mix(c.side, "#000000", light && lum(c.side) < .23 ? 0 : light ? .04 : .28);
   const sideBase = light ? rail : c.side;
   st.setProperty("--deep", c.side);
   st.setProperty("--deeper", rail);
-  st.setProperty("--emerald", action);
-  st.setProperty("--on-action", onColor(action));
+  st.setProperty("--emerald", link);
+  st.setProperty("--action-fill", c.action);
+  st.setProperty("--on-action", onColor(c.action));
   st.setProperty("--gold", c.accent);
   st.setProperty("--on-gold", onColor(c.accent));
   st.setProperty("--goldtext", accent);

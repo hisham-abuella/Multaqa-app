@@ -154,6 +154,11 @@
     if (save) { hideRing(); setTimeout(refreshGeometry, 400); }
   }
 
+  function chapterEdges() {
+    const row = ui.chapters;
+    row.classList.toggle("more-left", row.scrollLeft > 0);
+    row.classList.toggle("more-right", row.scrollLeft + row.clientWidth < row.scrollWidth);
+  }
   function syncChapters() {
     [...ui.chapters.querySelectorAll(".chap")].forEach((b, k) => { if (k === ci) b.setAttribute("aria-current", "step"); else b.removeAttribute("aria-current"); });
     const current = ui.chapters.querySelector('[aria-current="step"]');
@@ -324,6 +329,10 @@
       start();
       ui.pause.focus({ preventScroll: true });
     });
+    const chapterSize = new ResizeObserver(chapterEdges);
+    chapterSize.observe(ui.chapters);
+    for (const item of ui.chapters.children) chapterSize.observe(item);
+    ui.chapters.addEventListener("scroll", chapterEdges);
     ui.chapters.addEventListener("click", e => { const b = e.target.closest(".chap"); if (b) chapter(+b.dataset.ch); });
     document.addEventListener("keydown", e => { if (e.key === "Escape" && mode === "tour") stop(false); });
     ui.vDesktop.addEventListener("click", () => setView(false, true));

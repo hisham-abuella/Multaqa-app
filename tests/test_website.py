@@ -395,6 +395,8 @@ class WebsitePage(unittest.TestCase):
     def test_hosting_steps(self):
         host = block(self.PAGE, 'id="host"', '</section>')
         self.assertNotIn("host-nav", host)
+        self.assertIn('<span class="g-sync-a">Sync spaces</span>', host)
+        self.assertNotIn("Sync with GitHub", host)
         self.assertEqual(re.findall(r'<h3 [^>]*>([^<]+)', host),
                          ["Run on your computer", "Choose where files live", "Connect your phone"])
         for fact in ("Git 2.28+", "Python 3.9+", "local", "private GitHub repo", "optional", "Tailscale"):

@@ -1161,7 +1161,14 @@ class Project:
                             i = pos
                             break
                 lo = max(0, i - 90)
-                snip = ("…" if lo else "") + text[lo:lo + 260].strip()  # keep Markdown line boundaries for display
+                hi = lo + 260
+                # Trim clipped words on either side without losing the match or Markdown line breaks.
+                before, after = text[lo:i], text[i:hi]
+                if lo and not text[lo - 1].isspace():
+                    before = re.sub(r"^\S+(?=\s)", "", before)
+                if hi < len(text) and not text[hi].isspace():
+                    after = re.sub(r"\s\S+$", "", after)
+                snip = ("…" if lo else "") + (before + after).strip() + ("…" if hi < len(text) else "")
                 hit = {"kind": kind, "where": where, "at": at, "snippet": snip, **target}
                 order += 1
                 heapq.heappush(hits, (at, -order, hit))

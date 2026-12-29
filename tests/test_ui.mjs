@@ -782,6 +782,24 @@ async function checkChoice(p, selector) {
     return el.offsetWidth >= 44 && el.offsetHeight >= 44 && mark.width === "22px" && mark.height === "22px" &&
       getComputedStyle(el).accentColor !== "auto";
   })()`), selector + " should have a small mark in a full tap target");
+  assert(await p.evalJS(`(() => {
+    const input = document.querySelector(${q(selector)}), row = input.parentElement;
+    const group = row.closest(".task-group, .space-kinds, .ed-bar"), old = group.dir;
+    const heading = group.querySelector("h2, legend") || row;
+    try {
+      return ["ltr", "rtl"].every(dir => {
+        group.dir = dir;
+        const r = input.getBoundingClientRect(), rtl = dir === "rtl", edge = rtl ? "right" : "left";
+        const range = document.createRange();
+        range.selectNodeContents(input.nextSibling);
+        const label = input.matches(".check") ? input.nextSibling.getBoundingClientRect() : range.getBoundingClientRect();
+        const gap = rtl ? r.left - label.right : label.left - r.right;
+        const inset = (44 - 22 + parseFloat(getComputedStyle(input).paddingInlineStart)) / 2;
+        return r.left >= 0 && r.right <= innerWidth && gap >= 0 && gap + 22 - inset >= 8 && gap + 22 - inset <= 10.5 &&
+          Math.abs(r[edge] + (rtl ? -inset : inset) - heading.getBoundingClientRect()[edge]) < 1;
+      });
+    } finally { group.dir = old; }
+  })()`), selector + " mark alignment or label gap");
 }
 
 async function checkTapTargets(p, label) {
@@ -1083,6 +1101,9 @@ async function runPass(label, cdp, opts, stack) {
     await check(`${label}: Overview shows the earliest event and opens it`, async () => {
       await go(p, "#/beta/home", '$(".event-link")?.innerText.includes("Team walk")');
       await waitFor(() => p.evalJS('!!$(".feed-meta time")'));
+      assert(await p.evalJS(`$(".p-today.muted").firstChild.textContent === "Nothing scheduled today" &&
+        $(".p-today a[href='#/beta/cal']").textContent === "See the calendar"`), "empty calendar message should be separate from the link");
+      assert(await p.evalJS(`$(".hero-meta a[href='#/beta/todo']").textContent === "See tasks"`), "ambiguous progress action");
       const next = await p.evalJS('$(".event-link").innerText');
       assert(/4:00|16:00/.test(next) && next.includes("Dana") && next.includes("Elm Street"), next);
       assert(await p.evalJS(`$(".p-decide").children.length === 1 && $(".feed-meta time").innerText.length < 15`), "sparse sections or timestamp");
@@ -1166,14 +1187,19 @@ async function runPass(label, cdp, opts, stack) {
       await p.evalJS("render()");
     });
 
+    await check(`${label}: excerpts keep whole words and trailing Arabic marks`, async () => {
+      const excerpt = await p.evalJS(`hl(plainPreview("# Heading\\n" + "orchard ".repeat(16) + "🌟 إِدَارَةٌ " + "vegetables ".repeat(20)), "اداره")`);
+      assert(/^…(orchard )+🌟 <mark>إِدَارَةٌ<\/mark>( vegetables)+…$/.test(excerpt), excerpt);
+    });
+
     await check(`${label}: clean doc and reply previews keep the query and Arabic highlight`, async () => {
       assert(await p.evalJS(`(() => {
         const old = STATIC, text = "Re: 2026-12-25 20:00 - Amira Ali #2\\n\\n# Beds\\n| --- | --- |\\n| Beans | 🌟 إِدَارَة |";
         try {
           STATIC = {p:{alpha:{state:{}, messages:{general:[{by:"Sam", text}]}, todo:[], calendar:[], docs:{}}}};
           const hit = staticSearch("اداره", 1, true)[0];
-          return plainPreview(text) === "Beds Beans · 🌟 إِدَارَة" &&
-            hl(plainPreview(hit.snippet), "اداره").includes("Sam: Beds Beans · 🌟 <mark>إِدَارَة</mark>");
+          return plainPreview(text) === "Beds — Beans · 🌟 إِدَارَة" &&
+            hl(plainPreview(hit.snippet), "اداره").includes("Sam: Beds — Beans · 🌟 <mark>إِدَارَة</mark>");
         } finally { STATIC = old; }
       })()`), "read-only preview or Arabic marks");
       await go(p, "#/search-all/" + encodeURIComponent("اداره"), '!!$(".results a[href*=beds]")');
@@ -1219,13 +1245,18 @@ async function runPass(label, cdp, opts, stack) {
         const get = k => getComputedStyle(root).getPropertyValue("--" + k).trim();
         const ratio = (a, b) => (Math.max(lum(a), lum(b)) + .05) / (Math.min(lum(a), lum(b)) + .05);
         const tick = h("input", { type: "checkbox", checked: true });
-        document.body.append(tick);
+        const primary = h("button", { class: "btn primary" }, "Save"), link = h("a", { href: "#/" }, "Home");
+        const rgb = hex => "rgb(" + [1,3,5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(", ") + ")";
+        document.body.append(tick, primary, link);
         try {
           if (!wasDark) $("#theme").click();
           for (const c of [...PRESETS, {name:"Custom", side:"#eeeeee", action:"#111111", accent:"#111111"}]) {
             applyColors(c);
             if (ratio(get("emerald"), get("paper")) < 4.5 || ratio(get("goldtext"), get("gold-soft")) < 4.5 ||
-                ratio(get("on-action"), get("emerald")) < 4.5 ||
+                get("action-fill") !== c.action || ratio(get("on-action"), get("action-fill")) < 4.5 ||
+                getComputedStyle(primary).backgroundColor !== getComputedStyle(tick, "::before").backgroundColor ||
+                getComputedStyle(primary).color !== getComputedStyle(tick, "::after").borderRightColor ||
+                getComputedStyle(link).color !== rgb(get("emerald")) || getComputedStyle(primary).backgroundColor !== rgb(c.action) ||
                 getComputedStyle(tick, "::after").borderRightColor === getComputedStyle(tick, "::before").backgroundColor)
               failed.push(c.name);
           }
@@ -1233,7 +1264,7 @@ async function runPass(label, cdp, opts, stack) {
           $("#theme").click(); $("#theme").click();
           if (get("emerald") !== "#6cc497" || get("goldtext") !== "#e9b949") failed.push("theme switch");
         } finally {
-          tick.remove(); localStorage.removeItem("multaqa-colors"); applyColors(null);
+          tick.remove(); primary.remove(); link.remove(); localStorage.removeItem("multaqa-colors"); applyColors(null);
           if (!wasDark) $("#theme").click();
         }
         return failed;
@@ -1293,6 +1324,14 @@ async function runPass(label, cdp, opts, stack) {
 
     // ===== 2. Channel =====
     await go(p, "#/alpha/c/general", `document.querySelectorAll(".msg").length >= 3`);
+
+    if (!isPhone) await check(`${label}: messages align with the channel title and composer`, async () => {
+      assert(await p.evalJS(`(() => {
+        const left = s => $(s).getBoundingClientRect().left, x = left(".head h1");
+        return left("#composer .box") === x && left(".msg .body") === x && left(".msg.cont .body") === x &&
+          left(".msg.reply") === x && left(".msg.reply .body") > x && !!$(".msg.cont .actions time");
+      })()`), "message column, thread indent or continuation time");
+    });
 
     await check(`${label}: scrolled-up channel stays unread until jump, with matching badges`, async () => {
       await p.evalJS(`(async () => {
@@ -1396,6 +1435,12 @@ async function runPass(label, cdp, opts, stack) {
       try {
         assert(await p.evalJS(`$("#sync").innerText === "Sync spaces" && $("#gitline").innerText.includes("Local only") &&
           !!$("#gitline a[href='#/spaces']")`), "local storage unclear");
+        const sizes = await p.evalJS(`[".files-nav", ".files-nav .plus", "#sync", "#gitline", ".update"].map(sel => $(sel)?.offsetHeight)`);
+        const [row, upload, sync, status, update] = sizes;
+        assert(isPhone ? [row, upload, sync, update].every(h => h >= 44) :
+          row <= 30 && sync <= 34 && status <= 22 && update <= 28, q(sizes));
+        if (!isPhone) assert(await p.evalJS(`$("#nav a:last-child[target=_blank]").getBoundingClientRect().bottom <=
+          $("#nav").getBoundingClientRect().bottom && $("#nav").scrollTop === 0`), "Links below the fold");
       } finally { if (isPhone) await p.evalJS("setNav(false)"); }
       const ok = await p.evalJS(`(async () => {
         const real = fetch;
@@ -1755,7 +1800,9 @@ async function runPass(label, cdp, opts, stack) {
       await clearToast(p);
     });
 
-    await check(`${label}: TODO add item`, async () => {
+    await check(`${label}: TODO add task`, async () => {
+      assert(await p.evalJS(`$(".quick-add .btn.primary").innerText === "Add task" &&
+        $(".quick-add [aria-label='New task']").placeholder === "Add a task"`), "task wording");
       await p.evalJS(`(() => {
         const f = document.querySelector(".quick-add");
         f.querySelector('[name="text"]').value = ${q(todoTitle)};
@@ -1791,11 +1838,11 @@ async function runPass(label, cdp, opts, stack) {
     });
 
     await check(`${label}: TODO edit keeps the old values in a comment`, async () => {
-      await p.evalJS(`[...document.querySelectorAll("#${todoId} .addc button")].find(b => b.textContent.trim() === "Edit item").click()`);
+      await p.evalJS(`[...document.querySelectorAll("#${todoId} .addc button")].find(b => b.textContent.trim() === "Edit task").click()`);
       await waitFor(() => p.evalJS(`!!document.querySelector("#${todoId} .edit-form")`), { msg: "edit form did not open" });
       await clearToast(p);
       await p.evalJS(`(() => { const f = document.querySelector("#${todoId} .edit-form"); f.querySelector('[name="who"]').value = "Carol"; f.requestSubmit(); })()`);
-      await waitToast(p, /Item changed/);
+      await waitToast(p, /Task changed/);
       const t = (await getJson(appBase, "/api/todo?p=alpha")).json.find((x) => x.id === todoId);
       assert(t.who === "Carol", `who is ${t.who}`);
     });
@@ -1808,7 +1855,7 @@ async function runPass(label, cdp, opts, stack) {
     await check(`${label}: TODO stale edit is refused with a clear message`, async () => {
       await p.evalJS(`(() => { const row = document.getElementById(${q(todoId)}); if (!row.querySelector(".edit-form")) { if (!row.classList.contains("open")) row.querySelector(".task-text").click(); } })()`);
       await waitFor(() => p.evalJS(`!!document.querySelector("#${todoId} .addc")`), { msg: "thread did not open" });
-      await p.evalJS(`[...document.querySelectorAll("#${todoId} .addc button")].find(b => b.textContent.trim() === "Edit item").click()`);
+      await p.evalJS(`[...document.querySelectorAll("#${todoId} .addc button")].find(b => b.textContent.trim() === "Edit task").click()`);
       await waitFor(() => p.evalJS(`!!document.querySelector("#${todoId} .edit-form")`), { msg: "edit form did not open" });
       const cur = (await getJson(appBase, "/api/todo?p=alpha")).json.find((x) => x.id === todoId);
       const bump = await postJson(appBase, "/api/todo/" + todoId + "/edit?p=alpha", { by: "OtherPerson", base: cur.rev, who: "Eve" });
@@ -1854,7 +1901,19 @@ async function runPass(label, cdp, opts, stack) {
       assert(await p.evalJS(`$(".head h1").getBoundingClientRect().top >= $("#top").getBoundingClientRect().bottom + 6 &&
         $(".cal-title").getBoundingClientRect().top < $(".cal-nav").getBoundingClientRect().bottom &&
         $(".cal-title").getBoundingClientRect().bottom > $(".cal-nav").getBoundingClientRect().top &&
-        $(".cal-grid").getBoundingClientRect().top <= 230 && $(".cal-bar .seg").getBoundingClientRect().right <= $(".cal-new").getBoundingClientRect().left`), "calendar header stacked or crowded");
+        $(".cal-grid").getBoundingClientRect().top <= 180 && $(".cal-bar .seg").getBoundingClientRect().right <= $(".cal-new").getBoundingClientRect().left`), "calendar header stacked or crowded");
+    });
+    if (isPhone) await check(`${label}: calendar options work at 320px with two rows`, async () => {
+      try {
+        await p.setViewportHeight(opts.height, 320);
+        assert(await p.evalJS(`$(".cal-grid").getBoundingClientRect().top <= 180 &&
+          $(".cal-bar .seg").getBoundingClientRect().right <= $(".cal-new").getBoundingClientRect().left &&
+          !$("#cal-options a").offsetWidth && $(".head").scrollWidth <= innerWidth`), "header wraps or export visible");
+        await p.evalJS('const moreCal = $("[popovertarget=cal-options]"); moreCal.focus(); moreCal.click()');
+        await waitFor(() => p.evalJS('$("#cal-options a[download]").offsetHeight >= 44'));
+        await p.pressKey("Escape", "Escape", 27);
+        await waitFor(() => p.evalJS('!$("#cal-options").offsetWidth && document.activeElement.matches("[popovertarget=cal-options]")'));
+      } finally { await p.setViewportHeight(opts.height, opts.width); }
     });
     await check(`${label}: calendar fits four, five and six Monday-first weeks`, async () => {
       const sizes = await p.evalJS(`(async () => {
@@ -2068,6 +2127,12 @@ async function runPass(label, cdp, opts, stack) {
       })()`), "formatting needs a full scrollable row below autosave and view controls");
       if (isPhone) {
         assert(await p.evalJS('getComputedStyle($(".ed-bar"), "::after").content !== "none"'), "missing scroll cue");
+        try {
+          await p.setViewportHeight(opts.height, 760);
+          await waitFor(() => p.evalJS(`$(".ed-toolbar").scrollWidth === $(".ed-toolbar").clientWidth &&
+            getComputedStyle($(".ed-bar"), "::after").content === "none" && getComputedStyle($(".ed-toolbar")).maskImage === "none"`));
+        } finally { await p.setViewportHeight(opts.height, opts.width); }
+        await waitFor(() => p.evalJS('getComputedStyle($(".ed-bar"), "::after").content !== "none"'));
         await p.evalJS('$(".ed-toolbar").scrollLeft = $(".ed-toolbar").scrollWidth');
         await waitFor(() => p.evalJS('getComputedStyle($(".ed-bar"), "::after").content === "none" && $(".tb:last-child").getBoundingClientRect().right <= innerWidth - 24'));
       }
@@ -2762,7 +2827,8 @@ async function runPass(label, cdp, opts, stack) {
       await go(p, "#/new-project", `document.querySelector("select[name=space]")?.options.length === 3 && !document.querySelector(".form-actions .btn.primary").disabled`);
       assert(await p.evalJS(`(() => {
         const f = $(".project-form"), name = f.elements.name, id = f.elements.slug;
-        if ($(".proj.on:not(.home)") || $("#side").offsetWidth || !id.closest("details:not([open])")) return false;
+        if (!$(".proj.add.on[aria-current=page]") || $(".proj.on:not(.add), .proj:not(.add)[aria-current]") ||
+            $("#side").offsetWidth || !id.closest("details:not([open])")) return false;
         const count = n => {
           name.value = "A".repeat(n); name.dispatchEvent(new Event("input"));
           return name.closest("label").querySelector(".text-limit");
@@ -2775,7 +2841,9 @@ async function runPass(label, cdp, opts, stack) {
         const f = document.querySelector("form.form-card");
         f.name.value = "Gamma Plan"; f.description.value = "made by the UI test";
         f.space.value = ${q(scratchId)};
+        f.space.dispatchEvent(new Event("change"));
       })()`);
+      assert(await p.evalJS(`$(".project-form [role=status]").textContent === "Create in Scratch Space · Local only"`), "local destination missing");
       await p.evalJS("refresh(true)");
       await p.evalJS(`(() => {
         const f = document.querySelector("form.form-card");
@@ -2814,6 +2882,7 @@ async function runEmptyPass(cdp, stack) {
     p.clearErrors();
     await check("empty: the page says there are no projects yet and offers to create one", async () => {
       await waitFor(() => p.evalJS(`document.querySelector("#main h1")?.textContent.includes("No projects yet") && !!document.querySelector("form.first-project")`), { msg: "empty state missing" });
+      await waitFor(() => p.evalJS(`$(".first-project [role=status]")?.textContent === "Create in Team · Local only"`));
     });
     await check("empty: join asks for a name and keeps errors and progress in the form", async () => {
       await p.evalJS('document.querySelector(".join-link a").click()');
