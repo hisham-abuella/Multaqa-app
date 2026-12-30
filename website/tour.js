@@ -157,7 +157,7 @@
   function chapterEdges() {
     const row = ui.chapters;
     row.classList.toggle("more-left", row.scrollLeft > 0);
-    row.classList.toggle("more-right", row.scrollLeft + row.clientWidth < row.scrollWidth);
+    row.classList.toggle("more-right", row.scrollLeft + row.clientWidth < row.scrollWidth - 1);
   }
   function syncChapters() {
     [...ui.chapters.querySelectorAll(".chap")].forEach((b, k) => { if (k === ci) b.setAttribute("aria-current", "step"); else b.removeAttribute("aria-current"); });

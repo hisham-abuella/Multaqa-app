@@ -137,7 +137,7 @@ body.plain .el, body.plain #lines text { font-family: var(--ui); }
 #help button { min-height: 44px; }
 @media (max-width: 760px) {
   :root { --bar-bottom: calc(6px + env(safe-area-inset-bottom)); }
-  #toolbar, #corner { left: 50%; width: min(440px, 100% - 4px); box-sizing: border-box; gap: 0; padding: 4px;
+  #toolbar, #corner { left: 50%; width: min(440px, 100% - 4px, max(100% - 16px, 316px)); box-sizing: border-box; gap: 0; padding: 4px;
     justify-content: space-evenly; }
   #toolbar { top: max(6px, env(safe-area-inset-top)); transform: none; left: 0; right: 0; margin: auto; }
   #toolbar .compact { display: inline-flex; }
@@ -149,10 +149,11 @@ body.plain .el, body.plain #lines text { font-family: var(--ui); }
   #extras [data-tool]::after { content: attr(aria-label); }
   #corner { transform: translateX(-50%); bottom: var(--bar-bottom); flex-wrap: wrap; }
   #corner #status { padding: 0 6px; max-width: 100%; white-space: normal; }
-  body:has(#selbar:not([hidden])) #styles { display: grid; grid-template-columns: repeat(7, 1fr); padding: 4px;
+  body:has(#selbar:not([hidden])) #styles { display: grid; padding: 4px;
     position: fixed; left: 0; right: 0; margin: auto; width: inherit; box-sizing: border-box; bottom: calc(4px + var(--corner-height, 52px) + var(--bar-bottom));
     background: white; box-shadow: 0 2px 12px #0002; border-radius: 10px; }
-  #swatches, #sizes { display: contents; }
+  #swatches, #sizes { display: grid; grid-template-columns: repeat(5, 1fr); }
+  #sizes { grid-template-columns: repeat(4, 1fr); border-top: 1px solid #dfe7e2; margin-top: 4px; padding-top: 4px; }
   #sizes button { font-weight: 700; }
   #toast { bottom: calc(var(--bar-bottom) + var(--corner-height, 52px) + 6px); width: max-content; max-width: 85%; }
   #gesture-hint:not([hidden]) { display: flex; align-items: center; gap: 6px; position: fixed; left: 50%; transform: translateX(-50%);

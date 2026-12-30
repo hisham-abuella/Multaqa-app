@@ -241,8 +241,9 @@ function plainPreview(text) {
     const heading = /^…?#{1,6}\s/.test(line.trim());
     line = line.trim().replace(/\s+/g, " ").replace(/^(…?)(?:#{1,6} |> ?)/, "$1").replace(/ #+$/, "");
     if (line.includes("|") && /^…?[|:\s-]+$/.test(line)) return "";
-    return line.replace(/^\||\|$/g, "").replace(/ ?\| ?/g, " · ") + (heading ? " —" : "");
-  }).join(" ").replace(/[*`]/g, "").replace(/\s+/g, " ").trim().replace(/ —$/, "");
+    const row = /^…?\||\|$/.test(line);   // table rows are told apart, not run together
+    return line.replace(/^(…?)\| ?/, "$1").replace(/ ?\|$/, "").replace(/ ?\| ?/g, " · ") + (heading ? " —" : row ? ";" : "");
+  }).join(" ").replace(/[*`]/g, "").replace(/\s+/g, " ").trim().replace(/(?: —|;)$/, "");
 }
 const foldText = s => String(s || "").normalize("NFKD").replace(/[\u064B-\u065F\u0670\u0640\u06D6-\u06ED]/g, "").replace(/ٱ/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").toLowerCase();
 function staticSearch(query, limit, all) {
@@ -403,6 +404,8 @@ function time(at) {
 function minutes(at) { return Date.parse(at.replace(" ", "T")) / 6e4; }
 const dt = d => new Date(d + "T12:00:00");
 const cap = s => s ? s[0].toUpperCase() + s.slice(1) : s;
+const stamp = at => day(at) === localISO() ? time(at) : day(at) === addDays(localISO(), -1) ? "Yesterday"
+  : dt(day(at)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 const shortDate = d => dt(d).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
 
 // ---------- routing: #/<project>/<view> ----------
@@ -513,7 +516,7 @@ function phoneMenu(trigger) {
       h("button", { type: "button", class: "theme-toggle", onclick: switchTheme }, icon("theme"), "Switch light or dark mode"));
     if (LIVE) {
       sheet.append(h("h3", {}, "Settings"));
-      if (!atHome()) sheet.append(h("button", { type: "button", onclick: () => { sheet.close(); setNav(true); } }, "Your name and sync"));
+      if (!atHome()) sheet.append(h("button", { type: "button", onclick: e => { sheet.close(); setNav(true, e.detail === 0); } }, "Your name and sync"));
       sheet.append(h("a", { href: "#/spaces" }, "Manage spaces"));
     }
   }
@@ -529,7 +532,7 @@ function drawNav() {
   $("#bottom").hidden = /^(edit\/|guide$|newdoc$)/.test(view);
   $("#overview").href = R("home");
   $("#tasks").href = R("todo");
-  const current = view === "home" ? "overview" : view === "todo" ? "tasks" : /^(c\/|new-channel)/.test(view) ? "channels" : "more";
+  const current = view === "home" ? "overview" : view === "todo" ? "tasks" : /^(c\/|new-channel)/.test(view) ? "channels" : /^search(-all)?\//.test(view) ? "" : "more";
   for (const el of $("#bottom").children) {
     if (el.id === current) el.setAttribute("aria-current", "page");
     else el.removeAttribute("aria-current");
@@ -762,8 +765,6 @@ async function viewHome() {
   const todays = upcoming.filter(e => e !== next && e.start <= today);
   const eventLink = e => RQ("event=" + encodeURIComponent(e.id), "cal");
   const eventTime = e => e.time ? clock(hm(e.time)) : "All day";
-  const stamp = at => day(at) === today ? time(at) : day(at) === addDays(today, -1) ? "Yesterday"
-    : dt(day(at)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   const daysTo = d => Math.round((Date.parse(d + "T12:00:00") - Date.parse(today + "T12:00:00")) / 864e5);
   const hour = new Date().getHours();
   const hello = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
@@ -836,7 +837,7 @@ async function viewProjects() {
           h("div", { class: "hc-open" }, h("dt", {}, c.open_todo === 1 ? "Open task" : "Open tasks"), h("dd", {}, c.open_todo ?? "–")),
           h("div", { class: "hc-next" }, h("dt", {}, "Next"), h("dd", {}, c.next_event ?
             [when(c.next_event.start), h("bdi", {}, c.next_event.title.replace(/^(Milestone|Planned):\s*/i, ""))] : "None planned"))),
-        c.error ? null : c.latest ? h("p", { class: "hc-latest" }, h("b", {}, h("bdi", {}, c.latest.by)), phoneMark(c.latest), " in ", h("bdi", {}, "#" + c.latest.channel), ", " + dayLabel(day(c.latest.at)) + ": ", h("bdi", {}, c.latest.text))
+        c.error ? null : c.latest ? h("p", { class: "hc-latest" }, h("b", {}, h("bdi", {}, c.latest.by)), phoneMark(c.latest), " in ", h("bdi", {}, "#" + c.latest.channel), ", " + stamp(c.latest.at) + ": ", h("bdi", {}, c.latest.text))
           : h("p", { class: "hc-latest muted" }, "No messages yet.")),
         c.site ? h("a", { class: "hc-site", href: c.site.url, target: "_blank", rel: "noopener noreferrer", title: `Open ${c.name}'s live site in a new tab` },
           icon("external"), " ", host) : null);
@@ -851,12 +852,15 @@ async function viewProjects() {
       return h("section", { class: "space-sec", "aria-label": sp.name },
         h("div", { class: "space-head" }, h("h2", { dir: "auto" }, sp.name), spaceWho(sp)),
         h("ul", { class: "home-grid", role: "list" }, ...mine.map(card), i === 0 ? newCard() : null));
-    }), h("p", { class: "space-more" }, h("a", { href: "#/spaces" }, "Spaces and who can see them")));
+    }));
   } else {
-    body = h("div", {}, h("ul", { class: "home-grid", role: "list" }, ...cards.map(card), newCard()),
-      LIVE ? h("p", { class: "space-more" }, h("a", { href: "#/spaces" }, "Spaces and who can see them")) : null);
+    body = h("div", {}, h("ul", { class: "home-grid", role: "list" }, ...cards.map(card), newCard()));
   }
-  if (LIVE) body.prepend(joinLink());
+  if (LIVE) {
+    const actions = joinLink();
+    $("a", actions).after(h("a", { class: "space-more", href: "#/spaces" }, "Spaces and who can see them"));
+    body.prepend(actions);
+  }
   frame("Projects", name ? `Welcome back, ${name.split(" ")[0]}. Pick a project to open.` : "Pick a project to open.", scroll(page("wide", body)));
 }
 
@@ -882,7 +886,7 @@ function viewNewProject(spaces) {
     h("label", {}, "Project name", countText(h("input", { name: "name", dir: "auto", required: true, placeholder: "e.g. Community Garden" }), 60)),
     h("label", {}, "Description (optional)", countText(h("input", { name: "description", dir: "auto", placeholder: "One sentence" }), 200)),
     spacePicker(),
-    h("details", {}, h("summary", {}, "Choose a project ID (optional)"),
+    h("details", {}, h("summary", {}, icon("right"), "Choose a project ID (optional)"),
       h("label", {}, "Project ID", countText(h("input", { name: "slug", pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "garden" }), 40),
         h("small", {}, "Use lowercase letters, digits and hyphens. Leave blank to use the project name."))),
     h("div", { class: "form-actions" }, h("button", { class: "btn primary", disabled: true, title: "Loading the spaces…" }, "Create project"),
@@ -1229,6 +1233,7 @@ function drawComposer(wrap = $("#composer")) {
         b(icon("code"), "Code", () => wrapSel("`")), b(icon("link"), "Link", () => wrapSel("[", "](https://)")),
         b(icon("list"), "Bulleted list", () => wrapSel("\n- ", ""))),
       h("span", { class: "hint" }, "Shift+Enter for a new line"), send)));
+  overflowCue($(".fmt", wrap));
   grow();
   if (replyTo) ta.focus();
 }
@@ -2264,18 +2269,22 @@ async function viewEdit(path) {
     h("span", { class: "btn-row" }, status, path && !G ? docOptions(path) : null, S.ai && LIVE ? h("button", { class: "btn ai-mini", onclick: () => openAI("") }, icon("spark"), "Ask AI") : null,
       h("button", { class: "btn", onclick: cancel }, path ? "Close" : "Cancel"), h("button", { class: "btn primary", onclick: save }, "Save")));
   const tools = $(".ed-toolbar", bar);
-  const cue = () => {
-    // Measure the buttons without the extra space reserved for the arrow.
-    const last = tools.lastElementChild;
-    tools.classList.toggle("overflow", phoneWidth() && last.offsetLeft + last.offsetWidth > tools.clientWidth);
-    tools.classList.toggle("at-end", tools.scrollLeft + tools.clientWidth >= tools.scrollWidth - 1);
-  };
-  tools.addEventListener("scroll", cue);
-  new ResizeObserver(cue).observe(tools);
-  cue();
+  overflowCue(tools);
   ta.focus(); ta.setSelectionRange(0, 0);
 }
 const edState = {};
+// A row of buttons that scrolls sideways on a phone fades at its end while more are hidden.
+function overflowCue(row) {
+  const cue = () => {
+    // Measure the buttons without the extra space reserved for the arrow.
+    const last = row.lastElementChild;
+    row.classList.toggle("overflow", phoneWidth() && last.offsetLeft + last.offsetWidth > row.clientWidth);
+    row.classList.toggle("at-end", row.scrollLeft + row.clientWidth >= row.scrollWidth - 1);
+  };
+  row.addEventListener("scroll", cue);
+  new ResizeObserver(cue).observe(row);
+  cue();
+}
 document.addEventListener("visibilitychange", () => { if (document.hidden) edState.flush?.(); });
 addEventListener("pagehide", () => edState.flush?.());
 function confirmLeave() { return window.confirm("You have unsaved changes. Leave without saving?"); }
@@ -2521,11 +2530,11 @@ async function init() {
   const theme = localStorage.getItem("multaqa-theme");
   if (theme === "dark" || (!theme && matchMedia("(prefers-color-scheme: dark)").matches)) document.documentElement.classList.add("dark");
   applyColors(savedColors());
-  const setNav = window.setNav = open => {
+  const setNav = window.setNav = (open, keyboard = false) => {
     if (open && atHome()) return;
     const was = document.body.classList.contains("nav-open");
     document.body.classList.toggle("nav-open", open); $("#menu").setAttribute("aria-expanded", String(open));
-    if (open && !was) setTimeout(() => ($("#side .on") || $("#side a, #side button"))?.focus({ preventScroll: true }), 50);
+    if (open && !was) setTimeout(() => (keyboard ? $("#side .on") || $("#side a, #side button") : $("#side"))?.focus({ preventScroll: true }), 50);
     if (!open && was) checkRead();
     if (!open && was && document.activeElement?.closest("#side, #rail")) $("#menu").focus();
   };
@@ -2535,7 +2544,7 @@ async function init() {
     else if (document.body.classList.contains("board-full")) $(".board-exit")?.click();
   });
   $(".skip").addEventListener("click", e => { e.preventDefault(); $("#main").focus(); });
-  $("#menu").addEventListener("click", () => setNav(!document.body.classList.contains("nav-open")));
+  $("#menu").addEventListener("click", e => setNav(!document.body.classList.contains("nav-open"), e.detail === 0));   // detail 0: a key, not a tap
   $("#scrim").addEventListener("click", () => setNav(false));
   window.addEventListener("hashchange", () => setNav(false));
   for (const id of ["channels", "more", "home-more"]) {
