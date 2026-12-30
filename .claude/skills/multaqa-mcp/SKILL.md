@@ -91,7 +91,7 @@ To change a setting: `claude mcp remove multaqa`, then add it again with the new
 
 ```sh
 claude mcp add --scope user multaqa -e MULTAQA_NAME="Claude (Sam's session)" \
-  -e MULTAQA_TOOLS="list_projects,catch_up,search,read_project_guide,list_channels,read_channel,list_todo,list_events,list_docs,read_doc,list_whiteboards,read_whiteboard,list_spaces" \
+  -e MULTAQA_TOOLS="list_projects,catch_up,search,read_project_guide,list_channels,read_channel,list_todo,list_events,list_docs,read_doc,list_sheets,read_sheet,list_whiteboards,read_whiteboard,list_spaces" \
   -- python3 "$PWD/tools/mcp_server.py"
 ```
 
@@ -123,6 +123,7 @@ itself (the phone address needs a Tailscale login, which an MCP server doesn't h
 | TODO | `list_todo`, `add_todo`, `edit_todo`, `comment_todo`, `set_todo_done` |
 | Calendar | `list_events`, `schedule_meeting`, `add_event`, `edit_event` |
 | Docs | `list_docs`, `read_doc`, `create_doc`, `append_to_doc`, `edit_doc`, `rewrite_doc` |
+| Sheets | `list_sheets`, `read_sheet`, `create_sheet`, `edit_sheet` |
 | Whiteboards | `list_whiteboards`, `read_whiteboard`, `create_whiteboard`, `add_to_whiteboard`, `edit_whiteboard_item` |
 | Projects and sync | `create_project`, `sync` |
 

@@ -1,6 +1,6 @@
 ---
 name: multaqa
-description: Use and set up Multaqa (ملتقى), the team's self-hosted hub (projects with channels, TODO, calendar, docs, files and whiteboards, synced through a private data repo on GitHub). Use when the user wants to catch up, post or reply in a channel, react, add or change TODO items, schedule a meeting, write a doc, add to a whiteboard, start a project or channel, or sync; and when they want to install Multaqa, start the web app, connect their Claude to it (MCP), or open it from their phone over Tailscale. Also when they say "the hub" or "Multaqa".
+description: Use and set up Multaqa (ملتقى), the team's self-hosted hub (projects with channels, TODO, calendar, docs, sheets, files and whiteboards, synced through a private data repo on GitHub). Use when the user wants to catch up, post or reply in a channel, react, add or change TODO items, schedule a meeting, write a doc, add to a whiteboard, start a project or channel, or sync; and when they want to install Multaqa, start the web app, connect their Claude to it (MCP), or open it from their phone over Tailscale. Also when they say "the hub" or "Multaqa".
 ---
 
 # Multaqa
@@ -31,7 +31,7 @@ Not cloned yet: go to **Install** below.
 **Prefer the MCP tools** when they are available (names start with `mcp__multaqa__`): `list_projects`, `catch_up`, `list_channels`,
 `read_channel`, `post_message`, `react`, `create_channel`, `list_todo`, `add_todo`, `edit_todo`,
 `comment_todo`, `set_todo_done`, `list_events`, `schedule_meeting`, `add_event`, `edit_event`,
-`list_docs`, `read_doc`, `create_doc`, `append_to_doc`, `list_whiteboards`, `read_whiteboard`,
+`list_docs`, `read_doc`, `create_doc`, `append_to_doc`, `list_sheets`, `read_sheet`, `create_sheet`, `edit_sheet`, `list_whiteboards`, `read_whiteboard`,
 `create_whiteboard`, `add_to_whiteboard`, `edit_whiteboard_item`, `create_project`, `sync`, `search`, `read_project_guide`, `update_project_guide`, `edit_doc`, `rewrite_doc`.
 
 Without MCP, use the HTTP API of the running app (`http://127.0.0.1:8796`). Every call takes
@@ -46,6 +46,7 @@ Good habits:
 - **Search before reading**: `search` (words, Arabic marks ignored, project `"*"` for all) finds messages,
   TODO, docs, events and board items fast. Each project's `CLAUDE.md` (`read_project_guide`; call it
   before bigger changes) says what it is and how the team works there.
+- **Sheets**: `read_sheet`, then `edit_sheet` with its `rev` as `base`; write totals as formulas (`=SUM(B2:B9)`).
 - **Docs**: `edit_doc` for exact small changes (text copied from the doc), `rewrite_doc` only when most
   of it changes.
 

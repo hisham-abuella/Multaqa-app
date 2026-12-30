@@ -1468,7 +1468,7 @@ async function runPass(label, cdp, opts, stack) {
         assert(isPhone ? [row, upload, sync, update].every(h => h >= 44) :
           row <= 30 && sync <= 34 && status <= 22 && update <= 28, q(sizes));
         if (!isPhone) assert(await p.evalJS(`$("#nav a:last-child[target=_blank]").getBoundingClientRect().bottom <=
-          $("#nav").getBoundingClientRect().bottom && $("#nav").scrollTop === 0`), "Links below the fold");
+          $("#nav").getBoundingClientRect().bottom && $("#nav").scrollTop === 0`), "Links below the fold by " + await p.evalJS(`$("#nav a:last-child[target=_blank]").getBoundingClientRect().bottom - $("#nav").getBoundingClientRect().bottom`));
       } finally { if (isPhone) await p.evalJS("setNav(false)"); }
       const ok = await p.evalJS(`(async () => {
         const real = fetch;
@@ -2900,6 +2900,27 @@ async function runPass(label, cdp, opts, stack) {
     });
 
     // ===== 10. Whole pass: no CSP violations, no JS errors =====
+    await check(`${label}: search marks no page in the bottom bar, and a tapped menu puts no ring on a link`, async () => {
+      await go(p, "#/alpha/search/plan", `!!document.querySelector(".results, .page .muted")`);
+      assert(!(await p.evalJS(`!!document.querySelector("#bottom [aria-current]")`)), "a bottom button is marked while searching");
+      if (isPhone) {
+        await tapSel(p, "#menu");
+        await waitFor(() => p.evalJS(`document.activeElement?.id === "side"`), { msg: "a tap should focus the menu itself" });
+        await p.evalJS(`setNav(false); setNav(true, true)`);
+        await waitFor(() => p.evalJS(`!!document.activeElement?.closest("#side a, #side button")`), { msg: "a key should go to a link" });
+        await p.evalJS(`setNav(false)`);
+      }
+    });
+    await check(`${label}: table rows stay apart in previews, dates on cards are short`, async () => {
+      const got = await p.evalJS(`[plainPreview("| Bed | What |\\n| --- | --- |\\n| 1 | Beans |\\n| 2 | Herbs |"), stamp(addDays(localISO(), -1) + " 10:00"), /\\d/.test(stamp(localISO() + " 10:00"))]`);
+      assert(/Beans; 2/.test(got[0]) && got[1] === "Yesterday" && got[2], JSON.stringify(got));
+    });
+    await check(`${label}: Projects has join and spaces at the top; New project has its own arrow`, async () => {
+      await go(p, "#/", `!!document.querySelector(".space-more")`);
+      const r = await p.evalJS(`[document.querySelector(".space-more").getBoundingClientRect().top < document.querySelector(".home-grid, .space-group, .hc")?.getBoundingClientRect().top, document.querySelector(".space-more").offsetHeight >= 44]`);
+      assert(r[0] && r[1], JSON.stringify(r));
+      await go(p, "#/new-project", `!!document.querySelector(".project-form summary .ic")`);
+    });
     await check(`${label}: no CSP violations`, async () => {
       assert(p.cspViolations.length === 0, p.cspViolations.join(" | "));
     });

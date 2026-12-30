@@ -95,6 +95,18 @@ g.save_doc("plan.md", "# Garden plan\n\nThree beds and a herb corner.\n\n| Bed |
                       "| 1 | Climbing beans | Next to the fence, they can climb it |\n| 2 | Tomatoes and basil | Most sun |\n"
                       "| 3 | Herbs | By the gate, for anyone to pick |\n\n## Open questions\n\n- Who waters in August?\n"
                       "- A rain barrel, or a tap from the hall?\n")
+budget = g.add_sheet("Garden budget", [
+    ["Item", "Who", "Date", "How many", "Price each", "Total"],
+    ["Bean seeds", "Amira", day(-9), 6, 2.5, "=D2*E2"], ["Tomato seedlings", "Amira", day(-6), 12, 1.8, "=D3*E3"],
+    ["Compost bags", "Sam", day(-4), 8, 6.75, "=D4*E4"], ["Timber for the beds", "Sam", day(2), 9, 14, "=D5*E5"],
+    ["Watering cans", "Sam", day(5), 2, 11, "=D6*E6"], [], ["Spent and planned", "", "", "", "", "=SUM(F2:F6)"],
+    ["Money we have", "", "", "", "", 300], ["Left", "", "", "", "", "=F9-F8"], [],
+    ["Sam's part", "", "", "", "", '=SUMIF(B2:B6,"Sam",F2:F6)']])
+g.edit_sheet(budget["name"], [{"cell": c + "1", "s": {"b": 1, "bg": "green"}} for c in "ABCDEF"]
+             + [{"cell": f"{c}{r}", "s": {"nf": "usd", **({"b": 1} if r in (8, 10) else {}), **({"bg": "yellow"} if (c, r) == ("F", 10) else {})}}
+                for r in (2, 3, 4, 5, 6, 8, 9, 10, 12) for c in "EF"]
+             + [{"cell": f"A{r}", "s": {"b": 1}} for r in (8, 10)], base=budget["rev"])
+g.setup_sheet(budget["name"], widths={"A": 170, "D": 95})
 (g.dir / "links.json").write_text(json.dumps([
     {"title": "Planting calendar", "url": "https://example.org/planting-calendar", "note": "When to sow what"},
     {"title": "Volunteer sign-up sheet", "url": "https://example.org/garden-volunteers"}], indent=1), encoding="utf-8")

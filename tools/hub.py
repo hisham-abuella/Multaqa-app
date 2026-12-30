@@ -522,6 +522,148 @@ def create_project(name, slug=None, description="", space=None):
     return Project(slug)
 
 
+# ---- sheets ----
+SHEET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\Z")
+CELL_RE = re.compile(r"^([A-Z]{1,2})([1-9][0-9]{0,3})\Z")
+SHEET_ROWS, SHEET_COLS, SHEET_CELLS, MAX_CELL = 2000, 52, 40_000, 5000
+CELL_COLORS = ("yellow", "green", "blue", "pink", "orange", "gray")
+CELL_FORMATS = ("num", "int", "pct", "usd", "eur", "egp", "sar")
+# a quoted text (skipped), or a cell like $B$2, alone or as a range B2:C9
+_REF_RE = re.compile(r'"[^"]*"|(?<![A-Za-z0-9_.$])(\$?)([A-Za-z]{1,2})(\$?)([1-9][0-9]{0,3})'
+                     r'(?::(\$?)([A-Za-z]{1,2})(\$?)([1-9][0-9]{0,3}))?(?![A-Za-z0-9_(.])')
+
+# whole columns, C:C
+_COLS_RE = re.compile(r'"[^"]*"|(?<![A-Za-z0-9_.$:])(\$?)([A-Za-z]{1,2}):(\$?)([A-Za-z]{1,2})(?![A-Za-z0-9_(.$:])')
+_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def col_name(i):
+    return col_name((i - 1) // 26) + chr(65 + (i - 1) % 26) if i > 0 else ""
+
+
+def col_number(name):
+    n = 0
+    for ch in name.upper():
+        n = n * 26 + ord(ch) - 64
+    return n
+
+
+def cell_value(v):
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        v = "TRUE" if v else "FALSE"
+    if not isinstance(v, (str, int, float)):
+        raise ValueError("a cell holds text or a number")
+    v = limited(str(v).replace("\r\n", "\n").replace("\x00", ""), MAX_CELL, "Cell")
+    return v.encode("utf-8", "ignore").decode("utf-8")
+
+
+def cell_style(s):
+    if not s:
+        return {}
+    if not _style_ok(s):
+        raise ValueError("style: b, i, bg (a color), al (l, c or r) and nf (a number format)")
+    return dict(sorted(s.items()))
+
+
+def _style_ok(s):
+    allowed = {"b": (1,), "i": (1,), "bg": CELL_COLORS, "al": ("l", "c", "r"), "nf": CELL_FORMATS}
+    return isinstance(s, dict) and all(k in allowed and isinstance(v, (str, int)) and v in allowed[k] for k, v in s.items())
+
+
+def valid_sheet(d):
+    """Synced data: checked, never trusted. One bad cell refuses the whole file, before a save can drop it."""
+    def grid(rows, ok):
+        return isinstance(rows, dict) and all(
+            re.fullmatch(r"[1-9][0-9]{0,3}", r) and int(r) <= SHEET_ROWS and isinstance(cols, dict)
+            and all(re.fullmatch(r"[A-Z]{1,2}", c) and col_number(c) <= SHEET_COLS and ok(v) for c, v in cols.items())
+            for r, cols in rows.items())
+    whole = lambda v: isinstance(v, int) and not isinstance(v, bool)
+    try:
+        json.dumps(d, ensure_ascii=False, allow_nan=False).encode()
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(d, dict) and isinstance(d.get("title"), str) and 0 < len(d["title"]) <= 60
+            and whole(d.get("layout", 0)) and d.get("layout", 0) >= 0 and whole(d.get("freeze", 0)) and d.get("freeze", 0) in (0, 1)
+            and isinstance(d.get("widths", {}), dict)
+            and all(re.fullmatch(r"[A-Z]{1,2}", c) and col_number(c) <= SHEET_COLS and whole(w) and 40 <= w <= 600
+                    for c, w in d.get("widths", {}).items())
+            and grid(d.get("cells", {}), lambda v: isinstance(v, str) and len(v) <= MAX_CELL)
+            and grid(d.get("styles", {}), _style_ok))
+
+
+def sheet_text(d):
+    one = lambda v: json.dumps(v, ensure_ascii=False)
+    by_col = lambda cols: {c: cols[c] for c in sorted(cols, key=col_number)}
+    out = ["{", f'"title": {one(d["title"])},', f'"layout": {d["layout"]},', f'"freeze": {d["freeze"]},',
+           f'"widths": {one(by_col(d["widths"]))},']
+    for part in ("cells", "styles"):
+        rows = [f'"{r}": {one(by_col(d[part][r]))}' for r in sorted(d[part], key=int)]
+        out += [f'"{part}": {{'] + ([",\n".join(rows)] if rows else []) + ["}," if part == "cells" else "}"]
+    return "\n".join(out + ["}"]) + "\n"
+
+
+def sheet_title(p):
+    """The title from the top of the file, without reading a big sheet whole for every sidebar."""
+    try:
+        with open(str(p), encoding="utf-8") as f:
+            f.readline(10)
+            title = loads("{" + f.readline(1000).strip().rstrip(",") + "}").get("title")
+            if isinstance(title, str) and title.strip():
+                return one_line(title[:60], 60)
+    except (OSError, ValueError):
+        pass
+    return p.stem
+
+
+def moved_line(i, at, n):
+    """Where row or column i goes when n lines are inserted before `at` (n < 0: deleted from there on), or None."""
+    if i < at:
+        return i
+    return None if n < 0 and i < at - n else i + n
+
+
+def shift_formula(text, axis, at, n):
+    """The formula after rows or columns moved. web/sheet.js reads the same references: keep the two alike."""
+    limit = SHEET_ROWS if axis == "row" else SHEET_COLS
+
+    def ends_moved(old):   # one or two ends -> their new places, or None when they are gone
+        new = [moved_line(i, at, n) for i in old]
+        if len(new) == 2:
+            lo, hi = (0, 1) if old[0] <= old[1] else (1, 0)
+            if n < 0:   # a range shrinks when only one of its ends is deleted
+                new[lo] = at if new[lo] is None else new[lo]
+                new[hi] = at - 1 if new[hi] is None else new[hi]
+                if new[hi] < new[lo]:
+                    return None
+            else:       # a range that reaches the edge of the sheet still does
+                new[hi] = min(new[hi], limit)
+        return None if any(i is None or i > limit for i in new) else new
+
+    def ref(m):
+        if m.group(2) is None:
+            return m.group(0)   # quoted text
+        ends = [list(m.group(1, 2, 3, 4))] + ([list(m.group(5, 6, 7, 8))] if m.group(6) else [])
+        new = ends_moved([int(e[3]) if axis == "row" else col_number(e[1]) for e in ends])
+        if not new:
+            return "#REF!"
+        for e, i in zip(ends, new):
+            e[1] = e[1].upper()
+            e[3 if axis == "row" else 1] = str(i) if axis == "row" else col_name(i)
+        return ":".join("".join(e) for e in ends)
+
+    def cols(m):
+        if m.group(2) is None:
+            return m.group(0)
+        new = ends_moved([col_number(m.group(2)), col_number(m.group(4))])
+        return f"{m.group(1)}{col_name(new[0])}:{m.group(3)}{col_name(new[1])}" if new else "#REF!"
+    text = re.sub(r'"[^"]*"|[^"]+', lambda m: m.group(0) if m.group(0)[0] == '"' else m.group(0).translate(_DIGITS), text)
+    if axis == "col":
+        text = _COLS_RE.sub(cols, text)
+    return limited(_REF_RE.sub(ref, text), MAX_CELL, "Formula")
+
+
 class Project:
     def __init__(self, slug):
         if not isinstance(slug, str) or not SLUG_RE.match(slug):
@@ -554,6 +696,7 @@ class Project:
         self.links_file = self.dir / "links.json"
         self.board = self.space.boards_dir / f"{slug}.json"
         self.files_dir = self.dir / "files"
+        self.sheets_dir = self.dir / "sheets"
 
     def path(self, p):
         """p (under the project folder) after the containment check: no links on the way, stays inside."""
@@ -882,6 +1025,157 @@ class Project:
         return {"path": dst}
 
     # ---- files (attachments: images, PDF, Markdown, HTML, text) ----
+    # ---- sheets: sheets/<name>.json, one line per row so Git can merge changes to different rows ----
+    def sheet_path(self, name):
+        if not isinstance(name, str) or not SHEET_RE.match(name):
+            raise ValueError("no such sheet")
+        return self.path(self.sheets_dir / f"{name}.json")
+
+    def sheets(self):
+        d, out = self._try(self.sheets_dir), []
+        if not d or not d.is_dir():
+            return out
+        for p in sorted(d.glob("*.json")):
+            if SHEET_RE.match(p.stem) and self._try(p) and p.is_file():
+                out.append({"name": p.stem, "title": sheet_title(p)})
+        return out
+
+    def _load_sheet(self, name):
+        p = self.sheet_path(name)
+        if not p.is_file():
+            raise ValueError("no such sheet")
+        files.check_size(p, p.stat().st_size)
+        try:
+            text, rev = self._read_with_rev(p)
+            d = loads(text)
+            if valid_sheet(d):
+                return {"title": d["title"], "layout": d.get("layout", 0), "freeze": d.get("freeze", 0),
+                        "widths": d.get("widths", {}), "cells": d.get("cells", {}), "styles": d.get("styles", {})}, str(rev)
+        except (ValueError, OSError):
+            pass
+        raise ValueError(f"Couldn't read {p.name}. Check the file on the computer.")
+
+    def read_sheet(self, name):
+        d, rev = self._load_sheet(name)
+        return {"name": name, "rev": rev, **d}
+
+    def _save_sheet(self, name, d):
+        for part in ("cells", "styles"):
+            d[part] = {r: cols for r, cols in d[part].items() if cols}
+        if sum(map(len, d["cells"].values())) > SHEET_CELLS:
+            raise ValueError(f"A sheet can hold up to {SHEET_CELLS:,} filled cells. Start another sheet.")
+        p = self.sheet_path(name)
+        files.private_dir(p.parent)
+        atomic_write(self.path(p), sheet_text(d))
+        return self.read_sheet(name)
+
+    def add_sheet(self, title, rows=None):
+        title = one_line(title, 60, "Sheet name")
+        if not title:
+            raise ValueError("Give the sheet a name.")
+        part = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:34].strip("-") or "sheet"   # an Arabic title gets "sheet"
+        files.check_team_name(part + ".json")
+        name, n = part, 2
+        while self.sheet_path(name).exists():
+            name, n = f"{part}-{n}", n + 1
+        rows = [] if rows is None else rows
+        if not isinstance(rows, list) or not all(isinstance(r, list) for r in rows):
+            raise ValueError("rows: a list of rows, each a list of values")
+        if len(rows) > SHEET_ROWS or any(len(r) > SHEET_COLS for r in rows):
+            raise ValueError(f"A sheet can have up to {SHEET_ROWS:,} rows and {SHEET_COLS} columns.")
+        cells = {}
+        for i, row in enumerate(rows, 1):
+            vals = {col_name(j): cell_value(v) for j, v in enumerate(row, 1)}
+            cells[str(i)] = {c: v for c, v in vals.items() if v}
+        return self._save_sheet(name, {"title": title, "layout": 0, "freeze": 1 if rows else 0, "widths": {}, "cells": cells, "styles": {}})
+
+    def edit_sheet(self, name, changes, layout=None, base=None, whole=False):
+        """Change cells: [{"cell": "B2", "v": text, "s": style, "was": {"v":, "s":}}]. A cell someone else changed
+        since ("was" no longer matches) is left alone and listed in "conflicts"; the others are saved. Without
+        "was", base must be the rev of the whole sheet. whole: all cells or none (a sort)."""
+        d, rev = self._load_sheet(name)
+        if not isinstance(changes, list) or not 0 < len(changes) <= (SHEET_CELLS if whole else 2000):
+            raise ValueError("changes: a list of 1 to 2000 cells (40,000 with whole)")
+        if base is not None and str(base) != rev:
+            raise ValueError("Someone changed this sheet since you read it. Read it again, then make your change.")
+        if layout is not None and layout != d["layout"]:
+            raise ValueError("Someone added or removed rows or columns. Reload the sheet, then make your change again.")
+        conflicts, changed = [], False
+        for ch in changes:
+            m = CELL_RE.match(str(ch.get("cell", ""))) if isinstance(ch, dict) else None
+            if not m or col_number(m.group(1)) > SHEET_COLS or int(m.group(2)) > SHEET_ROWS:
+                raise ValueError(f"cell: A1 to {col_name(SHEET_COLS)}{SHEET_ROWS}")
+            col, row, was = m.group(1), m.group(2), ch.get("was")
+            if base is None and not isinstance(was, dict):
+                raise ValueError("Send base (the sheet's rev) or was (the cell's old value).")
+            new = {k: f(ch[k]) for k, f in (("v", cell_value), ("s", cell_style)) if k in ch}
+            now = {"v": d["cells"].get(row, {}).get(col, ""), "s": d["styles"].get(row, {}).get(col, {})}
+            if base is None and any(k not in was or (now[k] != was[k] and now[k] != new[k]) for k in new):
+                conflicts.append(ch["cell"])
+                continue
+            for k, part in (("v", "cells"), ("s", "styles")):
+                if k in new and new[k] != now[k]:
+                    changed = True
+                    if new[k]:
+                        d[part].setdefault(row, {})[col] = new[k]
+                    else:
+                        d[part][row].pop(col)
+        if whole and conflicts:
+            changed = False
+        out = self._save_sheet(name, d) if changed else self.read_sheet(name)
+        return dict(out, conflicts=conflicts, changed=changed)
+
+    def shape_sheet(self, name, op, axis, at, count, layout):
+        """Insert or delete rows or columns; formulas follow the cells they point at."""
+        d, _ = self._load_sheet(name)
+        if op not in ("insert", "delete") or axis not in ("row", "col"):
+            raise ValueError("op: insert or delete; axis: row or col")
+        limit = SHEET_ROWS if axis == "row" else SHEET_COLS
+        if any(isinstance(n, bool) or not isinstance(n, int) for n in (at, count)) or not 1 <= at <= limit or not 1 <= count <= limit:
+            raise ValueError("at and count: whole numbers inside the sheet")
+        if layout != d["layout"]:
+            raise ValueError("Someone added or removed rows or columns. Reload the sheet, then make your change again.")
+        n = count if op == "insert" else -count
+        key = (lambda i: str(i)) if axis == "row" else col_name
+
+        def moved(rows, value=lambda v: v):
+            out = {}
+            for r, cols in rows.items():
+                for c, v in cols.items():
+                    i = moved_line(int(r) if axis == "row" else col_number(c), at, n)
+                    if i is None:
+                        continue
+                    if i > limit:
+                        raise ValueError("There is no room: the last rows or columns are in use.")
+                    r2, c2 = (key(i), c) if axis == "row" else (r, key(i))
+                    out.setdefault(r2, {})[c2] = value(v)
+            return out
+        d["cells"] = moved(d["cells"], lambda v: shift_formula(v, axis, at, n) if v.startswith("=") else v)
+        d["styles"] = moved(d["styles"])
+        if axis == "col":
+            at_new = {c: moved_line(col_number(c), at, n) for c in d["widths"]}
+            d["widths"] = {col_name(i): d["widths"][c] for c, i in at_new.items() if i and i <= limit}
+        elif at <= d["freeze"] and op == "delete":
+            d["freeze"] = 0
+        d["layout"] += 1
+        return self._save_sheet(name, d)
+
+    def setup_sheet(self, name, title=None, widths=None, freeze=None):
+        d, _ = self._load_sheet(name)
+        if title is not None:
+            d["title"] = one_line(title, 60, "Sheet name")
+            if not d["title"]:
+                raise ValueError("Give the sheet a name.")
+        if widths is not None:
+            if not isinstance(widths, dict):
+                raise ValueError("widths: a column and its width")
+            d["widths"] = {**d["widths"], **widths}
+        if freeze is not None:
+            d["freeze"] = 1 if freeze else 0
+        if not valid_sheet(d):
+            raise ValueError("widths: columns A to AZ, 40 to 600")
+        return self._save_sheet(name, d)
+
     def _safe_files_dir(self):
         """files/ must be a real folder inside the project: links pulled from Git could point anywhere."""
         try:
@@ -1222,6 +1516,19 @@ class Project:
                 look("doc", rel, text, path=rel, title=self._doc_title(text, p))
                 if len(hits) == limit:
                     break
+        for sh in self.sheets():
+            if len(hits) == limit:
+                break
+            try:
+                rows = self._load_sheet(sh["name"])[0]["cells"]
+            except ValueError:   # one unreadable sheet doesn't hide the other results; opening it says what's wrong
+                continue
+            look("sheet", sh["name"], sh["title"], sheet=sh["name"], title=sh["title"])
+            for r in sorted(rows, key=int):
+                cells = [rows[r][c] for c in sorted(rows[r], key=col_number)]
+                look("sheet", f"{sh['name']} row {r}", " · ".join(cells), sheet=sh["name"], title=sh["title"], row=int(r))
+                if len(hits) == limit:
+                    break
         for e in self.events():
             look("event", e["id"], " ".join(str(e.get(k, "")) for k in ("title", "who", "where", "notes")), e["start"], id=e["id"])
         for b in self.boards():
@@ -1272,6 +1579,8 @@ class Project:
             out.append("")
         out.append("## Docs")
         out += [f"- projects/{self.slug}/docs/{d['path']}: {q(d['title'])}" for d in self.doc_tree()]
+        if self.sheets():
+            out += ["", "## Sheets"] + [f"- projects/{self.slug}/sheets/{s['name']}.json: {q(s['title'])}" for s in self.sheets()]
         out += ["", "## Chat history with Claude"]
         out += [f"- projects/{self.slug}/history/{n}" for n in self.history()]
         return "\n".join(out) + "\n"

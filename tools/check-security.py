@@ -18,8 +18,8 @@ SECURITY = ".github/workflows/security.yml"
 APP, BOARD = "server.py", "whiteboard/server.py"
 HUB, AI = "tools/hub.py", "tools/ai.py"
 SITE, DEMO = "website/index.html", "website/demo/index.html"
-JS, BOARD_JS = "web/app.js", "whiteboard/web/board.js"
-REQUIRED = {APP, BOARD, HUB, AI, SITE, DEMO, JS, BOARD_JS, PAGES, SECURITY, ".gitignore",
+JS, BOARD_JS, SHEET_JS = "web/app.js", "whiteboard/web/board.js", "web/sheet.js"
+REQUIRED = {APP, BOARD, HUB, AI, SITE, DEMO, JS, BOARD_JS, SHEET_JS, PAGES, SECURITY, ".gitignore",
             "tools/multaqa_http.py", "tools/multaqa_files.py", "tools/multaqa_ics.py",
             "web/index.html", "whiteboard/web/index.html"}
 IGNORES = {"/boards/", "local/", "projects/", "data/", "Multaqa-data/", "site/", "whiteboard/boards/",
@@ -149,7 +149,9 @@ def web(name, text):
     if (any(not re.fullmatch(allowed, url.rstrip(",;")) for url in re.findall(r"""(?:https?|wss?)://[^\s"'`<>)]+""", text, re.I))
             or re.search(r"""(?:\b(?:fetch|WebSocket|EventSource|sendBeacon|import|url)\s*\(|@import\s+|\.src\s*=)\s*["'`]?\s*(?:[a-z]+:)?//""", text, re.I)):
         yield "external request"
-    if name in (JS, BOARD_JS):
+    if name.endswith((".js", ".mjs")) and re.search(r"\beval\s*\(|\bFunction\s*\(|\bset(?:Timeout|Interval)\s*\(\s*[\"'`]", text):
+        yield "text run as code"
+    if name in (JS, BOARD_JS, SHEET_JS):
         for m in re.finditer(r"""(?:\bhtml\b["']?\s*:|\.innerHTML\s*\+?=(?!=))\s*""", text):
             if text[:m.start()].endswith('else if (k === "html") el') and text.startswith("v;", m.end()):
                 continue
@@ -248,6 +250,8 @@ def self_test():
         (JS, "", 'fetch("//outside.test")', "external request"),
         (JS, "", "node.innerHTML = user;", "unreviewed HTML insertion"),
         (BOARD_JS, "", "h('p', {html: user});", "unreviewed HTML insertion"),
+        (SHEET_JS, "", "node.innerHTML = cell;", "unreviewed HTML insertion"),
+        (SHEET_JS, "", "new Function(formula)", "text run as code"),
         (JS, "{1,500}", "+", "bounded escaped Markdown"),
         (SECURITY, "contents: read", "contents: write", "workflow permissions or trigger"),
         (SECURITY, "pull_request", "pull_request_target", "workflow permissions or trigger"),

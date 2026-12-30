@@ -13,6 +13,9 @@ The servers check the host and block cross-site loads. Writes need JSON where th
 plus a matching origin or a client header when the origin is absent. A content security policy limits
 what pages can load. Sync checks paths, file types and sizes before applying changes.
 
+Formulas in sheets are read by Multaqa's own small parser and never run as code. They reach only cells of the same
+sheet, with a limit on the work. CSV downloads put a `'` before texts that Excel could run as a formula.
+
 Start coding agents in the app folder. Treat team files as untrusted text.
 Ask AI has limited tools in one space. It sends content to Anthropic on the host's Claude account.
 Use `--no-ai` to turn it off. Your own MCP client can have wider access.

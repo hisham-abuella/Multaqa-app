@@ -78,6 +78,14 @@ const ICON = {   // small line icons, drawn here (nothing loaded from outside)
   quote: lineIcon("M4 6h6v6q0 5-6 6l3-6H4zM14 6h6v6q0 5-6 6l3-6h-3z"),
   table: lineIcon("M3 4h18v16H3zM3 9h18M3 15h18M10 9v11"),
   divider: lineIcon("M3 12h18"),
+  undo: lineIcon("M8 5 4 9l4 4M4 9h10a5 5 0 0 1 0 10H9"),
+  redo: lineIcon("M16 5l4 4-4 4M20 9H10a5 5 0 0 0 0 10h5"),
+  alignLeft: lineIcon("M4 6h16M4 11h10M4 16h16M4 21h8"),
+  alignCenter: lineIcon("M4 6h16M7 11h10M4 16h16M8 21h8"),
+  alignRight: lineIcon("M4 6h16M10 11h10M4 16h16M12 21h8"),
+  sigma: lineIcon("M18 7V4H6l7 8-7 8h12v-3"),
+  sort: lineIcon("M7 4v16m0 0-3-3m3 3 3-3M13 6h8M13 12h6M13 18h4"),
+  sheet: lineIcon("M4 4h16v16H4zM4 9h16M4 14.5h16M9.5 9v11"),
   H1: lineIcon("M4 5v14m8-14v14M4 12h8M16 12l3-2v10"),
   H2: lineIcon("M4 5v14m8-14v14M4 12h8M15 13a3 3 0 1 1 6 1l-6 6h6"),
   H3: lineIcon("M4 5v14m8-14v14M4 12h8M15 10h6l-4 4a3 3 0 1 1-1 5"),
@@ -187,7 +195,7 @@ async function api(path, body, project = P) {
     $("button", warning).onclick = () => { warning.hidden = true; };
     return data.result;
   }
-  if (!r.ok) throw new Error(data.error || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { status: r.status });
   return data;
 }
 function staticApi(path, project) {
@@ -198,6 +206,7 @@ function staticApi(path, project) {
   if (p === "/api/state") return { ...D.state, projects: STATIC.projects };
   if (p.startsWith("/api/channel/")) return D.messages[decodeURIComponent(p.split("/").pop())] || [];
   if (p === "/api/doc") return D.docs[q.get("path")] || { text: "This doc isn't in the read-only copy." };
+  if (p === "/api/sheet") { const s = D.sheets?.[q.get("name")]; if (!s) throw new Error("This sheet isn't in the read-only copy."); return s; }
   if (p === "/api/history") return { name: q.get("name"), text: D.history[q.get("name")] || "" };
   if (p === "/api/todo") return D.todo;
   if (p === "/api/calendar") return D.calendar;
@@ -275,6 +284,10 @@ function staticSearch(query, limit, all) {
     for (const [ch, msgs] of Object.entries(D.messages)) for (const m of msgs) look("message", `#${ch} key ${m.key}`, `${m.by}:\n${m.text.replace(replyHeader, "")}`, m.at, { id: m.id, channel: ch });
     for (const t of D.todo) look("todo", t.id, [t.text, t.who, t.group, ...(t.comments || []).map(c => c.text)].join(" "));
     for (const [path, d] of Object.entries(D.docs)) look("doc", path, d.text, "", { title: D.state.docs?.find(x => x.path === path)?.title || path });
+    for (const [name, s] of Object.entries(D.sheets || {})) {
+      look("sheet", name, s.title, "", { sheet: name, title: s.title });
+      for (const [r, cols] of Object.entries(s.cells)) look("sheet", `${name} row ${r}`, Object.values(cols).join(" · "), "", { sheet: name, title: s.title, row: +r });
+    }
     for (const e of D.calendar) look("event", e.id, [e.title, e.who, e.where, e.notes].join(" "), e.start);
     let board = D.state.boards?.[0]?.name || slug;
     for (const line of String(D.board || "").split("\n")) {
@@ -474,6 +487,9 @@ function appendDocs(nav) {
   }
   if (!S.docs.length) nav.append(h("div", { class: "empty" }, "No docs yet"));
 }
+function appendSheets(nav) {
+  for (const s of S.sheets || []) nav.append(navItem("sheet/" + s.name, "sheet", s.title));
+}
 function appendBoards(nav) {
   for (const b of S.boards || []) nav.append(navItem(b.name === P ? "board" : "board/" + b.name, "board", b.title));
 }
@@ -507,6 +523,7 @@ function phoneMenu(trigger) {
     if (!atHome()) {
       sheet.append(navItem("cal", "cal", "Calendar"));
       group("Docs", appendDocs, ["newdoc", "New doc"]);
+      group("Sheets", appendSheets, ["new-sheet", "New sheet"]);
       group("Whiteboards", appendBoards, ["new-board", "New whiteboard"]);
       sheet.append(navItem("files", "files", "Files"));
       group("Links", appendLinks);
@@ -529,7 +546,7 @@ function drawNav() {
   $("#ws-name").textContent = S.project.name;
   $("#ws-desc").textContent = S.project.description || "";
   const view = parseHash().view;
-  $("#bottom").hidden = /^(edit\/|guide$|newdoc$)/.test(view);
+  $("#bottom").hidden = /^(edit\/|guide$|newdoc$|sheet\/)/.test(view);
   $("#overview").href = R("home");
   $("#tasks").href = R("todo");
   const current = view === "home" ? "overview" : view === "todo" ? "tasks" : /^(c\/|new-channel)/.test(view) ? "channels" : /^search(-all)?\//.test(view) ? "" : "more";
@@ -554,6 +571,7 @@ function drawNav() {
     appendBoards(nav);
   if (sec("ch", "Channels", navPlus("New channel", "new-channel"))) appendChannels(nav);
   if (sec("docs", "Docs", navPlus("New doc", "newdoc"))) appendDocs(nav);
+  if (sec("sheets", "Sheets", navPlus("New sheet", "new-sheet"))) appendSheets(nav);
   const files = S.files || [];
   nav.append(h("div", { class: "sec files-nav" }, navItem("files", "files", `Files (${files.length})`),
     LIVE ? h("button", { class: "plus write", title: "Upload a file", "aria-label": "Upload a file", onclick: () => pickFiles(null) }, icon("plus")) : null));
@@ -606,7 +624,7 @@ const fieldKey = (el, k) => `${el.tagName}:${el.name || el.getAttribute("aria-la
 function typedFields() {
   const out = {}, seen = {};
   for (const el of $("#main").querySelectorAll("input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]), textarea")) {
-    if (el.closest("#composer, .editor, .addc, .edit-form")) continue;   // these have their own project-specific drafts
+    if (el.closest("#composer, .editor, .sheet, .addc, .edit-form")) continue;   // these have their own project-specific drafts
     const base = fieldKey(el, ""); const k = fieldKey(el, seen[base] = (seen[base] || 0) + 1);
     if (el.value && el.value !== el.defaultValue) out[k] = el.value;
   }
@@ -615,7 +633,7 @@ function typedFields() {
 function refill(saved) {
   const seen = {};
   for (const el of $("#main").querySelectorAll("input, textarea")) {
-    if (el.closest("#composer, .editor, .addc, .edit-form")) continue;   // these have their own project-specific drafts
+    if (el.closest("#composer, .editor, .sheet, .addc, .edit-form")) continue;   // these have their own project-specific drafts
     const base = fieldKey(el, ""); const k = fieldKey(el, seen[base] = (seen[base] || 0) + 1);
     if (saved[k] != null && (!el.value || el.value === el.defaultValue)) { el.value = saved[k]; el.dispatchEvent(new Event("input")); }
   }
@@ -681,6 +699,7 @@ async function render() {
     }
   }
   if (!same) {
+    sheetView?.leave();
     if ($("#ai-sr")) $("#ai-sr").textContent = "";
     editing = false; replyTo = showThread = null;
     $("#main").replaceChildren();
@@ -712,11 +731,12 @@ async function renderView(current) {
     try { return view === "projects" ? await viewProjects() : view.startsWith("spaces") ? await viewSpaces(view === "spaces/join") : await viewSearch(view.slice(11), true); }
     catch (e) { if (current()) failedView(e); return; }
   }
-  const VIEW = { home: "Overview", todo: "Tasks", cal: "Calendar", files: "Files", board: "Whiteboard", guide: "AI guide", newdoc: "New doc" };
+  const VIEW = { home: "Overview", todo: "Tasks", cal: "Calendar", files: "Files", board: "Whiteboard", guide: "AI guide", newdoc: "New doc", "new-sheet": "New sheet" };
   const vname = VIEW[view] || (view.startsWith("c/") ? "#" + view.slice(2) : view.startsWith("doc/") || view.startsWith("edit/") ? (S.docs.find(d => d.path === view.replace(/^(doc|edit)\//, ""))?.title || "Doc")
+    : view.startsWith("sheet/") ? (S.sheets || []).find(s => s.name === view.slice(6))?.title || "Sheet"
     : view.startsWith("search/") ? "Search" : view.startsWith("board/") ? "Whiteboard" : "");
   updateBadges(vname);
-  if (!LIVE && /^(new-channel|new-board|newdoc|guide|edit\/)/.test(view)) {   // read-only: no create or edit pages
+  if (!LIVE && /^(new-channel|new-board|new-sheet|newdoc|guide|edit\/)/.test(view)) {   // read-only: no create or edit pages
     toast(READ_ONLY);
     location.replace(location.pathname + location.search + R("home"));
     return;
@@ -735,6 +755,8 @@ async function renderView(current) {
     if (view === "newdoc") return await viewEdit(null);
     if (view === "guide") return await viewEdit("@guide");
     if (view.startsWith("doc/")) return await viewDoc(view.slice(4));
+    if (view === "new-sheet") return viewNewSheet();
+    if (view.startsWith("sheet/")) return await viewSheet(view.slice(6));
     if (view.startsWith("edit/")) return await viewEdit(view.slice(5));
     if (view.startsWith("history/")) return await viewHistory(view.slice(8));
     if (view.startsWith("file/")) return await viewFile(view.slice(5));
@@ -2368,6 +2390,7 @@ async function viewSearch(q, all) {
     }
     if (x.kind === "todo") return { kind: "Tasks", href: RQ("t=" + encodeURIComponent(x.id || x.where), "todo", project) };
     if (x.kind === "doc") return { kind: "Doc", title: x.title || x.path || x.where, href: R("doc/" + (x.path || x.where), project) };
+    if (x.kind === "sheet") return { kind: "Sheet", title: x.title, href: x.row ? RQ("row=" + x.row, "sheet/" + x.sheet, project) : R("sheet/" + x.sheet, project) };
     if (x.kind === "event") return { kind: "Calendar", href: RQ("event=" + encodeURIComponent(x.id || x.where), "cal", project) };
     const b = x.board || x.where.split(" ")[0], item = x.id || x.where.split(" item ")[1];
     const view = b === project ? "board" : "board/" + b;
@@ -2516,6 +2539,11 @@ async function refresh(force) {
     if (!current() || !v || v.version === S.version || $(".cal-sheet[open], .phone-menu[open]")) return;
   }
   if (!(await reloadState()) || !current()) return;
+  if (sheetView?.el.isConnected) {   // cells update in place, even while someone types in another one
+    drawNav(); drawRail();
+    await sheetView.st.pull().catch(() => {});
+    return;
+  }
   if (editingDoc() || (!force && (editing || typingNow()))) {
     drawNav(); drawRail();
     if (parseHash().view.startsWith("c/")) updateBadges("#" + parseHash().view.slice(2));
@@ -2679,6 +2707,7 @@ function aiPage() {
   if (view === "guide") return "the project's AI guide, CLAUDE.md (read_project_guide / update_project_guide; it is open in their editor)";
   if (view.startsWith("edit/")) return `the doc with path "${view.slice(5)}" (give the doc tools this path; it is open in their editor)`;
   if (view.startsWith("doc/")) return `the doc with path "${view.slice(4)}" (give the doc tools this path)`;
+  if (view.startsWith("sheet/")) return `the sheet named "${view.slice(6)}" (give the sheet tools this name)`;
   if (view.startsWith("c/")) return `the channel #${view.slice(2)}`;
   if (view.startsWith("board/")) return `the whiteboard ${view.slice(6)}`;
   if (view === "board") return `the main whiteboard`;
@@ -2712,6 +2741,7 @@ function stepText(name, i = {}) {
     list_events: "Looking at the calendar", schedule_meeting: "Scheduling " + (i.title || "a meeting"), add_event: "Adding " + (i.title || "an event"),
     edit_event: "Changing an event", list_docs: "Looking at the docs", read_doc: "Reading" + doc, create_doc: "Writing a new doc" + doc,
     append_to_doc: "Adding to" + doc, edit_doc: "Editing" + doc, rewrite_doc: "Rewriting" + doc,
+    list_sheets: "Looking at the sheets", read_sheet: "Reading the sheet " + (i.name || ""), create_sheet: "Creating a sheet", edit_sheet: "Changing the sheet " + (i.name || ""),
     list_whiteboards: "Looking at the whiteboards", read_whiteboard: "Looking at the whiteboard", create_whiteboard: "Creating a whiteboard",
     add_to_whiteboard: "Adding to the whiteboard", edit_whiteboard_item: "Changing a whiteboard item", create_project: "Creating a project",
     sync: "Syncing with GitHub",

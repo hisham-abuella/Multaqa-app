@@ -55,10 +55,11 @@ def export(projects, out):
         p = hub.Project(info["slug"])
         hist = {n: p.read_history(n) for n in p.history()}
         data["p"][p.slug] = {
-            "state": {"project": info, "channels": p.channels(), "docs": p.doc_tree(), "links": p.links(),
+            "state": {"project": info, "channels": p.channels(), "docs": p.doc_tree(), "sheets": p.sheets(), "links": p.links(),
                       "history": sorted(hist), "boards": p.boards(), "board": "", "version": hub.version(), "git": {}},
             "messages": {c["name"]: p.messages(c["name"]) for c in p.channels()},
             "docs": {d["path"]: p.read_doc(d["path"]) for d in p.doc_tree()},
+            "sheets": {s["name"]: p.read_sheet(s["name"]) for s in p.sheets()},
             "history": hist, "todo": hub.without_logins(p.todos()), "calendar": hub.without_logins(p.events()),
             "board": board_text(p),
         }

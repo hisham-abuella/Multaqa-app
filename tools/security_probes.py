@@ -91,7 +91,7 @@ def http_checks(mod, board, pr):
         for headers in (client, {"Origin": origin}):
             if send(path, "POST", **headers)[0] not in (400, 404):
                 yield "Origin and client header"
-        routes = ["/api/board?b="] if board else ["/api/file?p=garden&name=", "/api/doc?p=garden&path=",
+        routes = ["/api/board?b="] if board else ["/api/file?p=garden&name=", "/api/doc?p=garden&path=", "/api/sheet?p=garden&name=",
                                                   "/api/history?p=garden&name=", "/api/channel/"]
         for route in routes:
             for value in ("../x", "..%2Fx", "x%00.md", "/x.md"):

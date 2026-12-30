@@ -3198,6 +3198,7 @@ class BackendTests(unittest.TestCase):
             react create_channel list_todo add_todo edit_todo comment_todo
             set_todo_done list_events schedule_meeting add_event edit_event
             list_docs read_doc create_doc append_to_doc edit_doc rewrite_doc
+            list_sheets read_sheet create_sheet edit_sheet
             list_whiteboards read_whiteboard create_whiteboard
             add_to_whiteboard edit_whiteboard_item create_project list_spaces sync
         """.split())

@@ -106,6 +106,7 @@ Each project lives in `projects/<slug>/` in the data repo (whiteboards in `board
 | Whiteboard | `boards/<slug>.json` | Draw and brainstorm together; Claude reads and writes it too |
 | Channels | `channels/<name>/YYYY-MM.md` | Chat by topic; **+** adds a channel |
 | Docs | `docs/<folder>/<name>.md` | Notes you write and organise in folders; edit, move, rename |
+| Sheets | `sheets/<name>.json` | Tables with formulas, like a small Google Sheets; several people can edit at once; CSV in and out |
 | Files | `files/` | Images, PDF, Markdown, HTML and text, up to 15 MB each, shown in the app |
 | Chats with Claude | `history/*.md` | Conversations with Claude, exported as text |
 | Links | `links.json` | Project resources, websites and documentation |
@@ -113,6 +114,13 @@ Each project lives in `projects/<slug>/` in the data repo (whiteboards in `board
 Messages take Markdown, other scripts (Arabic and so on) and emoji. Attach files with the paperclip, by
 dropping them on the message box, or by pasting a screenshot. HTML files are shown with their scripts
 switched off.
+
+**Sheets:** **+** next to Sheets starts an empty one or opens a CSV file (save an Excel or Google sheet as CSV first).
+Type over a cell, start with `=` for a formula, and drag the corner to fill. Formulas: SUM, AVERAGE, MIN, MAX,
+MEDIAN, COUNT, COUNTA, SUMIF, COUNTIF, AVERAGEIF, IF, IFERROR, AND, OR, NOT, ROUND, ABS, SQRT, POWER, MOD, VLOOKUP (exact
+match), TODAY, LEN, UPPER, LOWER, TRIM and CONCAT. If two people change the same cell, the first one is kept and the
+other sees both. Whole columns (`=SUM(C:C)`) and `*` or `?` in conditions work too. A sheet holds up to 2,000 rows, 52 columns and 40,000 filled cells. There are no charts or filters,
+and it does not read .xlsx files.
 
 **Project logos:** put a PNG (square, about 192 px) at `projects/<slug>/logo.png` and it shows on the
 project's button. Everyone picks their own button shape and theme (Emerald and others) in the palette menu.
@@ -226,7 +234,7 @@ sh tools/sync.sh                                           # commit, pull --reba
 
 Sync, `tools/sync.sh` and `python tools/sync.py` all do `git pull --rebase` first, then `git push`. Channel
 and history files are append-only, so two people posting at once is fine. If something else conflicts (the
-TODO, calendar, a doc or a board), Multaqa stops and **aborts the rebase**, so your files and commits are
+TODO, calendar, a doc, a sheet or a board), Multaqa stops and **aborts the rebase**, so your files and commits are
 exactly as they were and nothing is half-merged. Saving a combined file and pressing Sync again will not
 fix it: Sync starts the same rebase again and meets the same conflict. Start Claude in the app folder and point it at the data repo.
 Use the path to your data folder in place of `../Multaqa-data` below.

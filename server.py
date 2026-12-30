@@ -36,8 +36,10 @@ MANIFEST = json.dumps({"name": "Multaqa", "short_name": "Multaqa", "start_url": 
                                  {"src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
                                  {"src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml"}]}).encode()
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+          "/sheet.js": ("sheet.js", "text/javascript"),
           "/app.css": ("app.css", "text/css")}
 MAX_BODY = 400_000
+MAX_SHEET_BODY = 4_000_000   # a big paste or an imported table
 MANAGED = ["projects", "boards"]   # inside the data repo
 LOCK = threading.Lock()  # one writer at a time: files and Git stay consistent
 
@@ -220,7 +222,7 @@ class Handler(LocalHandler):
                 if p == "/api/state":
                     self.send(200, {"project": pr.info(), "projects": self.projects(), "channels": pr.channels(),
                                     "files": pr.files(),
-                                    "docs": pr.doc_tree(), "links": pr.links(), "history": pr.history(),
+                                    "docs": pr.doc_tree(), "sheets": pr.sheets(), "links": pr.links(), "history": pr.history(),
                                     "boards": pr.boards(), "board_base": self.server.board_base,
                                     "board_base_ts": self.server.board_base_ts, "tailscale": self.server.ts_name,
                                     "ai": not self.server.no_ai and bool(ai.claude_path()),
@@ -230,6 +232,8 @@ class Handler(LocalHandler):
                     self.send(200, pr.messages(p.rsplit("/", 1)[1]))
                 elif p == "/api/doc":
                     self.send(200, pr.read_doc(q.get("path", "")))
+                elif p == "/api/sheet":
+                    self.send(200, pr.read_sheet(q.get("name", "")))
                 elif p == "/api/history":
                     self.send(200, {"name": q.get("name", ""), "text": pr.read_history(q.get("name", ""))})
                 elif p == "/api/todo":   # "rev": send it back as "base" with an edit
@@ -317,7 +321,7 @@ class Handler(LocalHandler):
         p = u.path
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         try:
-            b = self.body(22 * 1024 * 1024 if p == "/api/upload" else None)
+            b = self.body(22 * 1024 * 1024 if p == "/api/upload" else MAX_SHEET_BODY if p in ("/api/sheet", "/api/sheets") else None)
             if p == "/api/ask":
                 return self.ask(b, q)
             if p in ("/api/sync", "/api/update"):   # one at a time, but no file lock held during network work:
@@ -407,7 +411,20 @@ class Handler(LocalHandler):
                     commit(out.pop("paths"), f"{tag}: new whiteboard {out['name']} ({who})")
                     saved(out)
                     return
-                if p.startswith("/api/channel/"):
+                if p == "/api/sheets":
+                    out = pr.add_sheet(b.get("title"), b.get("rows"))
+                    commit([pr.sheet_path(out["name"])], f"{tag}/sheets: new sheet {out['name']} ({who})")
+                elif p in ("/api/sheet", "/api/sheet/shape", "/api/sheet/setup"):
+                    name = b.get("name")
+                    if p == "/api/sheet":
+                        out = pr.edit_sheet(name, b.get("changes"), b.get("layout"), b.get("base"), b.get("whole") is True)
+                    elif p == "/api/sheet/shape":
+                        out = pr.shape_sheet(name, b.get("op"), b.get("axis"), b.get("at"), b.get("count"), b.get("layout"))
+                    else:
+                        out = pr.setup_sheet(name, b.get("title"), b.get("widths"), b.get("freeze"))
+                    if out.pop("changed", True):
+                        commit([pr.sheet_path(name)], f"{tag}/sheets: {name} edited ({who})")
+                elif p.startswith("/api/channel/"):
                     name = p.rsplit("/", 1)[1]
                     f = pr.post(name, who, b.get("text"), login=login, reply_to=b.get("reply_to") or None)
                     commit([f], f"{tag}/{name}: message from {who}")
@@ -468,6 +485,7 @@ def ai_context(pr, open_doc=None):
         out += ["", "Project guide (CLAUDE.md):", g[:6000]]
     out += ["", "Channels: " + ", ".join(f"#{c['name']} ({c.get('count', 0)} messages)" for c in pr.channels())]
     out += ["Docs: " + ", ".join(d["path"] for d in pr.doc_tree())]
+    out += ["Sheets: " + (", ".join(f"{s['name']} ({s['title']})" for s in pr.sheets()) or "none")]
     out += ["Whiteboards: " + ", ".join(f"{b['name']} ({b['title']})" for b in pr.boards())]
     open_items = [t for t in todos if not t.get("done")]
     out += [f"TODO: {len(open_items)} open of {len(todos)}. Open items:"]

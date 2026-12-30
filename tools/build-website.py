@@ -61,7 +61,7 @@ def add_cache_versions(out):
     import hashlib
     index = out / "index.html"
     html = index.read_text(encoding="utf-8")
-    for name, attr in (("app.css", "href"), ("app.js", "src")):
+    for name, attr in (("app.css", "href"), ("sheet.js", "src"), ("app.js", "src")):
         ver = hashlib.sha256((out / name).read_bytes()).hexdigest()[:10]
         old = f'{attr}="{name}"'
         if html.count(old) != 1:

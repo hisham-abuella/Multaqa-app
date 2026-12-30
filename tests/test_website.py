@@ -417,7 +417,7 @@ class WebsitePage(unittest.TestCase):
     def test_hero(self):
         hero = block(self.PAGE, '<header class="hero"', '</header>')
         self.assertIn("<h1>Your team's workspace. On your own computer.</h1>", hero)
-        self.assertRegex(hero, r'<p class="lede">[^.]*chat, tasks, calendar, docs and whiteboards[^.]*files stay in a Git repo you control[.]</p>')
+        self.assertRegex(hero, r'<p class="lede">[^.]*chat, tasks, calendar, docs, sheets and whiteboards[^.]*files stay in a Git repo you control[.]</p>')
         self.assertEqual(re.findall(r'<a [^>]*>([^<]+)</a>', hero), ["Try the demo", "Set it up"])
         self.assertIn('class="btn btn-gold" href="#app">Try the demo', hero)
         self.assertIn('class="btn btn-ghost" href="#how">Set it up', hero)

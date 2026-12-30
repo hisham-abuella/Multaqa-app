@@ -387,6 +387,40 @@ def _(a):
     return f"Rewrote docs/{a['path']}."
 
 
+@tool("list_sheets", "List a project's sheets (spreadsheets).", {"project": P})
+def _(a):
+    st = http("GET", "/api/state" + qp(a.get("project")))
+    return WARNING + ("\n".join(f"- {s['name']}: {s['title']}" for s in st.get("sheets", [])) or "(no sheets)")
+
+
+@tool("read_sheet", "Read a sheet: its filled cells by row, as typed. Formulas come as written (=SUM(B2:B9)), not worked out.",
+      {"project": P, "name": S("sheet name from list_sheets")}, ["name"])
+def _(a):
+    d = http("GET", "/api/sheet" + qp(a.get("project"), name=a["name"]))
+    return WARNING + json.dumps({k: d[k] for k in ("name", "title", "rev", "cells")}, ensure_ascii=False)
+
+
+@tool("create_sheet", "Make a new sheet. rows fills it from A1; the first row is kept as a header. A value that starts "
+      "with = is a formula. Functions: SUM AVERAGE MIN MAX MEDIAN COUNT COUNTA SUMIF COUNTIF AVERAGEIF IF IFERROR AND OR NOT ROUND ABS SQRT "
+      "POWER MOD VLOOKUP TODAY LEN UPPER LOWER TRIM CONCAT.",
+      {"project": P, "title": S("its name"), "rows": {"type": "array", "items": {"type": "array", "items": {"type": ["string", "number"]}}}},
+      ["title"])
+def _(a):
+    d = http("POST", "/api/sheets" + qp(a.get("project")), {"title": a["title"], "rows": a.get("rows") or []})
+    return f"Created sheet {d['name']} ({d['title']})."
+
+
+@tool("edit_sheet", "Set cells in a sheet. Only the cells you name change; an empty value clears one.",
+      {"project": P, "name": S("sheet name"), "base": BASE,
+       "cells": {"type": "object", "description": 'cell to new value, e.g. {"B2": "120", "B9": "=SUM(B2:B8)"}',
+                 "additionalProperties": {"type": ["string", "number"]}}}, ["name", "cells", "base"])
+def _(a):
+    base = revision(a, "read_sheet")
+    d = guarded_post("read_sheet", "/api/sheet" + qp(a.get("project")),
+                     {"name": a["name"], "base": base, "changes": [{"cell": c, "v": v} for c, v in a["cells"].items()]})
+    return f"Changed {len(a['cells'])} cell(s) in {a['name']}. New rev: {d['rev']}"
+
+
 @tool("list_whiteboards", "List a project's whiteboards.", {"project": P})
 def _(a):
     st = http("GET", "/api/state" + qp(a.get("project")))

@@ -31,6 +31,7 @@ projects/<slug>/channels/<name>/    README.md (the topic) + YYYY-MM.md (messages
 projects/<slug>/todo/todo.json      checklist items, each with comments
 projects/<slug>/calendar/           events.json + <slug>.ics (built by tools/make-ics.py)
 projects/<slug>/docs/               Markdown docs, in folders
+projects/<slug>/sheets/<name>.json   sheets: cells as typed (formulas start with =), styles, widths; one line per row
 projects/<slug>/files/              attachments: images, PDF, Markdown, HTML, text
 projects/<slug>/history/            exported chats with Claude
 projects/<slug>/links.json          links shown in the sidebar; the one with "site": true is the live site on the home page
@@ -73,6 +74,8 @@ Add `?p=<slug>` to every call below (default: the first project).
 | Add an event | `POST /api/calendar` `{"by", "start": "YYYY-MM-DD", "end", "title", "who", "notes"}` |
 | Create or save a doc | `POST /api/doc` `{"by", "path": "folder/name.md", "text", "base_mtime"}` (base_mtime from `GET /api/doc?path=`; leave it out only for a new doc) |
 | Move or rename a doc | `POST /api/doc/move` `{"by", "from", "to"}` |
+| New sheet | `POST /api/sheets` `{"by", "title", "rows": [["Item", "Price"], ["Tea", 2]]}` (rows optional; returns `name`) |
+| Change cells in a sheet | `POST /api/sheet` `{"by", "name", "base", "changes": [{"cell": "B2", "v": "=SUM(B3:B9)"}]}` (base is `rev` from `GET /api/sheet?name=`) |
 | Upload a file | `POST /api/upload` `{"by", "name": "photo.png", "data": "<base64>"}`, up to 15 MB; returns the stored name |
 | React to a message | `POST /api/react` `{"by", "channel", "key": "<message key>", "emoji": "👍", "on": true}` (key from `GET /api/channel/<name>`) |
 | Change a TODO item | `POST /api/todo/<id>/edit` `{"by", "text", "who", "group", "ref"}` (old values go in a comment) |
@@ -97,7 +100,7 @@ instead: they do the same, with no delete tools (document rewrites can remove te
 version). MCP clients should call `read_project_guide` before making bigger changes.
 For replacements and item edits, pass the original read's `rev` as `base`, or use the whiteboard
 item's `expect` values for every changed field. After a conflict, read again and reconcile changes. Don't delete messages,
-items, events, docs or whiteboard elements by editing files either, unless your own user asks.
+items, events, docs, sheets or whiteboard elements by editing files either, unless your own user asks.
 
 ### Edits over the HTTP API
 
@@ -144,6 +147,8 @@ Use the actual data folder path if it differs.
      `.ics` with the app's `tools/make-ics.py`.
    - In `boards/<slug>.json`, combine `elements` by `id`. Keep the later change for each id and
      bump `version`.
+   - In `sheets/<name>.json`, keep every cell either person added, with valid JSON (commas between rows). If `layout`
+     differs, someone added or removed rows or columns: work out where the other person's cells moved to first.
    - Merge docs by hand, keeping both people's additions.
 3. Check the JSON with `python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('../Multaqa-data/projects/*/*/*.json')+glob.glob('../Multaqa-data/projects/*/*.json')+glob.glob('../Multaqa-data/boards/*.json')]"`.
 4. Run `git -C ../Multaqa-data add FILE` for each resolved file and `git -C ../Multaqa-data rebase --continue`. Repeat for any further
