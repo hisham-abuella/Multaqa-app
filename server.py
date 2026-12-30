@@ -719,29 +719,35 @@ def rebase(run, folder, sha, data=True):
     return ""
 
 
+# Use the same exclusions for old spaces, even without a .gitignore.
+LOCAL_FILES = [":(exclude)boards/.history"] + [
+    ":(exclude,glob,icase)**/" + name
+    for name in (".DS_Store", "Thumbs.db", "._*", "desktop.ini", "*.tmp", "*.sw[a-p]", "*.swap")
+]
+
+
 def checkpoint(sp, folder):
     if unfinished(sp.git, folder):
         raise hub.GitError("A conflict from the last Sync isn't finished. Check git status in the data folder. "
                            "Finish the Git operation before trying Sync again.")
     present = [m for m in MANAGED if (sp.path / m).exists()]
     if present:
-        # Older repos may lack the ignore rule for local board snapshots.
-        if (sp.boards_dir / ".history").is_dir():
-            present.append(":(exclude)boards/.history")
-        hub.commit_rels(present, "sync: changes made outside the web app", sp.path)
+        hub.commit_rels(present + LOCAL_FILES, "sync: changes made outside the web app", sp.path)
     _last_checkpoint[sp.id, sp.path] = time.strftime("%Y-%m-%d %H:%M")
 
 
 def local_warning(sp):
-    for root in (sp.projects_dir, sp.boards_dir):
-        for path in root.rglob("*"):
-            if not path.is_file():
+    # Ignore rules never hide a tracked file. For new files ask Git what the checkpoint would see.
+    for mode, exclude in (("--cached", []), ("--others", LOCAL_FILES)):
+        paths = sp.git("ls-files", "-z", mode, "--exclude-standard", "--", *MANAGED, *exclude)
+        if paths.returncode:
+            return "Could not check local files. Check Git on this computer."
+        for rel in paths.stdout.split("\0"):
+            path = sp.path / rel
+            if not rel or not path.is_file():
                 continue
-            rel = path.relative_to(sp.path).as_posix()
             if rel in hub.PLACEHOLDERS and path.stat().st_size == 0:
                 continue
-            if re.fullmatch(r"boards/\.history/[A-Za-z0-9_.:-]{1,40}-\d{8}-\d{6}\.json", rel):
-                continue   # local whiteboard snapshots, never accepted from Sync
             problem = hub.team_path_problem(rel)
             if problem:
                 return problem
@@ -757,8 +763,6 @@ def sync_space(sp):
     warning = local_warning(sp)
     if warning and warning not in result["message"]:
         result["message"] += "\nWarning: " + warning
-        if result.get("private"):
-            result["plain"] += "\nWarning: " + warning
     _last_sync[sp.id, sp.path] = dict(result, time=time.time())
     return result
 
@@ -803,7 +807,7 @@ def push_space(sp, up, sha, head):
 
 
 def _sync(sp, folder):
-    status = sp.git("status", "--porcelain")
+    status = sp.git("status", "--porcelain", "--", *LOCAL_FILES)
     if status.returncode:
         return {"ok": False, "message": "Could not check the working folder. Check git status on this computer."}
     other = [l[3:] for l in status.stdout.splitlines()]
@@ -822,11 +826,13 @@ def _sync(sp, folder):
     bad = (data_change_problem(f"HEAD...{sha}", sp, guides=guides)
            or data_change_problem(f"{sha}...HEAD", sp, deleting=deleting)
            or hub.data_tree_problem(sha, sp.path, deleting=deleting, legacy=True))
+    plain = "Not synced: this space needs a look on the computer that runs Multaqa."
     if bad:
-        return {"ok": False, "message": f"Not synced. Check the data repo ({bad}). " + CLAUDE_HELP}
+        return {"ok": False, "private": True, "plain": plain,
+                "message": f"Not synced. Check the data repo ({bad}). " + CLAUDE_HELP}
     clash = hub.slug_clash(sha, sp)
     if clash:
-        return {"ok": False, "private": True, "plain": "Not synced: this space needs a look on the computer that runs Multaqa.",
+        return {"ok": False, "private": True, "plain": plain,
                 "message": f"Not synced: GitHub has a project called {clash}, and another space on this computer "
                 "has one with that name too. Rename one of them first, so nothing is saved to the wrong place."}
     guide_note = ""

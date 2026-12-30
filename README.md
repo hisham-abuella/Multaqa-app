@@ -11,6 +11,8 @@ Repo: https://github.com/hisham-abuella/Multaqa-app
 
 A website about Multaqa, with the real app running read-only on made-up data, is in [website/](website/README.md).
 
+See [Security](docs/SECURITY.md) for what the app trusts, checks before pushing and private reporting.
+
 ## Three ways to start
 
 You need Git 2.28 or newer and Python 3.9 or newer (step 1 of [SETUP.md](SETUP.md) shows how to install them).
@@ -238,6 +240,17 @@ git -C ../Multaqa-data rebase --continue
 
 Then press Sync (it pushes what is left to push). If a rebase is ever left half-done, Sync refuses with
 "A conflict from the last Sync isn't finished" until you finish or `git -C ../Multaqa-data rebase --abort` it. Rules for AIs are in `CLAUDE.md`.
+
+## Remove a person's data
+
+You can edit docs, tasks and events and remove items from boards. There is no single way to erase
+a person or their messages. Remove their GitHub and phone access separately. Check each space's files,
+uploads, saved logins and exports, and clear drafts and chats on each device.
+
+Git history, including commit messages, can still hold old names, logins and content.
+To remove those versions, pause Sync across the team, rewrite all affected branches and tags,
+replace the remote history and have everyone clone again. Old clones can bring the data back.
+Backups, exports and other copies need separate cleanup.
 
 ## Rules for what goes in
 

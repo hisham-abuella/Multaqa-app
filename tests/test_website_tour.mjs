@@ -452,6 +452,36 @@ async function main() {
       }
     });
     // ---- phones: layout, nav, tap sizes ----
+    const preview = async w => {
+      await check(`phone ${w}: one full-demo link, one scrolling chapter row and a preview until Tap to explore`, async () => {
+        await p.eval("document.querySelector('#demo').scrollIntoView({block:'center', behavior:'instant'})");
+        await waitFor(() => p.eval(`${FR}.document.querySelector('#bottom')?.offsetHeight`), { msg: "no preview navigation" });
+        const r = await p.eval(`(() => {
+          const q = s => document.querySelector(s), c = q("#chapters"), chips = [...c.querySelectorAll(".chap")];
+          const f = q("#wbody").getBoundingClientRect(), b = q("#explore").getBoundingClientRect();
+          const nav = q("#demo").contentDocument.querySelector("#bottom").getBoundingClientRect();
+          return { f: f.height, vh: innerHeight, scrolls: c.scrollWidth > c.clientWidth, rows: new Set(chips.map(b => b.offsetTop)).size,
+            navGap: q("#demo").getBoundingClientRect().top + nav.top - b.bottom,
+            cue: q(".scroll-cue").offsetWidth, pe: getComputedStyle(q("#demo")).pointerEvents, inert: q("#demo").inert,
+            title: q(".window-title").textContent, links: document.querySelectorAll('#app a[href="demo/"]').length,
+            expandH: q(".window-open").offsetHeight, expandTxt: q(".window-open").textContent.trim(),
+            inBar: b.height >= 44 && b.bottom <= f.top && b.left >= 0 && b.right <= q(".window-open").getBoundingClientRect().left &&
+              q("#explore").classList.contains("btn-gold") && q("#explore").textContent === "Tap to explore",
+            chipH: Math.min(...chips.map(b => b.offsetHeight)), chipF: getComputedStyle(chips[0]).fontSize };
+        })()`);
+        if (!(r.f <= r.vh * .7 && r.scrolls && r.rows === 1 && r.cue && r.inBar && r.navGap > 0 && r.inert && r.pe === "none" && r.title === "Read-only demo" &&
+          r.links === 1 && r.expandH >= 44 && /^Open the full demo ↗/.test(r.expandTxt) && r.chipH >= 44 && r.chipF === "14px")) return JSON.stringify(r);
+        await p.eval("document.querySelector('#explore').focus(); document.querySelector('#explore').click()");
+        if (!await p.eval("!document.querySelector('#demo').inert && getComputedStyle(document.querySelector('#demo')).pointerEvents === 'auto' && document.activeElement.textContent === 'Done' && document.activeElement.getBoundingClientRect().right <= document.querySelector('.window-open').getBoundingClientRect().left")) return "explore did not enable the app or covered the link";
+        await p.eval("document.querySelector('#explore').click()");
+        return await p.eval("document.querySelector('#demo').inert && document.querySelector('#explore').textContent === 'Tap to explore'") || "preview not restored";
+      });
+    };
+    for (const width of [320, 430]) {
+      await p.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: true });
+      await p.goto(site);
+      await preview(width);
+    }
     const phone = async (w, h) => {
       await p.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: true });
       await p.goto(site);
@@ -498,29 +528,8 @@ async function main() {
         const r = await p.eval(`(() => { const bad = []; for (const e of document.querySelectorAll(".ba button, .menu-btn, .y-tab, .copy, .methods button, .license, .chap, .tabs button, .btn, .get-opt, .guide-link, summary")) { const b = e.getBoundingClientRect(); if (b.width && b.height && b.height < 43.5 && getComputedStyle(e).visibility !== "hidden") bad.push(e.className + ":" + Math.round(b.height)); } return bad.slice(0, 8); })()`);
         return r.length === 0 || r.join(" ");
       });
-      await check(`phone ${w}: one full-demo link, one scrolling chapter row and a preview until Tap to explore`, async () => {
-        await p.eval("document.querySelector('#demo').scrollIntoView({block:'center', behavior:'instant'})");
-        await waitFor(() => p.eval(`${FR}.document.querySelector('#bottom')?.offsetHeight`), { msg: "no preview navigation" });
-        const r = await p.eval(`(() => {
-          const q = s => document.querySelector(s), c = q("#chapters"), chips = [...c.querySelectorAll(".chap")];
-          const f = q("#wbody").getBoundingClientRect(), b = q("#explore").getBoundingClientRect();
-          const nav = q("#demo").contentDocument.querySelector("#bottom").getBoundingClientRect();
-          return { f: f.height, vh: innerHeight, scrolls: c.scrollWidth > c.clientWidth, rows: new Set(chips.map(b => b.offsetTop)).size,
-            navGap: q("#demo").getBoundingClientRect().top + nav.top - b.bottom,
-            cue: q(".scroll-cue").offsetWidth, pe: getComputedStyle(q("#demo")).pointerEvents, inert: q("#demo").inert,
-            title: q(".window-title").textContent, links: document.querySelectorAll('#app a[href="demo/"]').length,
-            expandH: q(".window-open").offsetHeight, expandTxt: q(".window-open").textContent.trim(),
-            overlay: b.height >= 44 && b.top >= f.top && b.bottom <= f.bottom && q("#explore").textContent === "Tap to explore",
-            chipH: Math.min(...chips.map(b => b.offsetHeight)), chipF: getComputedStyle(chips[0]).fontSize };
-        })()`);
-        if (!(r.f <= r.vh * .7 && r.scrolls && r.rows === 1 && r.cue && r.overlay && r.navGap > 0 && r.inert && r.pe === "none" && r.title === "Read-only demo" &&
-          r.links === 1 && r.expandH >= 44 && /^Open the full demo ↗/.test(r.expandTxt) && r.chipH >= 44 && r.chipF === "14px")) return JSON.stringify(r);
-        await p.eval("document.querySelector('#explore').focus(); document.querySelector('#explore').click()");
-        if (!await p.eval("!document.querySelector('#demo').inert && getComputedStyle(document.querySelector('#demo')).pointerEvents === 'auto' && document.activeElement.textContent === 'Done' && document.activeElement.getBoundingClientRect().right <= document.querySelector('.window-open').getBoundingClientRect().left")) return "explore did not enable the app or covered the link";
-        await p.eval("document.querySelector('#explore').click()");
-        return await p.eval("document.querySelector('#demo').inert && document.querySelector('#explore').textContent === 'Tap to explore'") || "preview not restored";
-      });
-      await check(`phone ${w}: playing hides the overlay, Escape restores focus, and the last chapter scrolls into view`, async () => {
+      await preview(w);
+      await check(`phone ${w}: playing hides the explore button, Escape restores focus, and the last chapter scrolls into view`, async () => {
         await p.eval("document.querySelector('#tour-start').focus(); document.querySelector('#tour-start').click()");
         if (!await p.eval("document.querySelector('#explore').hidden && document.activeElement.id === 'tour-pause'")) return "tour controls";
         await p.eval("document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))");

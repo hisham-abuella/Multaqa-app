@@ -81,6 +81,12 @@ class BuildWebsite(unittest.TestCase):
     def test_setup_guide_copied_byte_for_byte(self):
         self.assertEqual((self.out.parent / "SETUP.md").read_bytes(), (ROOT / "SETUP.md").read_bytes())
 
+    def test_demo_needs_no_remote_whiteboard_frames(self):
+        page = (self.out / "index.html").read_text(encoding="utf-8")
+        policy = re.search(r'Content-Security-Policy" content="([^"]+)"', page).group(1)
+        self.assertIn("frame-src 'self';", policy)
+        self.assertNotRegex(policy, r"\*|https?:")
+
     def test_marked_read_only(self):
         page = (self.out / "index.html").read_text(encoding="utf-8")
         self.assertIn('<meta name="multaqa-static"', page)
@@ -181,6 +187,7 @@ for (const s of ["[".repeat(200000), "[x](".repeat(50000), "a" + " ".repeat(2000
   hl(plainPreview(s), "x");
   times.push(performance.now() - start);
 }
+if (md("<img src=x onerror=1>").includes("<img")) throw Error("raw tag");
 if (!md("[safe](https://example.org)").includes("href=") ||
     md("[bad](javascript:1) [bad](//evil)").includes("href=")) throw Error("link policy");
 console.log(JSON.stringify(times));

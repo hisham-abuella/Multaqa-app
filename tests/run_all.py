@@ -4,7 +4,7 @@
     python3 tests/run_all.py            # everything (about 2 minutes)
     python3 tests/run_all.py backend ui # only the named suites
 
-Suites: hub, local_only, lock, setup, demo, strip_private, mcp_encoding, spaces_file, spaces, backend, website (Python unittest files), then website_tour (tests/test_website_tour.mjs) and ui (tests/test_ui.mjs), both need Node and
+Suites: hub, security, local_only, lock, setup, demo, strip_private, mcp_encoding, spaces_file, spaces, backend, website (Python unittest files), then website_tour (tests/test_website_tour.mjs) and ui (tests/test_ui.mjs), both need Node and
 Google Chrome; skipped, and said so, when either is missing).
 
 Exit code 0 only when every suite that ran passed. Each suite uses its own temp folders and free 127.0.0.1
@@ -23,6 +23,7 @@ CHROME = os.environ.get("CHROME") or "/Applications/Google Chrome.app/Contents/M
 
 SUITES = [
     ("hub", [sys.executable, str(HERE / "test_hub.py")]),
+    ("security", [sys.executable, str(HERE / "test_security.py")]),
     ("local_only", [sys.executable, str(HERE / "test_local_only.py")]),
     ("lock", [sys.executable, str(HERE / "test_lock.py")]),
     ("setup", [sys.executable, str(HERE / "test_setup.py")]),

@@ -377,6 +377,44 @@ class OfflineTests(unittest.TestCase):
             ics.build(pr.cal, dest, "garden")
         self.assertEqual(dest.read_text(), "old")
 
+    def test_checkpoint_skips_clutter_and_ignored_files_in_old_repo(self):
+        self.shared()
+        (self.repo / ".git/info/exclude").write_text(".private/\n")
+        hidden = self.pr.dir / ".private"
+        hidden.mkdir()
+        (hidden / "AGENTS.md").write_text("ignored")
+        for name in (".DS_Store", "Thumbs.db", "._photo", "desktop.ini", "draft.tmp", ".a.swp", ".a.swo", ".a.swn"):
+            (self.pr.dir / name).write_text("local")
+        self.assertEqual(self.server.local_warning(self.sp), "")
+        note = self.pr.dir / "note.md"
+        note.write_text("keep")
+        result = self.server.sync_space(self.sp)
+        self.assertTrue(result["ok"], result)
+        self.assertNotIn("Not synced", result["message"])
+        self.assertEqual(self.git("diff", "--name-only", "HEAD~", "HEAD").stdout.splitlines(),
+                         ["projects/garden/note.md"])
+        self.assertEqual(self.server.local_warning(self.sp), "")
+        agent = self.pr.dir / "AGENTS.md"
+        agent.write_text("new")
+        self.assertIn(agent.name, self.server.local_warning(self.sp))
+        agent.unlink()
+        self.git("add", "-f", "projects/garden/.private/AGENTS.md")
+        self.assertIn(".private", self.server.local_warning(self.sp))
+
+    def test_refused_sync_paths_only_on_computer(self):
+        self.shared()
+        bad = "projects/garden/.claude/settings.json"
+        with mock.patch.object(self.server, "data_change_problem", return_value=bad):
+            result = self.server.sync_space(self.sp)
+            self.assertIn(bad, result["message"])
+            self.assertTrue(result.get("private"))
+            # Even a concurrent local warning must stay off the phone.
+            with mock.patch.object(self.server, "local_warning", return_value="boards/.private"):
+                phone = self.server.sync([self.sp], plain=True)
+            self.assertEqual(phone, {"ok": False, "message": "Not synced: this space needs a look on the computer that runs Multaqa."})
+            self.assertNotIn("boards/", str(self.server.sync_summary([self.sp], self.server._last_sync, True)))
+            self.assertIn(bad, str(self.server.sync_summary([self.sp], self.server._last_sync, False)))
+
     def test_existing_control_file_warns_and_its_removal_can_sync(self):
         self.shared()
         bad = self.pr.dir / "AGENTS.md"

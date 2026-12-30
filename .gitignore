@@ -4,7 +4,7 @@ site/
 whiteboard/boards/.history/
 .DS_Store
 # never commit these here
-.env
+.env*
 *.jsonl
 *.key
 *.pem
@@ -14,7 +14,10 @@ whiteboard/boards/.history/
 *.flac
 *.ogg
 local/
+data/
+Multaqa-data/
 
 # the team data lives in its own repo (Multaqa-data), never here
 projects/
+/boards/
 whiteboard/boards/

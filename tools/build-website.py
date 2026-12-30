@@ -49,6 +49,8 @@ def mark_static(index):
     html = index.read_text(encoding="utf-8")
     html = html.replace('<meta charset="utf-8">', '<meta charset="utf-8">\n' + META, 1)
     html = html.replace('  <link rel="manifest" href="manifest.webmanifest">\n', "")   # the live server answers it; a static copy has none
+    # Demo boards are local JSON. Only the live app needs a separate board server.
+    html = html.replace("frame-src 'self' http://127.0.0.1:* https://*.ts.net:*;", "frame-src 'self';")
     if META not in html:
         raise SystemExit("web/index.html has no <meta charset=\"utf-8\"> line to mark; the demo would not be read-only")
     index.write_text(html, encoding="utf-8")

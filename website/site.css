@@ -573,10 +573,9 @@ details p { color: #2b3832; padding-bottom: 6px; max-width: 58ch; margin: 0 0 10
   .tour-btns .btn-small { padding: 0 16px; }
   .js .window-body iframe { pointer-events: none; }
   .window-wrap.exploring iframe { pointer-events: auto; }
-  /* Leave 16px above the app's 56px navigation bar. */
-  .explore { display: inline-flex; position: absolute; z-index: 2; bottom: calc(72px + env(safe-area-inset-bottom)); left: 50%; translate: -50% 0; white-space: nowrap; box-shadow: 0 3px 14px #0004; }
-  .exploring .window-title { visibility: hidden; }
-  .exploring .explore { top: -45px; bottom: auto; left: 0; translate: none; padding: 0 16px; border-radius: 8px; box-shadow: none; }
+  .window-title { display: none; }
+  .window-open { margin-left: auto; }
+  .explore { display: inline-flex; padding: 0 10px; white-space: nowrap; border-radius: 8px; }
   .explore:focus-visible { outline-offset: -4px; }
   .vig { padding: 16px; }
   .host, .how, .faq { padding: 36px 0; }
