@@ -264,3 +264,7 @@ Multaqa is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE): f
 for teams, schools and non-profit organisations; **commercial use needs the author's permission**.
 The bundled fonts (Nunito and Amiri, in `web/fonts/`) are under the SIL Open Font License; their
 licence files sit beside them.
+
+The small pictures `ai-welcome.jpg`, `empty-channel.jpg` and `empty-todo.jpg` in `web/icons/` were made for Multaqa on
+2026-12-29 with the Z-Image-Turbo image model (Apache 2.0) running on our own computer. The app icons are drawn from
+`web/icons/icon.svg`, Multaqa's own logo.
