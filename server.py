@@ -18,10 +18,11 @@ import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools"))
+from multaqa_http import LocalHandler
 import hub  # noqa: E402
 import ai  # noqa: E402
 
@@ -41,12 +42,8 @@ MANAGED = ["projects", "boards"]   # inside the data repo
 LOCK = threading.Lock()  # one writer at a time: files and Git stay consistent
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(LocalHandler):
     server_version = "multaqa"
-    protocol_version = "HTTP/1.0"  # one request per connection
-
-    def log_message(self, fmt, *args):
-        pass
 
     def send(self, code, body, ctype="application/json; charset=utf-8", csp=None, frame="DENY"):
         if isinstance(body, (dict, list)):
@@ -59,8 +56,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", frame)
+        board = self.server.board_base_ts if self.server.via_ts else self.server.board_base
         self.send_header("Content-Security-Policy", csp or
-                         "default-src 'self'; frame-src 'self' http://127.0.0.1:* https://*.ts.net:*; "
+                         f"default-src 'self'; frame-src 'self' {board}; "
                          "img-src 'self' data:; object-src 'none'; base-uri 'none'")
         self.end_headers()
         self.wfile.write(body)
@@ -68,10 +66,13 @@ class Handler(BaseHTTPRequestHandler):
     def guard(self, write):
         """Block other websites: right Host (no DNS rebinding); writes need same Origin and JSON."""
         self.close_connection = True
+        if self.cross_site_resource():
+            self.send(403, {"error": "Cross-site requests are not allowed."})
+            return False
         if self.headers.get("Transfer-Encoding"):
             self.send(400, {"error": "chunked bodies are not accepted"})
             return False
-        if self.server.via_ts and self.headers.get("Tailscale-User-Login", "").lower() not in self.server.ts_allow:
+        if self.server.via_ts and self.login() not in self.server.ts_allow:
             # The Tailscale port: every request needs a listed login, which tailscale serve adds (Funnel doesn't).
             # This depends on the port it arrived on, never on headers the sender chose.
             self.close_connection = True
@@ -101,7 +102,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("bad or too large Content-Length")
         data = self.rfile.read(int(raw)) if int(raw) else b"{}"
         try:
-            b = json.loads(data or b"{}")
+            b = hub.loads(data or b"{}")
         except json.JSONDecodeError as e:
             raise ValueError(f"not JSON: {e}")
         if not isinstance(b, dict):
@@ -196,7 +197,7 @@ class Handler(BaseHTTPRequestHandler):
                         out += [dict(h, project=x["slug"]) for h in hub.Project(x["slug"]).search(q.get("q", ""), lim)]
                         out.sort(key=lambda h: h["at"], reverse=True)
                         del out[lim:]
-                    except (ValueError, OSError):
+                    except Exception:
                         partial = True
                 self.send(200, {"hits": out, "partial": partial} if q.get("details") == "1" else out)
             elif p == "/api/version":
@@ -236,8 +237,8 @@ class Handler(BaseHTTPRequestHandler):
                 elif p == "/api/calendar":
                     self.send(200, [dict(hub.without_logins(e), rev=hub.event_rev(e)) for e in pr.events()])
                 elif p == "/api/calendar.ics":   # the file Google or Apple Calendar imports
-                    f = pr.dir / "calendar" / f"{pr.slug}.ics"
-                    self.send(200, f.read_bytes() if f.is_file() and not f.is_symlink() else b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n",
+                    f = pr._try(pr.dir / "calendar" / f"{pr.slug}.ics")
+                    self.send(200, f.read_bytes() if f and f.is_file() else b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n",
                               "text/calendar; charset=utf-8")
                 elif p == "/api/search":
                     lim = search_limit(q)
@@ -271,6 +272,7 @@ class Handler(BaseHTTPRequestHandler):
         pr = self.project(q)
         if self.server.no_ai:
             return self.send(400, {"error": "The AI panel is switched off on this computer."})
+        context = ai_context(pr, b.get("page_path"))
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -291,9 +293,9 @@ class Handler(BaseHTTPRequestHandler):
             if kind == "image" and f.is_file() and f.stat().st_size <= 5_000_000:
                 images.append((ctype, f.read_bytes()))
         try:
-            ai.run(b.get("message"), who, f"{pr.info()['name']} (id {pr.slug})", pr.slug, page, ai_context(pr, b.get("page_path")),
+            ai.run(b.get("message"), who, f"{pr.info()['name']} (id {pr.slug})", pr.slug, page, context,
                    b.get("session"),
-                   f"http://127.0.0.1:{self.server.app_port}", write, images, model=b.get("model"))
+                   f"http://127.0.0.1:{self.server.app_port}", write, images, model=b.get("model"), login=self.login())
         except hub.GitError as e:
             write({"t": "error", "text": str(e)})
         except (BrokenPipeError, ConnectionResetError):
@@ -676,6 +678,9 @@ def unfinished(run, folder):
     return bool(r.stdout)
 
 
+CLAUDE_HELP = "Start Claude in the app folder and point it at the data repo with git -C <data folder>."
+
+
 def rebase(run, folder, sha, data=True):
     """Only clean up a rebase started here. An operation begun during fetch belongs to somebody else."""
     head = run("rev-parse", "--verify", "HEAD")
@@ -709,9 +714,8 @@ def rebase(run, folder, sha, data=True):
     if r is None or r.returncode:
         if not data or r is None or not aborted:
             return "Rebase failed. Check git status on this computer.\n" + failure
-        return ("Pull stopped on a conflict. Sync canceled its rebase. In the data folder, run git pull --rebase. "
-                "Resolve each conflict, "
-                "run git add FILE, then git rebase --continue. When finished, Sync again.\n" + failure)
+        return ("Pull stopped on a conflict. Sync canceled its rebase. " + CLAUDE_HELP +
+                " Run git -C <data folder> pull --rebase, resolve each conflict and finish the rebase. Then Sync again.\n" + failure)
     return ""
 
 
@@ -721,8 +725,27 @@ def checkpoint(sp, folder):
                            "Finish the Git operation before trying Sync again.")
     present = [m for m in MANAGED if (sp.path / m).exists()]
     if present:
+        # Older repos may lack the ignore rule for local board snapshots.
+        if (sp.boards_dir / ".history").is_dir():
+            present.append(":(exclude)boards/.history")
         hub.commit_rels(present, "sync: changes made outside the web app", sp.path)
     _last_checkpoint[sp.id, sp.path] = time.strftime("%Y-%m-%d %H:%M")
+
+
+def local_warning(sp):
+    for root in (sp.projects_dir, sp.boards_dir):
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(sp.path).as_posix()
+            if rel in hub.PLACEHOLDERS and path.stat().st_size == 0:
+                continue
+            if re.fullmatch(r"boards/\.history/[A-Za-z0-9_.:-]{1,40}-\d{8}-\d{6}\.json", rel):
+                continue   # local whiteboard snapshots, never accepted from Sync
+            problem = hub.team_path_problem(rel)
+            if problem:
+                return problem
+    return ""
 
 
 def sync_space(sp):
@@ -731,6 +754,11 @@ def sync_space(sp):
         result = _sync_space(sp)
     except (hub.CommitError, hub.GitError, OSError) as e:
         result = {"ok": False, "message": str(e)}
+    warning = local_warning(sp)
+    if warning and warning not in result["message"]:
+        result["message"] += "\nWarning: " + warning
+        if result.get("private"):
+            result["plain"] += "\nWarning: " + warning
     _last_sync[sp.id, sp.path] = dict(result, time=time.time())
     return result
 
@@ -751,18 +779,27 @@ def _sync_space(sp):
         r = _sync(sp, folder)
     if not r.get("push"):
         return r
-    up, sha, head = r.pop("push")
+    tracking, sha, head = r.pop("push")
+    try:
+        failure = push_space(sp, tracking, sha, head)
+    except (hub.GitError, OSError) as e:
+        failure = str(e)
+    note = r.pop("guide_note")
+    return {"ok": False, "message": failure + note} if failure else r
+
+
+def push_space(sp, up, sha, head):
     url, problem = push_target(sp)   # checked every time, right before the push
     if problem or not up.startswith("origin/"):
-        return {"ok": False, "message": "Pulled, but NOT pushed: " + (problem or "this space doesn't track origin.")}
+        return "Pulled, but NOT pushed: " + (problem or "this space doesn't track origin.")
     branch = up.split("/", 1)[1]
     p = sp.git("push", "--", url, f"{head}:refs/heads/{branch}")
     if p.returncode:
-        return {"ok": False, "message": "Push failed. Check access and Sync again.\n" + (p.stdout + p.stderr)[-1500:]}
+        return "Push failed. Check access and Sync again.\n" + (p.stdout + p.stderr)[-1500:]
     _last_push[sp.id, sp.path] = time.strftime("%Y-%m-%d %H:%M")
     if sp.git("update-ref", f"refs/remotes/{up}", head, sha).returncode:
-        return {"ok": False, "message": "Pushed, but the tracking branch changed. Sync again to check it."}
-    return r
+        return "Pushed, but the tracking branch changed. Sync again to check it."
+    return ""
 
 
 def _sync(sp, folder):
@@ -780,17 +817,23 @@ def _sync(sp, folder):
     up = sp.git("rev-parse", "--verify", f"refs/remotes/{tracking}^{{commit}}")
     sha = up.stdout.strip()
     if up.returncode or not re.fullmatch(r"[0-9a-f]{40,64}", sha) or sp.git("merge-base", "HEAD", sha).returncode:
-        return {"ok": False, "message": "Couldn't compare with GitHub; ask Claude to look at the data folder."}
-    bad = data_change_problem(f"HEAD...{sha}", sp) or data_change_problem(f"{sha}...HEAD", sp) or hub.data_tree_problem(sha, sp.path)
+        return {"ok": False, "message": "Couldn't compare with GitHub. " + CLAUDE_HELP}
+    guides, deleting = [], set()
+    bad = (data_change_problem(f"HEAD...{sha}", sp, guides=guides)
+           or data_change_problem(f"{sha}...HEAD", sp, deleting=deleting)
+           or hub.data_tree_problem(sha, sp.path, deleting=deleting, legacy=True))
+    if bad:
+        return {"ok": False, "message": f"Not synced. Check the data repo ({bad}). " + CLAUDE_HELP}
     clash = hub.slug_clash(sha, sp)
     if clash:
         return {"ok": False, "private": True, "plain": "Not synced: this space needs a look on the computer that runs Multaqa.",
                 "message": f"Not synced: GitHub has a project called {clash}, and another space on this computer "
                 "has one with that name too. Rename one of them first, so nothing is saved to the wrong place."}
-    if bad:
-        return {"ok": False, "private": True, "plain": "Not synced: this space needs a look on the computer that runs Multaqa.",
-                "message": f"Not synced: GitHub has something that isn't plain team data ({bad}). "
-                "Ask Claude to look at the Multaqa-data repo."}
+    guide_note = ""
+    for path in guides:
+        author = sp.git("log", "-1", "--format=%an", f"HEAD..{sha}", "--", path)
+        who = " ".join(author.stdout.split())[:120] or "an unknown author"
+        guide_note += f"\n{path}: AI guide changed by {who}. Every AI reads it."
     try:
         error = rebase(sp.git, folder, sha)
     finally:
@@ -800,14 +843,15 @@ def _sync(sp, folder):
     current = sp.git("rev-parse", "--verify", "HEAD")
     head = current.stdout.strip()
     if current.returncode or not re.fullmatch(r"[0-9a-f]{40,64}", head):
-        return {"ok": False, "message": "Could not check the commit to push."}
+        return {"ok": False, "message": "Could not check the commit to push." + guide_note}
     note = ("\nNot synced (commit these yourself if they belong): " + ", ".join(other[:10])) if other else ""
-    result = {"ok": True, "message": "Up to date with GitHub." + note}
+    result = {"ok": True, "message": "Up to date with GitHub." + guide_note + note}
     if head != sha:
         # Two legal append-only files can merge into one oversized file.
         bad = data_change_problem(f"{sha}..{head}", sp)
         if bad:
-            return {"ok": False, "message": f"Not pushed. Check the merged file on this computer ({bad})."}
+            return {"ok": False, "message": f"Not pushed. Check the merged file on this computer ({bad})." + guide_note}
+        result["guide_note"] = guide_note
         result["push"] = (tracking, sha, head)
     return result
 
@@ -815,7 +859,7 @@ def _sync(sp, folder):
 DATA_TOP = hub.DATA_TOP
 
 
-def data_change_problem(rng, sp=None):
+def data_change_problem(rng, sp=None, *, guides=None, deleting=None):
     """"" if every change in the range is a regular file under projects/ or boards/ (or a top file above),
     else what's wrong."""
     d = hub.git("diff", "--no-renames", "--raw", "-z", rng, data=sp.path if sp else None)
@@ -839,6 +883,14 @@ def data_change_problem(rng, sp=None):
         # Git's own rule files change what is committed and how files merge: never taken from a push
         if hub.git_rule_name(path) and (status != "D" or "/" not in path):
             return path + " (Git rule files are not synced; change them by hand if really needed)"
+        if status == "D" and deleting is not None:
+            deleting.add(path)
+        if guides is not None and hub.project_guide(path):
+            guides.append(path)
+        if status != "D" and "/" in path:
+            problem = hub.team_path_problem(path)
+            if problem:
+                return problem
         if status != "D":   # sizes are checked before anything is checked out or read
             size = hub.git("cat-file", "-s", new_blob, data=sp.path if sp else None).stdout.strip()
             limit = hub.files.sync_limit(path)
@@ -891,7 +943,7 @@ def start_boards(srv, default, closed=False):
     cmd = [sys.executable, str(hub.ROOT / "whiteboard" / "server.py"), "--board", default,
            "--port", str(srv.board_port), "--frame-from", srv.frame_from]
     for sp in _boards_spaces(closed):
-        sp.boards_dir.mkdir(exist_ok=True)
+        hub.files.private_dir(sp.boards_dir)
         cmd += ["--boards-dir", str(sp.boards_dir)]
         if srv.ts_name:   # who may open this space's boards from a phone (same rule as Handler.visible), for every space
             allowed = [] if closed else (sp.phone if sp.phone is not None else ([srv.ts_owner] if not sp.remote() else sorted(srv.ts_allow)))
@@ -985,12 +1037,15 @@ def check_space(sp):
             return (f"no data folder at {sp.path}. Make one with: python3 tools/setup.py init   "
                     "(or get your team's with: python3 tools/setup.py data <repo URL>)")
         # a Git repo with no projects yet (git does not keep empty folders): make the two folders
-        sp.projects_dir.mkdir(parents=True, exist_ok=True)
-        sp.boards_dir.mkdir(parents=True, exist_ok=True)
+        hub.files.private_dir(sp.projects_dir)
+        hub.files.private_dir(sp.boards_dir)
     if sp.git("rev-parse", "HEAD").returncode == 0:
-        bad = hub.data_tree_problem("HEAD", sp.path)
+        bad = hub.data_tree_problem("HEAD", sp.path, startup=True)
         if bad:
             return f"the data repo at {sp.path} holds something that isn't plain team data ({bad}); fix it there (git rm it)"
+    warning = local_warning(sp)
+    if warning:
+        print(f"{sp.name}: Warning: {warning}", flush=True)
     links = [str(p) for p in sp.path.rglob("*") if p.is_symlink() and ".git" not in p.parts]
     if links:
         return "the data folder has links in it, which Multaqa refuses: " + ", ".join(links[:5])
@@ -1034,7 +1089,7 @@ def main():
     if srv.ts_name and not srv.ts_allow:
         ap.error("--tailscale needs --tailscale-allow with the Tailscale logins (e-mails) that may use it")
     if srv.ts_name:
-        if not re.match(r"^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$", srv.ts_name):
+        if not re.match(r"^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net\Z", srv.ts_name):
             ap.error("--tailscale: your Mac's full Tailscale name, ending in .ts.net")
         ts_origin = f"https://{srv.ts_name}" + ("" if a.tailscale_https_port == 443 else f":{a.tailscale_https_port}")
         srv.frame_from += " " + ts_origin   # the whiteboard may be framed by the phone's page

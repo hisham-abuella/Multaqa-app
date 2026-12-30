@@ -20,7 +20,7 @@ APP = pathlib.Path(__file__).resolve().parent.parent
 dest = pathlib.Path(sys.argv[1]).expanduser().resolve() if len(sys.argv) > 1 else (APP.parent / "Multaqa-demo")
 if dest.exists():
     sys.exit(f"{dest} exists already; pick a new folder (nothing was changed)")
-dest.mkdir(parents=True)
+dest.mkdir(mode=0o700, parents=True)
 os.environ.update(MULTAQA_DATA=str(dest), MULTAQA_SPACES=os.devnull)   # spaces file switched off: the demo folder is the only space
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import hub  # noqa: E402  (after the environment above)

@@ -7,9 +7,7 @@
 events.json: [{"id": "...", "start": "YYYY-MM-DD", "end": "YYYY-MM-DD" (last day, optional),
                "title": "...", "who": "...", "notes": "..."}]
 """
-import json
 import pathlib
-import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -17,7 +15,7 @@ import hub  # noqa: E402
 from multaqa_ics import render, uid_suffix  # noqa: E402
 
 
-SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+SLUG_RE = hub.SLUG_RE
 
 
 def plain(root, p):
@@ -57,7 +55,7 @@ def main(slugs=None):
 
 
 def build(SRC, OUT, calname, suffix="multaqa"):
-    events = json.loads(SRC.read_text(encoding="utf-8"))
+    events = hub.read_json(SRC, [], lambda rows: all(map(hub.valid_event, rows)))
     hub.atomic_write(OUT, render(events, OUT.stem, calname, suffix))
     print(f"wrote {OUT} ({len(events)} events)")
 

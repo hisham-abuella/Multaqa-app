@@ -164,6 +164,39 @@ def block(src, start, end):
 class StaticMode(unittest.TestCase):
     APP = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
 
+    def test_long_team_text_renders_quickly_and_stays_escaped(self):
+        js = "\n".join([block(self.APP, "function esc(s)", "\n}\n"),
+                        block(self.APP, "// <search>", "// </search>"),
+                        block(self.APP, "function fmt(s)", "\n}\nfunction md(src) {")
+                        .split("function md(src)")[0],
+                        block(self.APP, "function md(src)", "\n}\n"),
+                        block(self.APP, "function hl(text", "\n}\n")])
+        times = node_run(js + r"""
+const times = [];
+for (const s of ["[".repeat(200000), "[x](".repeat(50000), "a" + " ".repeat(200000) + "x",
+                 "![x](file:a.png)".repeat(15000), "<img>".repeat(40000)]) {
+  const start = performance.now();
+  const html = md(s);
+  if (html.includes("<img") || !html.includes(esc(s))) throw Error("expected escaped plain text");
+  hl(plainPreview(s), "x");
+  times.push(performance.now() - start);
+}
+if (!md("[safe](https://example.org)").includes("href=") ||
+    md("[bad](javascript:1) [bad](//evil)").includes("href=")) throw Error("link policy");
+console.log(JSON.stringify(times));
+""")
+        self.assertLess(max(times), 300, times)
+
+    def test_board_text_fallback_and_trailing_newlines(self):
+        board = (ROOT / "whiteboard/web/board.js").read_text(encoding="utf-8")
+        js = board[board.index("const esc ="):board.index("const newId =")]
+        js += block(board, "function trimNewlines", "\n}\n")
+        self.assertTrue(node_run(js + r"""
+const text = "**word**<".repeat(25000);
+const lines = "x" + "\n".repeat(200000) + "x";
+console.log(JSON.stringify(rich(text) === esc(text) && trimNewlines(lines + "\n\n") === lines));
+"""))
+
     def test_live_page_is_not_marked(self):
         self.assertNotIn("multaqa-static", (ROOT / "web" / "index.html").read_text(encoding="utf-8"))
 
@@ -337,6 +370,17 @@ class WebsitePage(unittest.TestCase):
         self.assertNotIn(' style="', self.PAGE)
         self.assertNotRegex(self.PAGE, r"(?i)<style\b")
         self.assertIn("default-src 'self'", self.PAGE)
+
+    def test_privacy_notes(self):
+        setup = (ROOT / "SETUP.md").read_text(encoding="utf-8")
+        self.assertIn("Other accounts on the same computer can reach Multaqa", setup)
+        for page in (setup, (ROOT / "README.md").read_text(encoding="utf-8"), block(self.PAGE, 'id="faq"', '</section>')):
+            self.assertRegex(page, r"phone[^.]*Ask AI sends your question and the project content it reads to Anthropic"
+                                   r"[^.]*Claude account on the computer that runs Multaqa")
+        for name in ("CLAUDE.md", "SETUP.md", "README.md"):
+            page = (ROOT / name).read_text(encoding="utf-8")
+            self.assertIn("Start Claude in the app folder", page)
+            self.assertIn("git -C ../Multaqa-data pull --rebase", page)
 
     def test_ai_disclosure_keeps_flag_together(self):
         self.assertIn('<code class="nw">--no-ai</code>', block(self.PAGE, 'class="ai-sent"', '</p>'))

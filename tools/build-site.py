@@ -7,7 +7,7 @@ Only the spaces you name are exported (never every space by default, and never a
 computer unless --allow-local is given), and stored logins are left out.
 
 GitHub Pages sites are PUBLIC, even from a private repo: everything in data.json can be read
-by anyone with the address. The GitHub workflow runs this only once Pages is switched on.
+by anyone with the address. Run this tool by hand and review the output before publishing.
 """
 import argparse
 import json
@@ -73,8 +73,8 @@ def export(projects, out):
             src, (_, kind) = p.file_path(f["name"])
             dest.mkdir(parents=True, exist_ok=True)
             (dest / (f["name"] + (".txt" if kind == "html" else ""))).write_bytes(src.read_bytes())
-        ics = p.dir / "calendar" / f"{p.slug}.ics"
-        if ics.exists():
+        ics = p._try(p.dir / "calendar" / f"{p.slug}.ics")
+        if ics and ics.is_file():
             shutil.copy(ics, out / f"{p.slug}.ics")
     slugs = {info["slug"] for info in projects}   # the home page's cards: only the exported projects
     data["home"] = hub.without_logins([c for c in hub.home_summary() if c["slug"] in slugs])

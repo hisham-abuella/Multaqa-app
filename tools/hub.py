@@ -48,7 +48,7 @@ def data_root():
 # ---- spaces: each is one data folder (a Git repo: a private GitHub repo, or one that stays on this computer),
 # holding one or more projects. Who can see a space's projects is who can read its repo on GitHub. The list is
 # per computer (local/spaces.json, never committed); without it, the one data folder above is the only space.
-SPACE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+SPACE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\Z")
 NO_SPACES_FILE = ("nul", "nul:", "/dev/null", os.devnull.lower())
 
 
@@ -66,7 +66,7 @@ def _spaces_path():
 SPACES_FILE, SPACES_OFF = _spaces_path()   # SPACES_OFF: no spaces file; spaces can't be added
 SPACES_HOME = pathlib.Path(os.environ.get("MULTAQA_SPACES_HOME") or ROOT.parent / "Multaqa-spaces").expanduser()   # where new spaces are made or cloned
 GITHUB_RE = re.compile(r"^(?:(?:https://(?:[A-Za-z0-9_.-]+@)?)?github\.com/|git@github\.com:|ssh://git@github\.com(?::22)?/)"
-                       r"([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?/?$")
+                       r"([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?/?\Z")
 
 
 class Space:
@@ -247,19 +247,19 @@ except SpacesFileError:
 PROJECTS = DATA / "projects"
 BOARDS = DATA / "boards"
 
-EMOJI_RE = re.compile(r"^[^\x00-\x7f\s|]{1,16}$")   # emoji only: no letters, spaces or tabs
-HEAD_RE = re.compile(r"^### (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) - (.+)$")
+EMOJI_RE = re.compile(r"^[^\x00-\x7f\s|]{1,16}\Z")   # emoji only: no letters, spaces or tabs
+HEAD_RE = re.compile(r"^### (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) - (.+)\Z")
 # The verified Tailscale login of a message's author, on the first line under its heading (never shown in the page).
-LOGIN_LINE_RE = re.compile(r"^<!-- login: ([^\s<>]{1,200}) -->$")
-LOGIN_OK_RE = re.compile(r"^[^\s<>]{1,200}$")
+LOGIN_LINE_RE = re.compile(r"^<!-- login: ([^\s<>]{1,200}) -->\Z")
+LOGIN_OK_RE = re.compile(r"^[^\s<>]{1,200}\Z")
 # "Re: <time> - <author>" starts a reply; " #<n>" (n > 1) says which of the author's posts that minute.
 # Names can't hold '#' (clean_name drops it), so the suffix can't be part of a name.
-REPLY_RE = re.compile(r"^Re: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) - (.+?)(?: #(\d{1,4}))?[ \t]*(?:\n|$)")
+REPLY_RE = re.compile(r"^Re: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) - (.{1,200}?)(?: #(\d{1,4}))?[ \t]{0,80}(?:\n|\Z)")
 PART = r"[A-Za-z0-9][A-Za-z0-9_-]{0,59}"
-SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-BOARD_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")   # also fits the whiteboard's own name rule
-DOC_RE = re.compile(rf"^(?:{PART}/){{0,3}}{PART}\.md$")
-DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\Z")
+BOARD_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\Z")   # also fits the whiteboard's own name rule
+DOC_RE = re.compile(rf"^(?:{PART}/){{0,3}}{PART}\.md\Z")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 MAX_SEARCH = 100
 MAX_TEXT = 200_000
 MAX_FILE = 15 * 1024 * 1024
@@ -270,7 +270,7 @@ FILE_TYPES = {  # extension -> (content type, kind). No SVG: it can carry script
     "md": ("text/plain; charset=utf-8", "md"), "txt": ("text/plain; charset=utf-8", "text"),
     "csv": ("text/plain; charset=utf-8", "text"),
 }
-FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\Z")
 DEFAULT_CHANNELS = {"general": "Decisions, plans and links. Everyone.",
                     "claude-log": "Each AI session posts what it did, what it pushed and what it left open."}
 
@@ -343,8 +343,42 @@ def loads(text):
         raise ValueError("file is nested too deeply") from None
 
 
-def read_json(path, default):
-    return loads(path.read_text(encoding="utf-8")) if path.exists() else default
+def read_json(path, default, valid=None):
+    """Only a missing file gets a default. Reject the whole file before a save can drop a bad row."""
+    try:
+        value = loads(path.read_text(encoding="utf-8"))
+        if isinstance(value, type(default)) and (valid is None or valid(value)):
+            # Reject non-finite numbers and lone surrogates before sending or saving JSON.
+            json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
+            return value
+    except FileNotFoundError:
+        return default
+    except (ValueError, OSError, RecursionError):
+        pass
+    raise ValueError(f"Couldn't read {path.name}. Check the file on the computer.")
+
+
+def text_fields(row, required, optional=()):
+    return (isinstance(row, dict) and all(isinstance(row.get(k), str) for k in required)
+            and all(isinstance(row.get(k, ""), str) for k in optional))
+
+
+def valid_todo(row):
+    return (text_fields(row, ("id", "text"), TODO_FIELDS)
+            and isinstance(row.get("done", False), bool)
+            and isinstance(row.get("comments", []), list)
+            and all(text_fields(c, ("text",), ("by", "at")) for c in row.get("comments", [])))
+
+
+def valid_event(row):
+    return (text_fields(row, ("id", "start", "title"), ("end", "time", "who", "where", "notes", "changed"))
+            and DATE_RE.match(row["start"]) and (not row.get("end") or DATE_RE.match(row["end"]))
+            and (not row.get("time") or re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", row["time"]))
+            and type(row.get("duration", 60)) is int and 0 < row.get("duration", 60) <= 1440)
+
+
+def board_titles(path):
+    return read_json(path, {}, lambda titles: all(isinstance(v, str) for v in titles.values()))
 
 
 def clean_login(login):
@@ -459,6 +493,7 @@ def create_project(name, slug=None, description="", space=None):
     slug = slug or _name_id(name, "project")
     if not name or not SLUG_RE.match(slug or ""):
         raise ValueError("project needs a name (and a short id: a-z, 0-9, -)")
+    files.check_team_name(slug + ".json")
     # Secondary whiteboards are <slug>--<name>.json: a slug with "--" (or ending in "-") could take
     # another project's board names, so new slugs may not have them. Existing projects are unaffected.
     if "--" in slug or slug.endswith("-"):
@@ -470,9 +505,9 @@ def create_project(name, slug=None, description="", space=None):
                         else f"project {slug} is too like another project's id; pick another")
     d = contained(sp.path, sp.projects_dir / slug)
     for sub in ("docs", "todo", "calendar", "history"):
-        (d / sub).mkdir(parents=True)
+        files.private_dir(d / sub, exist_ok=False)
     for ch, topic in DEFAULT_CHANNELS.items():
-        (d / "channels" / ch).mkdir(parents=True)
+        files.private_dir(d / "channels" / ch, exist_ok=False)
         atomic_write(d / "channels" / ch / "README.md", f"# #{ch}\n\n{topic}\n")
     write_json(d / "project.json", {"name": name, "description": description})
     atomic_write(d / "links.json", "[]\n")
@@ -480,7 +515,7 @@ def create_project(name, slug=None, description="", space=None):
     atomic_write(d / "calendar" / "events.json", "[]\n")
     atomic_write(d / "docs" / "README.md", f"# {name}\n\n{description}\n")
     atomic_write(d / "CLAUDE.md", GUIDE_TEMPLATE.format(name=name, slug=slug, description=description))
-    contained(sp.path, sp.boards_dir).mkdir(parents=True, exist_ok=True)
+    files.private_dir(contained(sp.path, sp.boards_dir))
     board = board_file(slug, sp)
     if not board.exists():   # the main whiteboard, so it opens right away
         write_json(board, {"version": 0, "elements": []}, compact=True)
@@ -533,19 +568,19 @@ class Project:
 
     # ---- info ----
     def info(self, *, local_only=None):
-        meta = {}
+        meta, warning = {}, {}
         f = self._try(self.dir / "project.json")
         if f and f.is_file() and f.stat().st_size <= 100_000:   # synced data: checked, never trusted
             try:
-                meta = loads(f.read_text(encoding="utf-8"))
-            except (ValueError, OSError, RecursionError):   # RecursionError: very deeply nested JSON
-                meta = {}
-        if not isinstance(meta, dict):
-            meta = {}
+                meta = read_json(f, {})
+                if not text_fields(meta, (), ("name", "description", "initial")):
+                    warning = {"error": "Couldn't read project.json."}
+            except ValueError as e:
+                warning = {"error": str(e)}
         name, desc, order = meta.get("name"), meta.get("description"), meta.get("order")
         initial = meta.get("initial")   # optional: up to two characters shown in the project's icon
         initial = one_line(initial, 2) if isinstance(initial, str) and 0 < len(initial.strip()) <= 2 else ""
-        return {"slug": self.slug, "initial": initial, "name": one_line(name[:60], 60) if isinstance(name, str) and name.strip() else self.slug,
+        return {**warning, "slug": self.slug, "initial": initial, "name": one_line(name[:60], 60) if isinstance(name, str) and name.strip() else self.slug,
                 "description": one_line(desc[:200], 200) if isinstance(desc, str) else "",
                 "order": order if isinstance(order, int) and not isinstance(order, bool) and 0 <= order < 10000 else 99,
                 "logo": self.logo() is not None,
@@ -564,15 +599,7 @@ class Project:
 
     # ---- whiteboards: <slug>.json is the main board, <slug>--<name>.json the others ----
     def boards(self):
-        titles = {}
-        tf = self._try(self.dir / "boards.json")
-        if tf and tf.exists():
-            try:
-                titles = loads(tf.read_text(encoding="utf-8"))
-            except ValueError:
-                titles = {}
-        if not isinstance(titles, dict):
-            titles = {}
+        titles = board_titles(self.path(self.dir / "boards.json"))
         out = [{"name": self.slug, "title": titles.get(self.slug) or "Main board"}]
         try:
             bdir = contained(self.data, self.space.boards_dir)
@@ -587,6 +614,7 @@ class Project:
 
     def add_board(self, title):
         title = one_line(title, 60, "Board name")
+        files.check_team_name(title)
         part = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[: max(1, 38 - len(self.slug))].strip("-")
         if not title or not part:
             raise ValueError("Give the board a name.")
@@ -595,10 +623,10 @@ class Project:
             name, n = f"{self.slug}--{part[:30]}-{n}", n + 1
         if not BOARD_RE.match(name):
             raise ValueError("That name is too long; try a shorter one.")
-        contained(self.data, self.space.boards_dir).mkdir(parents=True, exist_ok=True)
+        files.private_dir(contained(self.data, self.space.boards_dir))
         bf = board_file(name, self.space)
         tf = self.path(self.dir / "boards.json")
-        titles = read_json(tf, {})
+        titles = board_titles(tf)
         titles[name] = title
         body = json_bytes(titles)
         files.check_size(tf, len(body))
@@ -650,7 +678,7 @@ class Project:
         if d.exists():
             raise ValueError(f"#{name} already exists")
         topic = one_line(topic, 200, "Topic")
-        d.mkdir(parents=True)
+        files.private_dir(d, exist_ok=False)
         atomic_write(d / "README.md", f"# #{name}\n\n{topic or 'No topic yet.'}\n")
         return d
 
@@ -677,6 +705,7 @@ class Project:
             lines = m.pop("lines")
             first = next((j for j, l in enumerate(lines) if l.strip()), None)
             if first is not None and LOGIN_LINE_RE.match(lines[first]):
+                m["via_phone"] = True
                 del lines[first]   # the author's verified login: kept in the file, not sent to the page
             m["text"] = "\n".join(lines).strip()
             n = seen[(m["at"], m["by"])] = seen.get((m["at"], m["by"]), 0) + 1
@@ -817,6 +846,7 @@ class Project:
 
     def save_doc(self, rel, text, base_mtime=None):
         p = self.doc_path(rel)
+        files.check_team_name(rel)
         text = str(text or "").replace("\r\n", "\n")
         if len(text) > MAX_TEXT:
             raise ValueError("doc too long")
@@ -827,18 +857,19 @@ class Project:
                 raise ValueError("Someone changed this doc since you opened it. Reload it, then edit again.")
         elif base_mtime:
             raise ValueError(f"{rel} isn't there any more (moved or renamed). Copy your text, then make a new doc.")
-        p.parent.mkdir(parents=True, exist_ok=True)
+        files.private_dir(p.parent)
         self.path(p)   # check again: the folders it just made are real ones
         atomic_write(p, text if text.endswith("\n") else text + "\n")
         return self.read_doc(rel)
 
     def move_doc(self, src, dst):
         a, b = self.doc_path(src), self.doc_path(dst)
+        files.check_team_name(dst)
         if not a.is_file():
             raise ValueError(f"no doc {src}")
         if b.exists():
             raise ValueError(f"{dst} already exists")
-        b.parent.mkdir(parents=True, exist_ok=True)
+        files.private_dir(b.parent)
         self.path(b)
         files.check_size(b, a.stat().st_size)
         os.replace(str(a), str(b))
@@ -886,6 +917,7 @@ class Project:
 
     def save_file(self, name, data):
         """Store an upload under a safe, unique name: YYYYMMDD-HHMM-<cleaned name>."""
+        files.check_team_name(str(name or "").replace("\\", "/").rsplit("/", 1)[-1])
         stem, _, ext = str(name or "").rpartition(".")
         ext = ext.lower() if stem.strip("-.") else ""
         stem = re.sub(r"\.{2,}", ".", re.sub(r"[^A-Za-z0-9._-]+", "-", stem)).strip("-.")
@@ -901,7 +933,7 @@ class Project:
         d = self._safe_files_dir()
         while (d / fname).exists() or (d / fname).is_symlink():
             fname, n = f"{stamp}-{stem}-{n}.{ext}", n + 1
-        d.mkdir(parents=True, exist_ok=True)
+        files.private_dir(d)
         atomic_write(self.path(d / fname), data, files.MAX_SYNC_FILE)
         return {"name": fname, "size": len(data), "kind": FILE_TYPES[ext][1]}
 
@@ -919,7 +951,7 @@ class Project:
 
     # ---- calendar ----
     def events(self):
-        return read_json(self.path(self.cal), [])
+        return read_json(self.path(self.cal), [], lambda rows: all(map(valid_event, rows)))
 
     def _event_fields(self, e, old=None):
         """Validate an event (or a meeting: a single day with a time). Returns the fields without an id."""
@@ -960,12 +992,11 @@ class Project:
 
     def _save_events(self, evs):
         evs.sort(key=lambda x: (x["start"], x.get("time", ""), x.get("end", x["start"]), x["id"]))
-        self.path(self.cal.parent).mkdir(parents=True, exist_ok=True)
+        files.private_dir(self.path(self.cal.parent))
         # Build and size-check both candidates before replacing either file.
         src = self.path(self.cal)
         dest = self.path(self.cal.with_name(f"{self.slug}.ics"))
         meta = read_json(self.path(self.dir / "project.json"), {})
-        meta = meta if isinstance(meta, dict) else {}
         body = json_bytes(evs)
         files.check_size(src, len(body))
         try:
@@ -1028,14 +1059,16 @@ class Project:
 
     # ---- links ----
     def links(self):
-        return read_json(self.path(self.links_file), [])
+        return read_json(self.path(self.links_file), [], lambda rows: all(
+            text_fields(link, ("url",), ("title", "note")) and isinstance(link.get("site", False), bool)
+            for link in rows))
 
     # ---- TODO ----
     def todos(self):
-        return read_json(self.path(self.todo), [])
+        return read_json(self.path(self.todo), [], lambda rows: all(map(valid_todo, rows)))
 
     def _save_todos(self, items):
-        self.path(self.todo.parent).mkdir(parents=True, exist_ok=True)
+        files.private_dir(self.path(self.todo.parent))
         write_json(self.path(self.todo), items)
 
     @staticmethod
@@ -1199,11 +1232,9 @@ class Project:
             except ValueError:
                 continue
             if f.is_file():
-                try:
-                    els = loads(f.read_text(encoding="utf-8")).get("elements", [])
-                except (ValueError, AttributeError):
-                    continue
-                for el in els:
+                board = read_json(f, {}, lambda obj: isinstance(obj.get("elements"), list) and all(
+                    text_fields(el, ("id",), ("text",)) for el in obj["elements"]))
+                for el in board.get("elements", []):
                     if len(hits) == limit:
                         break
                     if el.get("text"):
@@ -1296,40 +1327,48 @@ def digest(slug=None, per_channel=5):
             + ", ".join(f"{p['slug']} ({q(p['name'])})" for p in projects()
                         if not slug or p["space"] == Project(slug).space.id), ""]   # one project: its own space only
     slugs = [slug] if slug else [p["slug"] for p in projects()]
-    return "\n".join(head) + "\n" + "\n".join(Project(s).digest(per_channel) for s in slugs)
+    for project in slugs:
+        try:
+            head.append(Project(project).digest(per_channel))
+        except Exception:
+            if slug:
+                raise
+            head.append(f"Couldn't read project {project}.")
+    return "\n".join(head)
 
 
 def home_summary():
-    """One card per project for the home page: channels (for unread counts), open TODO, the next event
-    and the latest message."""
+    """One card per project, even when another project needs attention."""
     today = datetime.date.today().isoformat()
     out = []
     for info in projects():
-        pr = Project(info["slug"])
-        chans = [{"name": c["name"], "count": c["count"], "last": c["last"]} for c in pr.channels()]
         try:
-            todos = pr.todos()
-        except (ValueError, OSError):
-            todos = []
-        try:
-            evs = sorted((e for e in pr.events() if (e.get("end") or e.get("start", "")) >= today), key=lambda e: e.get("start", ""))
-        except (ValueError, OSError):
-            evs = []
-        latest = None
-        newest = max(chans, key=lambda c: c["last"], default=None)
-        if newest and newest["last"]:
-            m = pr.messages(newest["name"])[-1]
-            latest = {"channel": newest["name"], "at": m["at"], "by": m["by"],
-                      "text": re.sub(r"\s+", " ", re.sub(r"[*`#>]|<!--.*?-->", "", m["text"]))[:140]}
-        try:   # the project's live site: a link marked "site": true (only http(s) links)
-            site = next((l for l in pr.links() if l.get("site") and re.match(r"^https?://", str(l.get("url", "")))), None)
-        except (ValueError, OSError):
-            site = None
-        out.append(dict(info, site={"url": site["url"], "title": site.get("title") or "Website"} if site else None,
-                        channels=chans, open_todo=sum(1 for t in todos if not t.get("done")),
-                        next_event={"start": evs[0]["start"], "title": evs[0].get("title", "")} if evs else None,
-                        latest=latest))
+            out.append(home_card(info, today))
+        except Exception as e:
+            note = str(e) if isinstance(e, ValueError) and str(e).startswith("Couldn't read") else "Couldn't read this project."
+            out.append(dict(info, channels=[], site=None, latest=None, next_event=None, open_todo=None, error=note))
     return out
+
+
+def home_card(info, today):
+    pr = Project(info["slug"])
+    chans = [{"name": c["name"], "count": c["count"], "last": c["last"]} for c in pr.channels()]
+    todos = pr.todos()
+    upcoming = (e for e in pr.events() if (e.get("end") or e["start"]) >= today)
+    event = min(upcoming, key=lambda e: e["start"], default=None)
+    latest = None
+    newest = max(chans, key=lambda c: c["last"], default=None)
+    if newest and newest["last"]:
+        m = pr.messages(newest["name"])[-1]
+        latest = {"channel": newest["name"], "at": m["at"], "by": m["by"],
+                  "text": re.sub(r"\s+", " ", re.sub(r"[*`#>]|<!--.{0,500}?-->", "", m["text"][:2000]))[:140]}
+        if m.get("via_phone"):
+            latest["via_phone"] = True
+    site = next((l for l in pr.links() if l.get("site") and re.match(r"^https?://", l["url"])), None)
+    board_titles(pr.path(pr.dir / "boards.json"))
+    return dict(info, site={"url": site["url"], "title": site.get("title") or "Website"} if site else None,
+                channels=chans, open_todo=sum(1 for t in todos if not t.get("done")),
+                next_event={"start": event["start"], "title": event["title"]} if event else None, latest=latest)
 
 
 def git(*args, data=None):
@@ -1340,7 +1379,8 @@ def git(*args, data=None):
         # run(timeout=...) kills Git outright, stranding lockfiles and child processes. Give Git and
         # its helpers a chance to clean up together, then reap them before releasing our write lock.
         with subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              text=True, start_new_session=os.name == "posix") as proc:
+                              text=True, start_new_session=os.name == "posix",
+                              umask=0o077 if os.name == "posix" and data != ROOT else -1) as proc:
             try:
                 out, err = proc.communicate(timeout=60)
             except subprocess.TimeoutExpired:
@@ -1393,7 +1433,28 @@ def _alike(name, others):
     return n in others or any(n.startswith(o + "--") or o.startswith(n + "--") for o in others)
 
 
-def data_tree_problem(ref="HEAD", data=None):
+def project_guide(path):
+    parts = path.split("/")
+    return len(parts) == 3 and parts[0] == "projects" and parts[2] == "CLAUDE.md" and bool(SLUG_RE.match(parts[1]))
+
+
+def team_path_problem(path):
+    """The guide is the one instruction file that belongs in team data."""
+    if any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in path) or "\\" in path:
+        return f"{path!r} has an unsafe character. Rename or remove it."
+    if project_guide(path):
+        return ""
+    if any(files.reserved_name(part) for part in path.split("/")):
+        kind = "Git rule files" if git_rule_name(path) else "Hidden files and AI or editor settings"
+        return f"{path} is blocked. {kind} are not synced. Rename or remove it."
+    return ""
+
+
+# Only the two empty placeholders created by setup in older repos.
+PLACEHOLDERS = ("projects/.gitkeep", "boards/.gitkeep")
+
+
+def data_tree_problem(ref="HEAD", data=None, *, startup=False, deleting=(), legacy=False):
     """"" if every entry of the data repo at ref is a plain file under projects/ or boards/ (or a top file),
     else the first one that isn't. Links or submodules pushed by anyone could make a save write elsewhere."""
     r = git("ls-tree", "-r", "-z", "--full-tree", ref, data=data)
@@ -1408,8 +1469,14 @@ def data_tree_problem(ref="HEAD", data=None):
             return path
         if mode not in ("100644", "100755"):
             return path + " is a link or submodule"
-        if "/" in path and git_rule_name(path):
-            return path + " (Git rule files inside projects or boards are not allowed)"
+        if "/" in path and not startup and path not in deleting:
+            if legacy and path in PLACEHOLDERS:
+                size = git("cat-file", "-s", meta.split()[-1], data=data)
+                if not size.returncode and size.stdout.strip() == "0":
+                    continue
+            problem = team_path_problem(path)
+            if problem:
+                return problem
     return ""
 
 
@@ -1581,7 +1648,7 @@ def _register_space(sid, path, name, owner=""):
     cur = _registration_entries(sid, path)
     sp = Space(sid, path, name, [owner] if owner else [])
     cur.append({"id": sid, "path": str(sp.path), "name": name, "phone": sp.phone})
-    SPACES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    files.private_dir(SPACES_FILE.parent)
     write_json(SPACES_FILE, cur)
     _spaces_cache["key"] = None
     return sp
@@ -1636,19 +1703,20 @@ DATA_GITATTRIBUTES = ("* text=auto eol=lf\n"
 def write_data_skeleton(d, name):
     """Create projects/, boards/, README.md, .gitignore and .gitattributes in the folder d (not yet in Git)."""
     d = pathlib.Path(d)
-    (d / "projects").mkdir(parents=True, exist_ok=True)
-    (d / "boards").mkdir(exist_ok=True)
+    files.private_dir(d / "projects")
+    (d / "boards").mkdir(mode=0o700, exist_ok=True)
     atomic_write(d / "README.md", f"# {name}\n\nThe data of a Multaqa team: projects/ and boards/. "
                                   "Edited through Multaqa; this repo holds no code. Keep it private.\n")
     atomic_write(d / ".gitignore", DATA_GITIGNORE)
     atomic_write(d / ".gitattributes", DATA_GITATTRIBUTES)
-    atomic_write(d / "projects" / ".gitkeep", "")
-    atomic_write(d / "boards" / ".gitkeep", "")
+    atomic_write(d / "projects" / "README.md", "Each folder here is a Multaqa project.\n")
+    atomic_write(d / "boards" / "README.md", "Each JSON file here is a Multaqa whiteboard.\n")
 
 
 def _space_command(args, timeout, help_text):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
-    r = subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=timeout)
+    r = subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=timeout,
+                       umask=0o077 if os.name == "posix" else -1)
     if r.returncode:
         raise ValueError(help_text + " " + (r.stderr or r.stdout).strip()[-300:])
 
@@ -1674,13 +1742,13 @@ def _prepare_space(kind, name, url, d):
         _space_command(["git", "-C", str(d), *args], 60, f"git {args[0]} failed. Check your Git name and email.")
     has_head = git("rev-parse", "--verify", "HEAD", data=d).returncode == 0
     if has_head:
-        bad = data_tree_problem("HEAD", d)
+        bad = data_tree_problem("HEAD", d, legacy=True)
         if bad:
             raise ValueError(f"That repo holds something that isn't Multaqa data ({bad}).")
     if any(p.is_symlink() and ".git" not in p.parts for p in d.rglob("*")):
         raise ValueError("Multaqa refuses links in the data folder.")
     for folder in ("projects", "boards"):
-        (d / folder).mkdir(exist_ok=True)
+        (d / folder).mkdir(mode=0o700, exist_ok=True)
     return has_head
 
 
@@ -1695,7 +1763,7 @@ def add_space(kind, name, url="", *, owner="", lock=None):
     if not _file_in_use():
         raise ValueError("Adding spaces is off. Check MULTAQA_SPACES and MULTAQA_DATA on this computer.")
     try:
-        SPACES_FILE.parent.mkdir(parents=True, exist_ok=True)
+        files.private_dir(SPACES_FILE.parent)
         with multaqa_lock.locked(SPACES_FILE.with_suffix(".add.lock"), timeout=0):
             dest = _new_space_folder(sid)
             # Registration uses a temp file and atomic replacement in this directory.
@@ -1705,7 +1773,7 @@ def add_space(kind, name, url="", *, owner="", lock=None):
                 pass
             if kind == "github" and not shutil.which("gh"):
                 raise ValueError("Install GitHub CLI and run gh auth login on this computer.")
-            dest.parent.mkdir(parents=True, exist_ok=True)
+            files.private_dir(dest.parent)
             stage = pathlib.Path(tempfile.mkdtemp(prefix=f".{sid}-", dir=dest.parent))
             remote = ""
             try:

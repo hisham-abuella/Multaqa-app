@@ -32,7 +32,7 @@ const r1 = (v) => Math.round(v * 10) / 10;
 const fill = (c) => c === 'none' ? 'transparent' : PAL[c] ? PAL[c][0] : c;
 const line = (c) => PAL[c] ? PAL[c][1] : (c === 'none' ? PAL.ink[1] : c);
 const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
-const rich = (s) => esc(s).replace(/`([^`\n]+)`/g, '<code>$1</code>')
+const rich = (s) => s.length > 20000 ? esc(s) : esc(s).replace(/`([^`\n]+)`/g, '<code>$1</code>')
   .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/\*([^*\n]+)\*/g, '<i>$1</i>');
 const newId = () => 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -563,7 +563,13 @@ function mk(type, x, y, w, h) {
 // ---------- server sync ----------
 // One reload at a time; never while drawing, editing or writing. A snapshot fetched while one of our
 // writes went out, or older than the newest version we have, is dropped and fetched again.
-let reloading = false, staleTries = 0;
+function trimNewlines(text) {
+  let end = text.length;
+  while (end && text[end - 1] === "\n") end--;
+  return text.slice(0, end);
+}
+
+let reloading = false, staleTries = 0, readError = "";
 const busy = () => !!(drag || editing || inflight);
 async function reload() {
   if (busy() || reloading) { pending = true; return; }
@@ -572,6 +578,7 @@ async function reload() {
   try {
     const r = await fetch('/api/board' + BQ, { cache: 'no-store' });
     const j = await r.json();
+    readError = r.ok ? "" : j.error || "";
     if (!r.ok) throw new Error(j.error || r.status);
     if (busy() || gen !== writeGen) { pending = true; return true; }
     // Older than what we already have: drop it once; if it is still older, the server really went
@@ -590,7 +597,7 @@ async function reload() {
     paintStatus();
     retryUnsaved();
     return true;
-  } catch (err) { status('offline', true); return false; }
+  } catch (err) { status(readError || 'offline', true); return false; }
   finally {
     reloading = false;
     if (pending && !busy()) reload();   // asked again while this one ran
@@ -600,7 +607,7 @@ async function reload() {
 function connect() {
   const es = new EventSource('/api/events' + BQ);
   es.onopen = () => status('live');
-  es.onerror = () => status('offline, retrying…', true);
+  es.onerror = () => status(readError || 'offline, retrying…', true);
   es.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.hello) { if (m.version !== version) reload(); return; }
@@ -647,7 +654,7 @@ function startEdit(id, opts = {}) {
   ed.limit = field === 'label' ? 300 : 4000;
   ed.counter = document.createElement('div'); ed.counter.className = 'edit-limit';
   ed.count = value => {
-    const n = [...value.replace(/\n+$/, '')].length;
+    const n = [...trimNewlines(value)].length;
     ed.counter.textContent = n + '/' + ed.limit + (n > ed.limit ? ' · Shorten this text to save' : ' characters');
     ed.counter.classList.toggle('over', n > ed.limit);
     return n <= ed.limit;
@@ -716,7 +723,7 @@ function cancelEdit() {
 
 function finishEdit() {
   const ed = editing; if (!ed) return;
-  const v = (ed.ta ? ed.ta.value : ed.node.innerText).replace(/\n+$/, '');
+  const v = trimNewlines(ed.ta ? ed.ta.value : ed.node.innerText);
   if (v !== ed.before && !ed.count(v)) {
     (ed.ta || ed.node).focus();
     return false;

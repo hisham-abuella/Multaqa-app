@@ -143,6 +143,7 @@ function needName() {
   setTimeout(() => $("#me").focus(), phone ? 250 : 0);
   return true;
 }
+const phoneMark = m => m.via_phone ? h("small", { class: "muted" }, " via phone") : null;
 const isAI = by => /claude|codex|gemini|\bai\b|gpt/i.test(by);
 const R = (view, slug = P) => `#/${slug}/${view}`;          // link inside a project
 const RQ = (q, view, slug = P) => `?${q}#/${slug}/${view}`;  // link that also jumps to an item
@@ -232,13 +233,15 @@ function daysSince(built, today) {
 
 // <search>
 // Local search over the exported data: messages, TODO, docs, calendar and the whiteboards' text (Arabic marks ignored).
-const replyHeader = /^Re: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) - (.+?)(?: #\d+)?\n+/;
+const replyHeader = /^Re: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) - (.{1,200}?)(?: #\d{1,4})?\n+/;
 function plainPreview(text) {
-  return text.replace(replyHeader, "").split(/\r?\n/).map(line => {
+  text = text.replace(replyHeader, "");
+  if (text.length > 20000) return text.replace(/\s+/g, " ").trim();
+  return text.split(/\r?\n/).map(line => {
     const heading = /^…?#{1,6}\s/.test(line.trim());
-    line = line.trim().replace(/^(…?)(?:#{1,6}\s+|>\s*)/, "$1").replace(/\s+#+$/, "");
+    line = line.trim().replace(/\s+/g, " ").replace(/^(…?)(?:#{1,6} |> ?)/, "$1").replace(/ #+$/, "");
     if (line.includes("|") && /^…?[|:\s-]+$/.test(line)) return "";
-    return line.replace(/^\||\|$/g, "").replace(/\s*\|\s*/g, " · ") + (heading ? " —" : "");
+    return line.replace(/^\||\|$/g, "").replace(/ ?\| ?/g, " · ") + (heading ? " —" : "");
   }).join(" ").replace(/[*`]/g, "").replace(/\s+/g, " ").trim().replace(/ —$/, "");
 }
 const foldText = s => String(s || "").normalize("NFKD").replace(/[\u064B-\u065F\u0670\u0640\u06D6-\u06ED]/g, "").replace(/ٱ/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").toLowerCase();
@@ -290,8 +293,9 @@ function fmt(s) {   // bold and italic on already-escaped text
   return s.replace(/~~([^~]+)~~/g, "<del>$1</del>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>");
 }
 function inline(src) {
+  if (src.length > 20000) return esc(src);
   // One pass over the raw text: code, [text](url) and bare URLs are each emitted once, never re-scanned.
-  const re = /`([^`]+)`|!\[([^\]]*)\]\(file:([A-Za-z0-9._-]+)\)|\[([^\]]+)\]\(([^)\s"'<>]+)\)|(https?:\/\/[^\s<>"'`)]+)/g;
+  const re = /`([^`]+)`|!\[([^\[\]]{0,300})\]\(file:([A-Za-z0-9._-]{1,120})\)|\[([^\[\]]{1,500})\]\(([^()\[\]\s"'<>]{1,2000})\)|(https?:\/\/[^\s<>"'`)]+)/g;
   let out = "", last = 0, m;
   const link = (url, text) => {
     if (/^file:[A-Za-z0-9._-]+$/.test(url)) return `<a href="${esc(R("file/" + url.slice(5)))}" class="filelink">${ICON.doc} ${text}</a>`;
@@ -310,12 +314,18 @@ function inline(src) {
   return out + fmt(esc(src.slice(last)));
 }
 function md(src) {
-  const lines = String(src || "").replace(/\r/g, "").split("\n");
+  src = String(src || "");
+  if (src.length > 400000) return '<pre dir="auto">' + esc(src) + '</pre>';
+  const lines = src.replace(/\r/g, "").split("\n");
+  if (lines.length > 20000) return '<pre dir="auto">' + esc(src) + '</pre>';
+  const normal = i => i < lines.length && lines[i].length <= 20000;
+  const rule = line => /^([-*_])\1{2,}$/.test(line.replace(/\s+/g, ""));
   const out = []; let i = 0, start = 0;
   out.push = html => Array.prototype.push.call(out, html.replace(/^<(\w+)/, `<$1 data-l="${start}"`));
   while (i < lines.length) {
     const l = lines[i]; start = i;
-    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push("<hr>"); i++; continue; }
+    if (!normal(i)) { out.push("<p>" + esc(l) + "</p>"); i++; continue; }
+    if (rule(l)) { out.push("<hr>"); i++; continue; }
     if (/^```/.test(l)) {
       const buf = []; i++;
       while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
@@ -323,19 +333,19 @@ function md(src) {
     }
     let m;
     if ((m = l.match(/^(#{1,6})\s+(.*)/))) { out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); i++; continue; }
-    if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
+    if (/^\s*\|.*\|\s*$/.test(l) && normal(i + 1) && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
       const row = r => r.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
       const head = row(l); i += 2; const body = [];
-      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) body.push(row(lines[i++]));
+      while (normal(i) && /^\s*\|.*\|\s*$/.test(lines[i])) body.push(row(lines[i++]));
       out.push("<table><tr>" + head.map(c => `<th>${inline(c)}</th>`).join("") + "</tr>" +
         body.map(r => "<tr>" + r.map(c => `<td>${inline(c)}</td>`).join("") + "</tr>").join("") + "</table>");
       continue;
     }
     if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
       const ordered = /^\s*\d+\./.test(l), items = [];
-      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) {
+      while (normal(i) && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) {
         let t = lines[i].replace(/^\s*([-*]|\d+\.)\s+/, ""); i++;
-        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*]|\d+\.)\s+/.test(lines[i])) t += " " + lines[i++].trim();
+        while (normal(i) && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*]|\d+\.)\s+/.test(lines[i])) t += " " + lines[i++].trim();
         t = t.replace(/^\[ \]\s*/, "☐ ").replace(/^\[x\]\s*/i, "☑ ");
         items.push(`<li>${inline(t)}</li>`);
       }
@@ -343,13 +353,13 @@ function md(src) {
     }
     if (/^>\s?/.test(l)) {
       const buf = [];
-      while (i < lines.length && /^>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, ""));
+      while (normal(i) && /^>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, ""));
       out.push(`<blockquote>${inline(buf.join(" "))}</blockquote>`); continue;
     }
     if (!l.trim()) { i++; continue; }
     const buf = [];
-    while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|```|>|\s*([-*]|\d+\.)\s)/.test(lines[i]) &&
-           !/^\s*([-*_])(\s*\1){2,}\s*$/.test(lines[i]) &&
+    while (normal(i) && lines[i].trim() && !/^(#{1,6}\s|```|>|\s*([-*]|\d+\.)\s)/.test(lines[i]) &&
+           !rule(lines[i]) &&
            !/^\s*\|.*\|\s*$/.test(lines[i])) buf.push(lines[i++]);
     if (!buf.length) { buf.push(lines[i++]); }
     out.push(`<p>${buf.map(inline).join("<br>")}</p>`);
@@ -799,7 +809,7 @@ async function viewHome() {
   $(".p-feed", grid).replaceWith(panel("p-feed", recent.length || failed ? "Latest in channels" : "No messages yet",
       failed ? loadError(failed === channels.length ? "Couldn't load conversations." : "Some conversations couldn't load.") : null,
       recent.length ? h("ul", { class: "feed" }, recent.slice(0, 6).map(m => h("li", {}, h("a", { href: RQ("m=" + m.id, "c/" + m.ch) },
-        h("div", { class: "feed-meta" }, h("span", {}, h("b", {}, h("bdi", {}, m.by)), " ", h("bdi", {}, "#" + m.ch)),
+        h("div", { class: "feed-meta" }, h("span", {}, h("b", {}, h("bdi", {}, m.by)), phoneMark(m), " ", h("bdi", {}, "#" + m.ch)),
           h("time", { datetime: m.at.replace(" ", "T"), title: dayLabel(day(m.at)) + ", " + time(m.at) }, stamp(m.at))),
         h("div", { dir: "auto", class: "one" }, plainPreview(m.text).slice(0, 160)))))) : null));
 }
@@ -822,11 +832,11 @@ async function viewProjects() {
         h("div", { class: "hc-head" }, mark(c, "big"),
           h("div", {}, h("h2", { dir: "auto" }, c.name), c.description ? h("p", { dir: "auto", class: "hc-desc", title: c.description }, c.description) : null),
           un ? h("span", { class: "badge", "aria-label": `${un} unread` }, un) : null),
-        h("dl", { class: "hc-facts" },
+        c.error ? h("p", { role: "alert" }, c.error) : h("dl", { class: "hc-facts" },
           h("div", { class: "hc-open" }, h("dt", {}, c.open_todo === 1 ? "Open task" : "Open tasks"), h("dd", {}, c.open_todo ?? "–")),
           h("div", { class: "hc-next" }, h("dt", {}, "Next"), h("dd", {}, c.next_event ?
             [when(c.next_event.start), h("bdi", {}, c.next_event.title.replace(/^(Milestone|Planned):\s*/i, ""))] : "None planned"))),
-        c.latest ? h("p", { class: "hc-latest" }, h("b", {}, h("bdi", {}, c.latest.by)), " in ", h("bdi", {}, "#" + c.latest.channel), ", " + dayLabel(day(c.latest.at)) + ": ", h("bdi", {}, c.latest.text))
+        c.error ? null : c.latest ? h("p", { class: "hc-latest" }, h("b", {}, h("bdi", {}, c.latest.by)), phoneMark(c.latest), " in ", h("bdi", {}, "#" + c.latest.channel), ", " + dayLabel(day(c.latest.at)) + ": ", h("bdi", {}, c.latest.text))
           : h("p", { class: "hc-latest muted" }, "No messages yet.")),
         c.site ? h("a", { class: "hc-site", href: c.site.url, target: "_blank", rel: "noopener noreferrer", title: `Open ${c.name}'s live site in a new tab` },
           icon("external"), " ", host) : null);
@@ -1053,7 +1063,7 @@ async function viewChannel(name) {
   for (const m of order) {
     const isReply = !!(m.thread && byKey.has(m.thread));
     if (!isReply && (!prevTop || day(prevTop.at) !== day(m.at))) list.append(h("div", { class: "divider", role: "separator" }, h("span", {}, dayLabel(day(m.at)))));
-    const cont = !isReply && prev && prev === prevTop && prev.by === m.by && day(prev.at) === day(m.at) && minutes(m.at) - minutes(prev.at) < 6;
+    const cont = !isReply && prev && prev === prevTop && prev.by === m.by && prev.via_phone === m.via_phone && day(prev.at) === day(m.at) && minutes(m.at) - minutes(prev.at) < 6;
     let text = m.text, quote = null;
     const re = text.match(replyHeader);
     if (re) {
@@ -1069,13 +1079,13 @@ async function viewChannel(name) {
                                id: "m" + m.id, "data-key": m.key },
       h("div", { class: "gutter" }),
       h("div", { class: "body" },
-        cont ? null : h("header", { class: "meta" }, h("bdi", { class: "who" }, m.by), isAI(m.by) ? h("span", { class: "app" }, "AI") : null,
+        cont ? null : h("header", { class: "meta" }, h("bdi", { class: "who" }, m.by), phoneMark(m), isAI(m.by) ? h("span", { class: "app" }, "AI") : null,
           h("time", { class: "time", datetime: m.at.replace(" ", "T"), title: m.at }, isReply && day(m.at) !== day(byKey.get(m.thread).at) ? `${dayLabel(day(m.at))} ${time(m.at)}` : time(m.at))),
         quote, h("div", { class: "md", html: md(text) }), reactionRow(name, m)),
       h("button", { class: "msg-more", type: "button", "aria-label": "More message actions", "aria-expanded": "false",
         "aria-controls": "actions-" + m.id }, icon("more")),
       h("div", { class: "actions", id: "actions-" + m.id, role: "group", "aria-label": "Message actions" },
-        cont ? h("time", { class: "time", datetime: m.at.replace(" ", "T") }, time(m.at)) : null,
+        cont ? h("time", { class: "time", datetime: m.at.replace(" ", "T") }, time(m.at), phoneMark(m)) : null,
         h("button", { class: "write", onclick: () => react(proj, name, m, "👍"), title: "Like", "aria-label": "Like" }, "👍"),
         h("button", { class: "write", onclick: e => emojiPicker(e.currentTarget, em => react(proj, name, m, em)), title: "Add a reaction", "aria-label": "Add a reaction" }, icon("smile")),
         isReply ? null : h("button", { class: "write", onclick: () => { replyTo = m; drawComposer(); } }, "Reply"),
@@ -1379,7 +1389,7 @@ async function viewTodo() {
     history.replaceState(null, "", location.pathname + location.hash);
   }
   const shown = items.filter(matches);
-  const groups = {};
+  const groups = Object.create(null);
   for (const t of shown) (groups[t.group || t.day || "Other"] ||= []).push(t);
   const done = items.filter(t => t.done).length;
 
@@ -2281,13 +2291,15 @@ async function viewHistory(name) {
 
 // ---------- search ----------
 function hl(text, q, ranges) {
+  // Search snippets are short. Keep a plain, escaped excerpt for oversized legacy input.
+  if (text.length > 2000 || q.length > 2000 || ranges?.length > 4000) return esc(text.slice(0, 260)) + "…";
   const chars = [...text];
   if (!ranges) {   // static export or text changed by preview cleanup
     const offsets = chars.flatMap((ch, i) => foldText(ch).split("").map(() => i));
     offsets.push(chars.length);
     const folded = foldText(text);
     ranges = [];
-    for (const word of foldText(q).split(/\s+/).filter(Boolean)) {
+    for (const word of new Set(foldText(q).split(/\s+/).filter(Boolean))) {
       for (let i = folded.indexOf(word); i >= 0; i = folded.indexOf(word, i + word.length)) {
         ranges.push([offsets[i], Math.max(offsets[i] + 1, offsets[i + word.length])]);
       }
@@ -2295,6 +2307,7 @@ function hl(text, q, ranges) {
     ranges.sort((a, b) => a[0] - b[0]);
   }
   const [start, end] = ranges[0] || [0, 0];
+  if (start < 0 || start > end || end > chars.length) return esc(text);
   let lo = Math.max(0, start - 48);
   while (lo && lo < start && chars[lo - 1] !== " ") lo++;
   if (lo === start) while (lo && chars[lo - 1] !== " ") lo--;
@@ -2356,7 +2369,7 @@ async function viewSearch(q, all) {
     return { ...where(x), by: x.at ? dayLabel(day(x.at)) : "", text, ranges: text === x.snippet ? x.ranges : null };
   });
   const body = scroll(page("",
-    response.partial ? h("p", { role: "alert" }, "Some projects could not be searched. ", retry) : null,
+    response.partial ? h("p", { role: "alert" }, "Couldn't read some projects. ", retry) : null,
     hits.length > 60 ? h("p", { role: "status" }, "Showing the first 60 results. Add more words to narrow your search.") : null,
     found.length ? h("ul", { class: "results" }, found.map(f => h("li", {}, h("a", { href: f.href },
       h("div", { class: "r-meta" }, h("span", { class: "chip" }, f.project ? [h("bdi", {}, f.project), " · "] : null, h("bdi", {}, f.kind)), f.title ? h("bdi", {}, f.title) : null, h("span", {}, f.by)),
@@ -2546,8 +2559,14 @@ async function init() {
     : projects.some(p => p.slug === localStorage.getItem("multaqa-project")) ? localStorage.getItem("multaqa-project") : (projects[0] || { slug: "" }).slug;
   if (fromHash && !projects.some(p => p.slug === fromHash) && !["new-project", "spaces"].includes(parseHash().view)) history.replaceState(null, "", location.pathname + location.search + "#/");   // unknown project: home
 
-  S = initial ? await loadState(initial) : emptyState(projects);
-  P = initial;
+  try {
+    S = initial ? await loadState(initial) : emptyState(projects);
+    P = initial;
+  } catch (err) {
+    if (!err.message.startsWith("Couldn't read")) throw err;
+    S = emptyState(projects);
+    P = "";
+  }
   countText($("#me"), 60).value = localStorage.getItem("multaqa-me") || "";
   $("#me").addEventListener("change", () => { if ($("#me").reportValidity()) { localStorage.setItem("multaqa-me", me()); render(); } });
   $("#q").addEventListener("keydown", e => { if (e.key === "Enter") location.hash = atHome() ? "#/search-all/" + encodeURIComponent($("#q").value) : R("search/" + encodeURIComponent($("#q").value)); });
@@ -3008,12 +3027,13 @@ function daiCatchUp(D) {
     const ms = D.messages[c.name]; steps.push("Read #" + c.name);
     out.push("", `**#${c.name}**: ${daiPlural(ms.length, "message")}, the latest on ${shortDate(day(ms[ms.length - 1].at))}`);
     for (const m of ms.slice(-3)) {
-      const reply = (m.text.match(/^Re: [^\n]*? - ([^\n]+)\n/) || [])[1];
+      const reply = (m.text.match(/^Re: [^\n]{1,32}? - ([^\n]{1,200})\n/) || [])[1];
       out.push(`- **${m.by}**, ${shortDate(day(m.at))}${reply ? ` (replying to ${reply})` : ""}: ${daiCut(daiClean(m.text))}`);
     }
     const qi = ms.map((m, k) => /\?/.test(m.text) ? k : -1).filter(k => k >= 0).pop();   // a question nobody else answered
     if (qi !== undefined && ms.slice(qi + 1).every(m => m.by === ms[qi].by)) {
-      const q = (daiClean(ms[qi].text).match(/[^.!?]*\?/) || [daiClean(ms[qi].text)])[0].trim();
+      const line = daiClean(ms[qi].text);
+      const q = (line.slice(0, line.indexOf("?")).split(/[.!]/).pop() + "?").trim();
       out.push(`Open question: ${daiCut(q, 120)} (${ms[qi].by})`);
     }
   }

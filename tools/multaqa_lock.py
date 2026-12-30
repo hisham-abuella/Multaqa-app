@@ -74,7 +74,7 @@ def unlock(f):
 @contextlib.contextmanager
 def locked(path, timeout=60, poll=0.05):
     """Hold an exclusive lock on the file at path (created if missing) for the with block."""
-    with open(path, "a+b") as f:   # a+: created, never truncated; binary so byte 0 is exact
+    with open(path, "a+b", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:   # a+: created, never truncated; binary so byte 0 is exact
         end = time.monotonic() + timeout
         while not try_lock(f):
             if time.monotonic() > end:

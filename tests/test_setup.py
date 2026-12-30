@@ -82,7 +82,7 @@ class SetupTests(unittest.TestCase):
         d = self.tmp / "data"
         self.assertEqual(git(d, "rev-list", "--count", "HEAD"), "1")
         self.assertEqual(git(d, "status", "--porcelain"), "")
-        for f in ("README.md", ".gitignore", ".gitattributes", "projects/.gitkeep", "boards/.gitkeep"):
+        for f in ("README.md", ".gitignore", ".gitattributes", "projects/README.md", "boards/README.md"):
             self.assertTrue((d / f).is_file(), f)
         self.assertIn("Garden Team", (d / "README.md").read_text())
         self.assertIn("boards/.history/", (d / ".gitignore").read_text())
@@ -503,6 +503,22 @@ class ToolDefaultsTests(unittest.TestCase):
         r = self.post()
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("No projects yet", r.stderr)
+
+    def test_export_chat_redacts_tokens_and_warns(self):
+        src, out = self.tmp / "s.jsonl", self.tmp / "o.md"
+        keys = [prefix + "example1234567890" for prefix in
+                ("sk-ant-", "sk-", "ghp_", "github_pat_", "tskey-", "Bearer ")]
+        keys += ["AKIA" + "X" * 16, "-----BEGIN RSA PRIVATE KEY-----\nvery private\n-----END RSA PRIVATE KEY-----"]
+        src.write_text(json.dumps({"type": "user", "message": {"content": "Keep this\n" + "\n".join(keys)}}))
+        run = subprocess.run([sys.executable, str(ROOT / "tools/export-chat.py"), str(src), str(out)],
+                             check=True, capture_output=True, text=True, env=server_env(self.tmp))
+        text = out.read_text()
+        self.assertIn("Keep this", text)
+        self.assertNotIn("very private", text)
+        self.assertNotIn("example1234567890", text)
+        self.assertEqual(text.count("[secret removed]"), len(keys))
+        self.assertIn("8 redactions", run.stdout)
+        self.assertIn("read it before sharing", run.stdout.lower())
 
     def test_export_chat_default_author(self):
         src = self.tmp / "s.jsonl"

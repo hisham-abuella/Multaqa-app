@@ -134,7 +134,7 @@ line of text is its topic.
   document rewrites can remove text, and Git keeps every version. It knows the project's guide, channels,
   docs, boards and open TODO items and uses `search` for the rest. Model: Sonnet by default;
   `MULTAQA_AI_MODEL=opus` for harder work. `--no-ai` turns it off. It needs Claude Code installed and
-  logged in on that computer, and it sends your question and what it reads to Claude's service.
+  logged in on that computer. Even from a phone, Ask AI sends your question and the project content it reads to Anthropic using the Claude account on the computer that runs Multaqa.
 - **Docs** open in a full editor: Markdown beside the page (Write / Split / Preview), a formatting bar,
   Cmd/Ctrl+B / I / K / S, lists that continue on Enter, unsaved drafts kept, and live updates when someone
   (or the AI) changes the doc while it is open.
@@ -226,18 +226,18 @@ Sync, `tools/sync.sh` and `python tools/sync.py` all do `git pull --rebase` firs
 and history files are append-only, so two people posting at once is fine. If something else conflicts (the
 TODO, calendar, a doc or a board), Multaqa stops and **aborts the rebase**, so your files and commits are
 exactly as they were and nothing is half-merged. Saving a combined file and pressing Sync again will not
-fix it: Sync starts the same rebase again and meets the same conflict. Finish it in Git, in the data folder:
+fix it: Sync starts the same rebase again and meets the same conflict. Start Claude in the app folder and point it at the data repo.
+Use the path to your data folder in place of `../Multaqa-data` below.
 
 ```sh
-git pull --rebase          # stops at the conflict and lists the files
+git -C ../Multaqa-data pull --rebase          # stops at the conflict and lists the files
 # open each listed file, keep what both people meant, save it
-git add FILE
-git rebase --continue
+git -C ../Multaqa-data add FILE
+git -C ../Multaqa-data rebase --continue
 ```
 
 Then press Sync (it pushes what is left to push). If a rebase is ever left half-done, Sync refuses with
-"A conflict from the last Sync isn't finished" until you finish or `git rebase --abort` it. Claude Code
-in that folder can do these steps with you. Rules for AIs are in `CLAUDE.md`.
+"A conflict from the last Sync isn't finished" until you finish or `git -C ../Multaqa-data rebase --abort` it. Rules for AIs are in `CLAUDE.md`.
 
 ## Rules for what goes in
 

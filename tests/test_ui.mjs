@@ -625,7 +625,7 @@ beta = hub.create_project("Beta Lab", "beta", "Secondary regression test project
 secret = hub.create_project("Secret Notes", "secret", "Only on this computer", "mine")
 
 now = datetime.datetime.now()
-alpha.post("general", "Alice", "Welcome to Alpha ALPHA_ONLY_TOKEN SHARED_SEARCH_TOKEN", now=now - datetime.timedelta(minutes=20))
+alpha.post("general", "Alice", "Welcome to Alpha ALPHA_ONLY_TOKEN SHARED_SEARCH_TOKEN", login="phone@example.invalid", now=now - datetime.timedelta(minutes=20))
 first_key = alpha.messages("general")[0]["key"]
 alpha.post("general", "Bob", "Initial reply from Bob", now=now - datetime.timedelta(minutes=10), reply_to=first_key)
 alpha.react("general", first_key, "\\U0001F44D", "Bob", True)
@@ -1246,6 +1246,9 @@ async function runPass(label, cdp, opts, stack) {
         const href = await p.evalJS('$(".results a").getAttribute("href")');
         await p.evalJS('$(".results a").click()');
         await waitFor(() => p.evalJS(`!!(${target})`), { msg: "missed search target " + href });
+        if (query === "ALPHA_ONLY_TOKEN") {
+          assert(await p.evalJS('$(".msg.hit header").innerText.includes("via phone") && !$("#main").innerText.includes("phone@example.invalid")'), "phone mark or login privacy");
+        }
       }
       await waitFor(() => p.boardEval('sel.has("e1")'), { msg: "sticky not selected" });
       await closeBoard(p);

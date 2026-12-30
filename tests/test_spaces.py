@@ -241,7 +241,7 @@ class Spaces(unittest.TestCase):
         st, sp = self.call("POST", "/api/spaces", {"kind": "local", "name": "Notes"})
         self.assertEqual(st, 200, sp)
         notes = hub.get_space("notes")
-        self.assertTrue((notes.projects_dir / ".gitkeep").exists())
+        self.assertTrue((notes.projects_dir / "README.md").is_file())
         self.assertEqual(hub.slug_clash("HEAD", notes), "")
 
     def test_lookalike_prefix_closed_at_use(self):

@@ -32,7 +32,7 @@ def when_lines(e, start, last):
     return [f"DTSTART;VALUE=DATE:{start:%Y%m%d}", f"DTEND;VALUE=DATE:{last + datetime.timedelta(days=1):%Y%m%d}"]
 
 
-UID_SUFFIX_RE = re.compile(r"^[a-z0-9.-]{1,40}$")
+UID_SUFFIX_RE = re.compile(r"^[a-z0-9.-]{1,40}\Z")
 
 
 def uid_suffix(meta):

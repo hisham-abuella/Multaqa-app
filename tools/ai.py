@@ -5,6 +5,7 @@ No shell, no file access, no other MCP servers, no user or project settings: jus
 One run at a time per computer, at most 5 minutes.
 """
 import base64
+import hashlib
 import json
 import os
 import pathlib
@@ -38,7 +39,8 @@ def work_dir():
     # the owner check needs Unix user ids; on Windows the folder sits in the user's own profile
     if WORK.is_symlink() or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
         raise RuntimeError(f"{WORK} is not a private folder of this user; remove it and try again.")
-    os.chmod(WORK, 0o700)
+    if os.name == "posix" and st.st_mode & 0o077:
+        raise RuntimeError("The Ask AI folder must be private. Check its permissions.")
     return WORK
 
 
@@ -92,7 +94,7 @@ How to work:
 MODELS = {"sonnet": "Sonnet", "opus": "Opus"}   # the panel's picker; anything else falls back to the default
 
 
-def run(message, who, project, slug, page, context, session, base_url, write, images=(), model=None):
+def run(message, who, project, slug, page, context, session, base_url, write, images=(), model=None, login=""):
     """Run one turn. write(dict) sends a line to the page; returns when the run ends."""
     exe = claude_path()
     if not exe:
@@ -127,12 +129,24 @@ def run(message, who, project, slug, page, context, session, base_url, write, im
             resume = str(uuid.UUID(str(session))) if session else None
         except ValueError:
             resume = None
-        if resume:   # a chat from before (another folder, or cleared) can't be resumed: start a new one
-            import re
+        # Keep ownership outside the shared repo and browser. Older chats have no proof of ownership.
+        owner = hashlib.sha256(login.encode()).hexdigest() if login else "local"
+        owners = work / "owners"
+        owners.mkdir(mode=0o700, exist_ok=True)
+        if resume:
+            try:
+                same_owner = (owners / resume).read_bytes() == owner.encode()
+            except OSError:
+                same_owner = False
+            if not same_owner:
+                write({"t": "error", "text": "This chat can't be resumed here. Start a new chat."})
+                return
             folder = pathlib.Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(work))
             if not (folder / f"{resume}.jsonl").is_file():
                 resume = None
         sid = resume or str(uuid.uuid4())
+        if not resume:
+            hub.files.atomic_write(owners / sid, owner)
         cmd = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                "--include-partial-messages",   # words appear as they are written
                "--mcp-config", mcp, "--strict-mcp-config", "--tools", "",
@@ -153,7 +167,8 @@ def run(message, who, project, slug, page, context, session, base_url, write, im
         killer = threading.Timer(TIMEOUT, proc.kill)   # the clock starts before anything can block
         killer.start()
         errs = []
-        threading.Thread(target=lambda: errs.extend(proc.stderr), daemon=True).start()   # never let stderr fill up
+        reader = threading.Thread(target=lambda: errs.extend(proc.stderr), daemon=True)
+        reader.start()   # never let stderr fill up
         try:
             proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n")
             proc.stdin.close()
@@ -210,5 +225,10 @@ def run(message, who, project, slug, page, context, session, base_url, write, im
             killer.cancel()
             if proc.poll() is None:
                 proc.kill()
+                proc.wait()
+            reader.join(timeout=1)
+            proc.stdout.close()
+            if not reader.is_alive():
+                proc.stderr.close()
     finally:
         RUN_LOCK.release()

@@ -3,6 +3,8 @@
 Multaqa runs on your own computer. The team's data lives in a **separate private Git repo** on GitHub
 (or only on your computer, if you work alone). Steps 1 to 6 take about 10 minutes; 7 to 9 are optional.
 
+Other accounts on the same computer can reach Multaqa and change your data. Use a computer you trust.
+
 | Step | What you get | Needed? |
 | --- | --- | --- |
 | 1. Install the tools | Git and Python | Yes |
@@ -98,7 +100,7 @@ python3 tools/setup.py init --github https://github.com/you/our-team-data --git-
 ```
 
 This makes the data folder, its first commit, and pushes it to your private repo. If the push fails, the
-folder and the commit are kept: fix the access, then run `git push -u origin main` in the data folder.
+folder and the commit are kept: fix the access, then run `git -C ../Multaqa-data push -u origin main` from the app folder.
 
 **C. Join an existing team.** If Multaqa is already running, open Projects on the host computer
 and choose **Join your team's repo**. Accept the invitation and sign in to GitHub first. Paste the
@@ -166,17 +168,18 @@ the computer that runs Multaqa) moves the *app code*: it pulls the newest app fr
 **If it says "Conflict":** two people changed the same thing (a TODO item, an event, a doc, a board).
 Multaqa stops and **aborts the rebase**, so your files and commits are exactly as they were. Editing a
 file and pressing Sync again does not fix it, because Sync starts the same rebase and meets the same
-conflict. Finish it in Git, in the data folder (Claude Code can do these steps with you):
+conflict. Start Claude in the app folder and point it at the data repo.
+Use the path to your data folder in place of `../Multaqa-data` below.
 
 ```sh
-git pull --rebase          # stops at the conflict and lists the files
+git -C ../Multaqa-data pull --rebase          # stops at the conflict and lists the files
 # open each listed file, keep what both people meant, save it
-git add FILE
-git rebase --continue
+git -C ../Multaqa-data add FILE
+git -C ../Multaqa-data rebase --continue
 ```
 
 Then press Sync, which pushes what is left. If a rebase is ever left half-done, Sync refuses with "A
-conflict from the last Sync isn't finished" until you finish it (or `git rebase --abort`).
+conflict from the last Sync isn't finished" until you finish it (or `git -C ../Multaqa-data rebase --abort`).
 
 ## 7. Connect your Claude (optional)
 
@@ -227,6 +230,8 @@ On native Windows use `python` and double backslashes:
 Restart Claude, then try: "catch up on the garden", "what's on my TODO?", "schedule a call with Amira on Monday at 4".
 
 ## 8. Use it from your phone (optional)
+
+Even from a phone, Ask AI sends your question and the project content it reads to Anthropic using the Claude account on the computer that runs Multaqa.
 
 Your computer hosts Multaqa; your phone reaches it through **Tailscale**, a private network. It never
 goes on the public internet, and only the Tailscale logins you allow get in.

@@ -335,6 +335,152 @@ class OfflineTests(unittest.TestCase):
         self.git("remote", "add", "origin", str(self.remote))
         self.assertEqual(self.git("push", "-qu", "origin", "main").returncode, 0)
 
+    def test_reserved_paths_in_both_sync_checks_and_deletions(self):
+        self.project()
+        for path in ("projects/.gitkeep", "boards/.gitkeep", "projects/garden/docs/Agents.MD", "projects/garden/a/b/AGENTS.override.md",
+                     "boards/more/gEMINI.md", "boards/.MCP.json", "projects/garden/.claude/settings.json",
+                     "projects/garden/hidden/.editor/file", "boards/x/CLAUDE.local.md", "boards/CLAUDE.md",
+                     "projects/garden/docs/CLAUDE.md", "projects/garden/claude.md", "projects/garden/x.md\n",
+                     "boards/z/Copilot-Instructions.md", "projects/garden/notes/.gitkeep"):
+            with self.subTest(path=path):
+                # Raw Git records also cover paths that can't be checked out on Windows.
+                def records(cmd, *args, **kwargs):
+                    payload = {"ls-tree": "100644 blob abc\t" + path + "\0",
+                               "diff": ":000000 100644 000 abc A\0" + path + "\0",
+                               "cat-file": "2"}[cmd]
+                    return subprocess.CompletedProcess(args, 0, payload, "")
+                with mock.patch.object(self.hub, "git", records):
+                    for bad in (self.hub.data_tree_problem(), self.server.data_change_problem("old..new")):
+                        self.assertIn(path.rstrip(), bad)
+                        self.assertIn("rename", bad.lower())
+                deletion = ":100644 000000 abc 000 D\0" + path + "\0"
+                with mock.patch.object(self.hub, "git", return_value=subprocess.CompletedProcess([], 0, deletion, "")):
+                    self.assertEqual(self.server.data_change_problem("old..new"), "")
+
+    def test_long_reply_and_unclosed_comments(self):
+        pr = self.project()
+        text = "Re: 2026-01-01 00:00 - Ada" + " " * 50000 + "x\n" + "<!--" * 50000
+        f = pr.post("general", "Sam", "hello")
+        f.write_text(f.read_text().replace("hello", text))
+        started = time.monotonic()
+        self.assertIn("Re:", self.hub.home_summary()[0]["latest"]["text"])
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_calendar_tool_leaves_export_alone_on_invalid_shape(self):
+        pr = self.project()
+        with mock.patch.dict(sys.modules, hub=self.hub):
+            ics = load_module("test_ics", ROOT / "tools/make-ics.py")
+        dest = pr.cal.with_name("garden.ics")
+        dest.write_text("old")
+        pr.cal.write_text("{}")
+        with self.assertRaisesRegex(ValueError, "Couldn't read"):
+            ics.build(pr.cal, dest, "garden")
+        self.assertEqual(dest.read_text(), "old")
+
+    def test_existing_control_file_warns_and_its_removal_can_sync(self):
+        self.shared()
+        bad = self.pr.dir / "AGENTS.md"
+        bad.write_text("legacy")
+        self.hub.commit([bad], "legacy")
+        self.git("push", "-q")
+        with mock.patch("builtins.print") as log:
+            self.assertEqual(self.server.check_space(self.sp), "")
+            self.assertIn("Warning", str(log.call_args))
+            self.assertIn(bad.name, str(log.call_args))
+        self.assertIn(bad.name, self.server.sync_space(self.sp)["message"])
+        self.pr.add_todo({"text": "still open"}, "Sam")
+        bad.unlink()
+        result = self.server.sync_space(self.sp)
+        self.assertTrue(result["ok"], result)
+        self.assertNotIn(bad.name, self.git("ls-tree", "-r", "--name-only", "@{u}").stdout)
+
+    def test_legacy_empty_placeholders_and_local_snapshots_do_not_block_sync(self):
+        self.shared()
+        for folder in ("projects", "boards"):
+            (self.repo / folder / ".gitkeep").touch()
+        self.git("add", "-A")
+        self.git("commit", "-qm", "old setup")
+        self.git("push", "-q")
+        snap = self.repo / "boards/.history/garden-20260101-120000.json"
+        snap.parent.mkdir()
+        snap.write_text("{}")
+        self.pr.add_todo({"text": "keep working"}, "Sam")
+        result = self.server.sync_space(self.sp)
+        self.assertTrue(result["ok"], result)
+        self.assertNotIn("Warning", result["message"])
+        self.assertNotIn(".history", self.git("ls-tree", "-r", "--name-only", "@{u}").stdout)
+
+    def test_strict_names_and_colors(self):
+        self.project()
+        wb = load_module("strict_board", ROOT / "whiteboard/server.py")
+        for regex, name in ((self.hub.SPACE_ID_RE, "team"), (self.hub.SLUG_RE, "garden"),
+                            (self.hub.BOARD_RE, "garden"), (self.hub.DOC_RE, "a.md"),
+                            (self.hub.DATE_RE, "2000-01-01"), (self.hub.FILE_RE, "n.txt"),
+                            (wb.ID_RE, "id"), (wb.HEX_RE, "#abcdef"),
+                            (self.hub.multaqa_ics.UID_SUFFIX_RE, "name")):
+            with self.subTest(pattern=regex):
+                self.assertTrue(regex.match(name))
+                self.assertFalse(regex.match(name + "\n"))
+        with self.assertRaises(ValueError):
+            self.pr.save_doc("a.md\n", "no")
+
+    def test_both_handlers_limit_idle_time_and_hide_unexpected_failures(self):
+        self.project()
+        wb = load_module("error_board", ROOT / "whiteboard/server.py")
+        for handler in (self.server.Handler, wb.Handler):
+            self.assertTrue(0 < handler.timeout <= 120)
+            for method in ("do_GET", "do_POST"):
+                request = object.__new__(handler)
+                request.send = mock.Mock()
+                request.rfile = mock.Mock()
+                request.rfile.readline.return_value = b"GET / HTTP/1.0\r\n"
+                request.parse_request = mock.Mock(return_value=True)
+                request.command = method[3:]
+                request.guard = mock.Mock(side_effect=RuntimeError("private details"))
+                request.server = mock.Mock(no_board=True)
+                request.path = "/api/batch"
+                request.handle_one_request()
+                code, body = request.send.call_args.args
+                self.assertEqual(code, 500)
+                self.assertIn("error", body)
+                self.assertNotIn("private", str(body))
+
+    @unittest.skipUnless(os.name == "posix", "Unix permissions")
+    def test_private_creation_preserves_existing_directories(self):
+        before = self.repo.stat().st_mode
+        mask = os.umask(0o022)
+        try:
+            pr = self.project()
+            pr.save_doc("a/b/n.md", "notes")
+            pr.save_file("file.txt", b"text")
+            self.hub.write_data_skeleton(self.root / "new" / "space", "Team")
+        finally:
+            os.umask(mask)
+        self.assertEqual(self.repo.stat().st_mode, before)
+        for top in (pr.dir, pr.board.parent, self.root / "new"):
+            for path in [top, *top.rglob("*")]:
+                self.assertEqual(path.stat().st_mode & 0o077, 0, path)
+
+    def test_export_skips_linked_calendars(self):
+        pr = self.project()
+        with mock.patch.dict(sys.modules, hub=self.hub):
+            build = load_module("test_site", ROOT / "tools/build-site.py")
+        out = self.root / "site"
+        outside = self.root / "other"
+        outside.mkdir()
+        (outside / "garden.ics").write_text("private")
+        ics = pr.cal.with_name("garden.ics")
+        ics.symlink_to(outside / ics.name)
+        build.export([pr.info()], out)
+        self.assertFalse((out / ics.name).exists())
+        ics.unlink()
+        pr.cal.parent.rename(pr.dir / "old-calendar")
+        pr.cal.parent.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "calendar is a link"):
+            build.export([pr.info()], out)
+        self.assertFalse((out / ics.name).exists())
+        self.assertNotIn("workflow runs", build.__doc__)
+
     def test_post_reads_stdin_before_lock_and_keeps_it_through_commit(self):
         pr = self.project()
         held = lambda: getattr(self.hub._held, "repos", {}).get(pr.data, 0)
@@ -1101,6 +1247,89 @@ class BackendTests(unittest.TestCase):
             "project needs a name (and a short id: a-z, 0-9, -)",
         )
         self.assert_clean_git()
+
+    def test_bad_json_is_isolated_and_never_rewritten(self):
+        self.api("todo", {"text": "needle"}, p="beta")
+        for rel, bad, route, edit in (
+            ("todo/todo.json", {"a": 1}, "todo", {"text": "more"}),
+            ("todo/todo.json", [{"id": "t1", "text": "fine"}, None], "todo", {"text": "more"}),
+            ("todo/todo.json", [{"id": "t1", "text": "ok", "comments": [0]}], "todo", {"text": "more"}),
+            ("calendar/events.json", [{"id": "a", "start": [], "title": "a"}], "calendar",
+             {"title": "more", "start": "2030-01-01"}),
+            ("boards.json", {"alpha": []}, "state", {"title": "more"}),
+            ("links.json", [{"url": {}}], "state", None),
+        ):
+            with self.subTest(rel=rel, data=bad):
+                f = self.project / rel
+                old = f.read_bytes() if f.exists() else None
+                write_json(f, bad)
+                before = f.read_bytes()
+                self.assertIn("Couldn't read", self.api(route, status=400)["error"])
+                if edit:
+                    self.api("boards" if route == "state" else route, edit, status=400)
+                self.assertIn("Couldn't read", self.home_card()["error"])
+                self.assertEqual(self.home_card("beta")["open_todo"], 1)
+                if route != "state":
+                    result = self.api("search", p="*", details="1", q="needle")
+                    self.assertTrue(result["partial"])
+                    self.assertEqual(result["hits"][0]["project"], "beta")
+                    self.assertTrue(self.sync()["ok"])
+                self.assertEqual(f.read_bytes(), before)
+                if old is None:
+                    f.unlink()
+                else:
+                    f.write_bytes(old)
+
+    def test_unreadable_board_cannot_be_overwritten(self):
+        self.new_board()
+        for data in (b"[]", b'{"elements":{}}', b'{"elements":[null]}',
+                     b'{"elements":[{"type":"sticky","id":"x"},{"type":"wrong"}]}',
+                     b'{"version":[],"elements":[]}', b"[" * 5000 + b"]" * 5000):
+            with self.subTest(data=data[:50]):
+                self.board_file.write_bytes(data)
+                self.assertIn("Couldn't read", self.api("board", board=True, status=400)["error"])
+                self.batch({"op": "add", "type": "rect"}, status=400)
+                self.assertEqual(self.board_file.read_bytes(), data)
+                self.api("board", board=True, b="beta")
+        self.board_file.write_text('{"elements":[]}')
+        for fields in ({"id": "x\n"}, {"color": "#ffffff\n"}, {"type": "pen", "points": [0, float("inf")]}):
+            self.batch({"op": "add", "type": "sticky", **fields}, status=400)
+        self.assertEqual(self.board()["elements"], [])
+
+    def test_reserved_names_cannot_be_created(self):
+        for name in ("AGENTS.md", "CLAUDE.md", "gemini.md", "AgEnTs.Override.md", ".private.md"):
+            with self.subTest(name=name):
+                self.api("doc", {"path": "sub/" + name, "text": "a"}, status=400)
+                self.api("doc/move", {"from": "README.md", "to": name}, status=400)
+                self.api("upload", {"name": name, "data": "YQ=="}, status=400)
+                self.api("boards", {"title": name}, status=400)
+        self.assert_clean_git()
+
+    def test_incoming_guide_names_author_once(self):
+        peer = self.clone()
+        (peer / "projects/alpha/CLAUDE.md").write_text("updated")
+        self.push_peer(peer)
+        author = self.git(peer, "log", "-1", "--format=%an")
+        self.add_todo("local")
+        result = self.sync()
+        self.assertTrue(result["ok"], result)
+        self.assertIn("AI guide changed by " + author, result["message"])
+        self.assertIn("projects/alpha/CLAUDE.md", result["message"])
+        self.assertNotIn("AI guide changed", self.sync()["message"])
+
+    def test_fetch_metadata_and_response_headers(self):
+        self.new_board()
+        for board, route in ((False, "state"), (True, "board")):
+            for site, mode, code in (("cross-site", "no-cors", 403), ("cross-site", "navigate", 200),
+                                     ("same-site", "cors", 200), (None, None, 200)):
+                headers, _ = self.api(route, board=board, status=code, raw=True,
+                                      headers={"Sec-Fetch-Site": site, "Sec-Fetch-Mode": mode})
+                self.assertEqual(headers["Cross-Origin-Resource-Policy"], "same-site")
+                self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+                self.assertNotIn("Python", headers["Server"])
+                if not board:
+                    self.assertIn(self.board_url, headers["Content-Security-Policy"])
+                    self.assertNotIn("*", headers["Content-Security-Policy"])
 
     def test_home_counts_unread_inputs_open_todos_next_event_and_site(self):
         # Home must aggregate only this project's live, relevant content.
@@ -1962,8 +2191,8 @@ class BackendTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(
             result["message"].splitlines()[0],
-            "Team: Not synced: GitHub has something that isn't plain team data "
-            "(%s). Ask Claude to look at the Multaqa-data repo." % expected,
+            "Team: Not synced. Check the data repo (%s). Start Claude in the app folder and point it at the data repo "
+            "with git -C <data folder>." % expected,
         )
         self.assertEqual(
             result["message"].splitlines()[1],
@@ -2726,6 +2955,24 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(headers.get_content_type(), "application/x-ndjson")
         return [json.loads(line) for line in body.splitlines() if line]
 
+    def test_chat_resume_is_bound_to_verified_login_or_local_computer(self):
+        import re
+        def turn(login, session=None):
+            events = []
+            self.ai.run("hello", "Sam", "Alpha", "alpha", "", "", session, self.app_url, events.append, login=login)
+            return events[0]
+
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.dict(sys.modules, hub=self.hub):
+            folder = self.home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.ai.WORK))
+            folder.mkdir(parents=True, exist_ok=True)
+            for owner in ("", PRIVATE_LOGIN):
+                sid = turn(owner)["session"]
+                (folder / (sid + ".jsonl")).touch()
+                self.assertEqual(turn(owner, sid)["session"], sid)
+                for other in {"", PRIVATE_LOGIN, EDITOR_LOGIN} - {owner}:
+                    self.assertEqual(turn(other, sid)["t"], "error")
+                self.assertNotIn(PRIVATE_LOGIN, json.dumps(turn(EDITOR_LOGIN, sid)))
+
     def test_ai_model_picker_default_and_invalid_model_fallback(self):
         # The model picker must never turn arbitrary input into CLI options.
         self.assertEqual(self.ai.MODELS, {
@@ -3487,6 +3734,29 @@ class TailscaleTests(unittest.TestCase):
         self.assertEqual(self.ts("POST", "/api/todo?p=alpha", {"text": "x"}, origin="http://127.0.0.1:%d" % self.app_port),
                          (403, {"error": "other origins may not write"}))
         self.assertEqual(self.ts("GET", "/api/todo?p=alpha")[1], [])
+
+    def test_tailscale_frame_policy_uses_the_configured_address(self):
+        conn = http.client.HTTPConnection(HOST, self.ts_port, timeout=5)
+        try:
+            conn.request("GET", "/", headers={"Host": self.NAME, "Tailscale-User-Login": self.LOGIN,
+                                               "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            policy = response.getheader("Content-Security-Policy")
+            self.assertIn("https://" + self.NAME + ":8461", policy)
+            self.assertNotIn("*", policy)
+        finally:
+            conn.close()
+
+    def test_phone_message_has_only_a_neutral_mark(self):
+        status, message = self.ts("POST", "/api/channel/general?p=alpha", {"text": "Hi", "by": "Ada"})
+        self.assertEqual(status, 200)
+        self.assertTrue(message["via_phone"])
+        self.assertNotIn(self.LOGIN.lower(), json.dumps(message).lower())
+        _, local = self.call(self.app_port, "POST", "/api/channel/general?p=alpha",
+                             {"by": "Ada", "text": "<!-- login: pretend -->\nHi", "via_phone": True},
+                             {"Origin": "http://127.0.0.1:%d" % self.app_port})
+        self.assertFalse(local.get("via_phone"))
 
     def test_phone_writes_store_the_verified_login_but_never_return_it(self):
         status, item = self.ts("POST", "/api/todo?p=alpha", {"text": "From the phone"})

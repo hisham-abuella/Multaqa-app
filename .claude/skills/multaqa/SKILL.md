@@ -53,9 +53,9 @@ Good habits:
 - **Sign as an AI**: `by` / `MULTAQA_NAME` like `Claude (Sam's session)`, never as the human.
 - **Sync** after a batch of changes (`sync` tool, the Sync button, or `sh tools/sync.sh`). It always
   pulls with rebase before pushing. On a conflict the app **aborts the rebase** and leaves files and commits
-  as they were; saving a combined file and syncing again just meets the same conflict. Finish it in Git, in
-  the data folder: `git pull --rebase`, fix each listed file (keep both sides' content; channel logs are
-  append-only, so keep every line), `git add <file>`, `git rebase --continue`, then sync. Sync refuses
+  as they were; saving a combined file and syncing again just meets the same conflict. Start Claude in the app folder. Point it at
+  the data repo with `git -C <data-folder> pull --rebase`, fix each listed file (keep both sides' content; channel logs are
+  append-only, so keep every line), `git -C <data-folder> add <file>`, `git -C <data-folder> rebase --continue`, then sync. Sync refuses
   while a rebase is left half-done ("A conflict from the last Sync isn't finished").
 - **Whiteboards**: a frame's title is its `text`. Colours: ink, yellow, orange, pink, green, blue,
   purple, gray, none, or `#rrggbb`. Lay items out on a grid (stickies are 180×180) so they don't overlap.

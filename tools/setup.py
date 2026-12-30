@@ -28,7 +28,8 @@ def redact(url):
 def run(cmd, timeout=20):
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
+                           umask=0o077 if os.name == "posix" else -1)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, str(e)
@@ -388,7 +389,7 @@ def init(a):
     if run(["git", "--version"])[0]:
         sys.exit("Git isn't installed (see SETUP.md).")
     created = not target.exists()   # rollback removes only what this run made
-    target.mkdir(parents=True, exist_ok=True)
+    hub.files.private_dir(target)
     try:
         for args in (["init", "-q", "-b", "main"], ["config", "core.symlinks", "false"]):
             code, out = git(target, *args)

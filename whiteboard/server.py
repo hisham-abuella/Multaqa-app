@@ -11,16 +11,18 @@ API: see README.md, or GET /api/board.md for a summary written for Claude.
 import argparse
 import contextlib
 import json
+import math
 import os
 import queue
 import re
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+from multaqa_http import LocalHandler
 import multaqa_files as files
 import multaqa_lock   # one lock for both servers (fcntl on Unix, msvcrt on Windows)
 
@@ -89,8 +91,8 @@ COLORS = ("ink", "yellow", "orange", "pink", "green", "blue", "purple", "gray", 
 DEFAULT_SIZE = {"sticky": (180, 180), "rect": (200, 100), "ellipse": (180, 110),
                 "diamond": (180, 120), "text": (300, 40), "frame": (640, 440)}
 NUMS = ("x", "y", "w", "h", "x2", "y2", "fontSize")
-ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,40}$")
-HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,40}\Z")
+HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}\Z")
 GAP = 24
 MAX_BODY = 5 * 1024 * 1024
 
@@ -103,7 +105,12 @@ def oneline(v):
 
 
 def num(v):
-    r = round(float(v), 1)
+    try:
+        r = round(float(v), 1)
+    except OverflowError:
+        raise ValueError("Expected a finite number.") from None
+    if not math.isfinite(r):
+        raise ValueError("Expected a finite number.")
     return int(r) if r == int(r) else r
 
 
@@ -155,12 +162,16 @@ def clean(src, new, *, stored=False):
                 raise ValueError("points: a flat list [x0,y0,x1,y1,...] of numbers, at most 4000 points")
             out[k] = [num(p) for p in v]
         elif k == "dash":
+            if stored and not isinstance(v, bool):
+                raise ValueError("dash must be true or false")
             out[k] = bool(v)
         elif k == "align":
             if v not in ("left", "center", "right"):
                 raise ValueError("align: left, center or right")
             out[k] = v
         elif k == "by":
+            if stored and not isinstance(v, str):
+                raise ValueError("by must be a name")
             if not stored and len(str(v)) > 20:
                 raise ValueError("by can have up to 20 characters.")
             out[k] = str(v)
@@ -222,21 +233,27 @@ class Board:
         if os.path.islink(path) or os.path.islink(os.path.dirname(path)):
             raise ValueError("this board's file is a link; refusing it")
         if os.path.exists(path):
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-            self.version = int(data.get("version", 0))
-            for raw in data.get("elements", []):
-                try:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+                if (not isinstance(data, dict) or not isinstance(data.get("elements"), list)
+                        or type(data.get("version", 0)) is not int):
+                    raise ValueError
+                self.version = data.get("version", 0)
+                for raw in data["elements"]:
+                    if not isinstance(raw, dict):
+                        raise ValueError
                     el = clean(raw, new=True, stored=True)   # preserve older files, even long notes
-                except ValueError:
-                    continue
-                if "id" in el and el["id"] not in self.els:
+                    if "id" not in el or el["id"] in self.els:
+                        raise ValueError
                     el.setdefault("x", 0)
                     el.setdefault("y", 0)
                     if el["type"] == "pen":
                         el.setdefault("points", [0, 0])
                     self.els[el["id"]] = el
                     self.order.append(el["id"])
+            except (ValueError, OSError, RecursionError):
+                raise ValueError("Couldn't read this board. Check its file on the computer.") from None
             for el in self.els.values():
                 for end in ("from", "to"):
                     t = self.els.get(el.get(end))
@@ -416,7 +433,7 @@ class Board:
         if os.path.islink(folder) or os.path.islink(self.path):
             raise OSError(f"{self.path} or its folder is a link; refusing to write it")
         body = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
-        files.atomic_write(self.path, body, files.MAX_SYNC_BOARD, private=True)
+        files.atomic_write(self.path, body, files.MAX_SYNC_BOARD)
         self.disk = os.stat(self.path).st_mtime_ns
         try:
             self.snap_history(body)
@@ -426,11 +443,11 @@ class Board:
     def snap_history(self, body):
         if time.time() - self.last_snap > 60:
             hist = os.path.join(os.path.dirname(self.path), ".history")
-            os.makedirs(hist, exist_ok=True)
+            files.private_dir(hist)
             if os.path.islink(hist):
                 raise OSError(".history is a link; refusing it")
             dest = os.path.join(hist, f"{self.name}-{time.strftime('%Y%m%d-%H%M%S')}.json")
-            files.atomic_write(dest, body, files.MAX_SYNC_BOARD, private=True)
+            files.atomic_write(dest, body, files.MAX_SYNC_BOARD)
             self.last_snap = time.time()
             mine = re.compile(re.escape(self.name) + r"-\d{8}-\d{6}\.json")   # exact: "garden" must not match "garden--ideas"
             snaps = sorted(f for f in os.listdir(hist) if mine.fullmatch(f))
@@ -480,12 +497,8 @@ class Board:
         return "\n".join(out) + "\n"
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(LocalHandler):
     server_version = "whiteboard"
-    protocol_version = "HTTP/1.0"  # one request per connection: no body is ever left on a reused socket
-
-    def log_message(self, fmt, *args):
-        pass
 
     def send(self, code, body, ctype="application/json; charset=utf-8"):
         if isinstance(body, (dict, list)):
@@ -509,6 +522,9 @@ class Handler(BaseHTTPRequestHandler):
     def guard(self, write):
         """Block other websites: right Host (no DNS rebinding) and, for writes, same Origin and JSON."""
         self.close_connection = True
+        if self.cross_site_resource():
+            self.send(403, {"error": "Cross-site requests are not allowed."})
+            return False
         if self.headers.get("Transfer-Encoding"):
             self.send(400, {"error": "chunked bodies are not accepted"})
             return False
@@ -545,6 +561,8 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(n) if n else b"{}"
         try:
             return json.loads(raw or b"{}")
+        except RecursionError:
+            raise ValueError("JSON is nested too deeply.") from None
         except json.JSONDecodeError as e:
             raise ValueError(f"not JSON: {e}")
 
@@ -553,6 +571,8 @@ class Handler(BaseHTTPRequestHandler):
         name = (parse_qs(urlparse(self.path).query).get("b") or [self.server.default])[0]
         if not ID_RE.match(name):
             raise ValueError("board name: letters, digits, _ . : -")
+        files.check_team_name(name)
+        files.check_team_name(name + ".json")
         try:
             owned = board_path(name)
         except ValueError as e:
@@ -644,8 +664,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(409, {"error": str(e), "conflict": True, "element": e.element})
         except ValueError as e:
             self.send(400, {"error": str(e)})
-        except OSError as e:
-            self.send(500, {"error": str(e)})
+        except OSError:
+            self.send(500, {"error": "Couldn't save this board. Check its file on the computer."})
 
     def do_POST(self):
         path = urlparse(self.path).path
@@ -714,7 +734,7 @@ def main():
     ap.add_argument("--tailscale-allow", default="", help="comma-separated Tailscale logins allowed in over Tailscale")
     ap.add_argument("--tailscale-listen", type=int, default=8787, help="local port only tailscale serve talks to")
     args = ap.parse_args()
-    if not ID_RE.match(args.board):
+    if not ID_RE.match(args.board) or files.reserved_name(args.board) or files.reserved_name(args.board + ".json"):
         ap.error("board name: letters, digits, _ . : -")
     global BOARDS_DIRS, DIR_ALLOW
     for e in args.dir_allow:
@@ -722,7 +742,7 @@ def main():
         DIR_ALLOW[os.path.abspath(d)] = {x.strip().lower() for x in who.split(",") if x.strip()}
     BOARDS_DIRS = [os.path.abspath(d) for d in (args.boards_dir or [os.path.join(ROOT, "boards")])]
     for d in BOARDS_DIRS:
-        os.makedirs(d, exist_ok=True)
+        files.private_dir(d)
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     srv.daemon_threads, srv.via_ts = True, False
     srv.default, srv.boards, srv.boards_lock = args.board, {}, threading.Lock()
@@ -732,12 +752,12 @@ def main():
     if args.tailscale:
         if not srv.ts_allow:
             ap.error("--tailscale needs --tailscale-allow")
-        if not re.match(r"^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net:\d+$", args.tailscale):
+        if not re.match(r"^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net:\d+\Z", args.tailscale):
             ap.error("--tailscale: NAME.ts.net:PORT")
         ts = ThreadingHTTPServer(("127.0.0.1", args.tailscale_listen), Handler)
         ts.daemon_threads, ts.via_ts = True, True
     srv.frame_from = [o for o in args.frame_from.split() if o.startswith("http://127.0.0.1:") or o.startswith("http://localhost:")
-                      or re.match(r"^https://[a-z0-9.-]+\.ts\.net(:\d+)?$", o)]
+                      or re.match(r"^https://[a-z0-9.-]+\.ts\.net(:\d+)?\Z", o)]
     if args.tailscale:
         # Same boards, but on its own port where every request must carry a listed Tailscale login.
         for k in ("default", "boards", "boards_lock", "frame_from", "ts_host", "ts_allow"):

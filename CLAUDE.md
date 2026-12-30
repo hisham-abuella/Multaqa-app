@@ -131,9 +131,10 @@ with the data.
 
 Channel and history files are append-only, so simultaneous posts rarely conflict. Uploaded files get
 unique names. If Sync aborted its rebase, committing a combined file can still leave the same conflict
-on the next Sync. Finish the rebase in the data repo.
+on the next Sync. Start Claude in the app folder. Point it at the data repo with `git -C ../Multaqa-data`.
+Use the actual data folder path if it differs.
 
-1. Run `git status`. If no operation is in progress, run `git pull --rebase` to reproduce the conflict.
+1. Run `git -C ../Multaqa-data status`. If no operation is in progress, run `git -C ../Multaqa-data pull --rebase` to reproduce the conflict.
    If a rebase is already in progress, continue that one. Read both versions of each listed file.
 2. Keep **both** people's changes wherever they agree or can coexist.
    - In `todo/todo.json`, combine items by `id`. If both added a new item with the same id, renumber
@@ -144,10 +145,10 @@ on the next Sync. Finish the rebase in the data repo.
    - In `boards/<slug>.json`, combine `elements` by `id`. Keep the later change for each id and
      bump `version`.
    - Merge docs by hand, keeping both people's additions.
-3. Check the JSON with `python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('projects/*/*/*.json')+glob.glob('projects/*/*.json')+glob.glob('boards/*.json')]"`.
-4. Run `git add FILE` for each resolved file and `git rebase --continue`. Repeat for any further
+3. Check the JSON with `python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('../Multaqa-data/projects/*/*/*.json')+glob.glob('../Multaqa-data/projects/*/*.json')+glob.glob('../Multaqa-data/boards/*.json')]"`.
+4. Run `git -C ../Multaqa-data add FILE` for each resolved file and `git -C ../Multaqa-data rebase --continue`. Repeat for any further
    conflicts. Once the rebase finishes, press Sync to push. If Git reports an autostash conflict instead,
-   inspect `git status` and `git stash list` before resolving it. Keep the stash until the edits are safe.
+   inspect `git -C ../Multaqa-data status` and `git -C ../Multaqa-data stash list` before resolving it. Keep the stash until the edits are safe.
 5. If two changes really contradict (both edited the same sentence differently), keep both, mark
    them clearly, and post in the project's `general` channel asking which one stands. Don't pick a winner silently.
 
