@@ -738,7 +738,8 @@ def rebase(run, folder, sha, data=True):
 
 
 # Use the same exclusions for old spaces, even without a .gitignore.
-LOCAL_FILES = [":(exclude)boards/.history"] + [
+# [y]: when an exclusion spells out a folder that .gitignore also names, "git add" refuses to save anything.
+LOCAL_FILES = [":(exclude,glob)boards/.histor[y]/**"] + [
     ":(exclude,glob,icase)**/" + name
     for name in (".DS_Store", "Thumbs.db", "._*", "desktop.ini", "*.tmp", "*.sw[a-p]", "*.swap")
 ]

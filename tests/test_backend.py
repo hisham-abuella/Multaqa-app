@@ -448,6 +448,22 @@ class OfflineTests(unittest.TestCase):
         self.assertNotIn("Warning", result["message"])
         self.assertNotIn(".history", self.git("ls-tree", "-r", "--name-only", "@{u}").stdout)
 
+    def test_sync_with_the_standard_ignore_file_after_a_board_edit(self):
+        self.shared()
+        (self.repo / ".gitignore").write_text(self.hub.DATA_GITIGNORE, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "ignore file")
+        self.git("push", "-q")
+        snap = self.repo / "boards/.history/garden-20260101-120000.json"
+        snap.parent.mkdir(parents=True)
+        snap.write_text("{}")
+        (self.repo / "boards/garden.json").write_text('{"elements": [], "version": 7}')
+        result = self.server.sync_space(self.sp)
+        self.assertTrue(result["ok"], result)
+        self.assertNotIn("Warning", result["message"])
+        self.assertIn('"version": 7', self.git("show", "@{u}:boards/garden.json").stdout)
+        self.assertNotIn(".history", self.git("ls-tree", "-r", "--name-only", "@{u}").stdout)
+
     def test_strict_names_and_colors(self):
         self.project()
         wb = load_module("strict_board", ROOT / "whiteboard/server.py")
