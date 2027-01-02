@@ -4,7 +4,7 @@
     python3 tests/run_all.py            # everything (about 2 minutes)
     python3 tests/run_all.py backend ui # only the named suites
 
-Suites: hub, security, local_only, lock, setup, demo, strip_private, mcp_encoding, spaces_file, sheets, spaces, backend, website, share_copy (Python unittest files), share_worker (tests/test_share_worker.mjs, needs Node), then website_tour (tests/test_website_tour.mjs), sheets_ui (tests/test_sheets.mjs) and ui (tests/test_ui.mjs), all three need Node and
+Suites: hub, security, local_only, lock, setup, demo, strip_private, mcp_encoding, spaces_file, sheets, spaces, backend, website (Python unittest files), then website_tour (tests/test_website_tour.mjs), sheets_ui (tests/test_sheets.mjs) and ui (tests/test_ui.mjs), all three need Node and
 Google Chrome; skipped, and said so, when either is missing).
 
 Exit code 0 only when every suite that ran passed. Each suite uses its own temp folders and free 127.0.0.1
@@ -35,8 +35,6 @@ SUITES = [
     ("spaces", [sys.executable, str(HERE / "test_spaces.py")]),
     ("backend", [sys.executable, str(HERE / "test_backend.py")]),
     ("website", [sys.executable, str(HERE / "test_website.py")]),
-    ("share_copy", [sys.executable, str(HERE / "test_share_copy.py")]),
-    ("share_worker", ["node", str(HERE / "test_share_worker.mjs")]),
     ("website_tour", ["node", str(HERE / "test_website_tour.mjs")]),
     ("sheets_ui", ["node", str(HERE / "test_sheets.mjs")]),
     ("ui", ["node", str(HERE / "test_ui.mjs")]),
@@ -62,9 +60,6 @@ def main(argv):
                 results.append((name, "SKIP", 0, "Chrome not found (set CHROME)"))
                 continue
             cmd = [node] + cmd[1:]
-        if name == "share_worker" and not shutil.which("node"):
-            results.append((name, "SKIP", 0, "Node.js not found"))
-            continue
         print("\n" + "=" * 70 + "\n== %s\n" % name + "=" * 70, flush=True)
         t0 = time.time()
         # a clean copy of the environment, minus anything that could point a suite at real data

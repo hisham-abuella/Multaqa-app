@@ -219,11 +219,6 @@ Never use `tailscale funnel` for this: that would put the app on the public inte
 Each teammate runs their own copy of Multaqa on their own computer, with their own Tailscale for their
 own phone; the projects stay in step through the shared data repo on GitHub.
 
-## Share a view-only copy online
-
-Show chosen docs, sheets and whiteboards to people who don't use Multaqa, on a private address that asks for a sign-in:
-[docs/CLOUDFLARE.md](docs/CLOUDFLARE.md) has the steps, from choosing what to share to removing someone.
-
 ## Without the app
 
 ```sh

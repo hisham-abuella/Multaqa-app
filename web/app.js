@@ -11,9 +11,7 @@ const FORCED_STATIC = !!document.querySelector('meta[name="multaqa-static"]');
 const LIVE = !FORCED_STATIC && (["127.0.0.1", "localhost"].includes(location.hostname) || location.hostname.endsWith(".ts.net"));
 // Ask AI in the website's read-only demo is a mock: prepared answers built from the demo's own data, no AI. It exists
 // only in a static export (the same mark) and never in the live app.
-// A view-only copy of one project for other people (tools/share-copy.py): docs, sheets and whiteboards, nothing else.
-const COPY = FORCED_STATIC && $('meta[name="multaqa-static"]').content === "view-only copy";
-const DEMO_AI = FORCED_STATIC && !COPY;
+const DEMO_AI = FORCED_STATIC;
 const aiOn = () => DEMO_AI || !!(S && S.ai && LIVE);   // is there an Ask AI button at all
 // Browser storage: keys start with "multaqa-". Older copies of this app used another prefix; on load the old
 // values are copied to the new keys (never over a newer value) and the old keys are removed.
@@ -162,7 +160,7 @@ function fileUrl(name) {
   return LIVE ? `/api/file?p=${encodeURIComponent(P)}&name=${encodeURIComponent(name)}` : `files/${encodeURIComponent(P)}/${encodeURIComponent(name)}`;
 }
 const GLOBAL = ["/api/projects", "/api/version", "/api/sync"];
-const READ_ONLY = COPY ? "This is a view-only copy: nothing can be changed here." : "This is a read-only demo: nothing can be changed here. Run Multaqa on your computer to try that.";
+const READ_ONLY = "This is a read-only demo: nothing can be changed here. Run Multaqa on your computer to try that.";
 let lastContact;
 async function api(path, body, project = P) {
   if (!LIVE) {
@@ -449,9 +447,9 @@ function mark(project, size = "") {
 
 function drawRail() {
   const rail = $("#rail"), home = atHome(), adding = parseHash().view === "new-project";
-  rail.replaceChildren(...[h("a", { class: "proj home" + (home && !adding ? " on" : ""), href: "#/", title: "All projects", "aria-label": "Home: all projects",
+  rail.replaceChildren(h("a", { class: "proj home" + (home && !adding ? " on" : ""), href: "#/", title: "All projects", "aria-label": "Home: all projects",
     "aria-current": home && !adding ? "page" : null }, h("span", { class: "mark logo", "aria-hidden": "true" }, h("img", { src: "icons/icon-192.png", alt: "" })),
-    h("span", { class: "proj-name" }, "Home"))].slice(COPY ? 1 : 0),
+    h("span", { class: "proj-name" }, "Home")),
   ...S.projects.map(p => h("a", {
     class: "proj" + (p.slug === P && !home ? " on" : ""), href: R("home", p.slug), title: p.name + (p.description ? "\n" + p.description : ""),
     "aria-label": "Project " + p.name, "aria-current": p.slug === P && !home ? "page" : null,
@@ -523,11 +521,12 @@ function phoneMenu(trigger) {
       sheet.append(list);
     };
     if (!atHome()) {
-      if (!COPY) sheet.append(navItem("cal", "cal", "Calendar"));
+      sheet.append(navItem("cal", "cal", "Calendar"));
       group("Docs", appendDocs, ["newdoc", "New doc"]);
       group("Sheets", appendSheets, ["new-sheet", "New sheet"]);
       group("Whiteboards", appendBoards, ["new-board", "New whiteboard"]);
-      if (!COPY) { sheet.append(navItem("files", "files", "Files")); group("Links", appendLinks); }
+      sheet.append(navItem("files", "files", "Files"));
+      group("Links", appendLinks);
     }
     sheet.append(h("h3", {}, "Appearance"),
       h("button", { type: "button", "aria-haspopup": "dialog", onclick: colorMenu }, icon("palette"), "Colors"),
@@ -567,13 +566,6 @@ function drawNav() {
         icon(folded[key] ? "right" : "expand"), title), plus || null));
     return !folded[key];
   };
-  if (COPY) {   // only what was copied
-    $("#channels").hidden = $("#tasks").hidden = true;
-    $("#overview").textContent = "Start";
-    for (const [key, title, list, append] of [["boards", "Whiteboards", S.boards, appendBoards], ["docs", "Docs", S.docs, appendDocs], ["sheets", "Sheets", S.sheets, appendSheets]])
-      if (list.length && sec(key, title)) append(nav);
-    return;
-  }
   nav.append(navItem("home", "home", "Overview"), navItem("todo", "tasks", "Tasks"), navItem("cal", "cal", "Calendar"));
   if (sec("boards", "Whiteboards", navPlus("New whiteboard", "new-board")))
     appendBoards(nav);
@@ -720,13 +712,9 @@ async function render() {
 }
 
 const atHome = () => { const v = parseHash().view; return v === "projects" || v === "new-project" || v === "spaces" || v === "spaces/join" || v.startsWith("search-all/"); };
-// where a view-only copy opens: its README, else its first doc, sheet or whiteboard
-const copyStart = () => S.docs.length ? "doc/" + (S.docs.find(d => d.path === "README.md") || S.docs[0]).path
-  : S.sheets.length ? "sheet/" + S.sheets[0].name : S.boards.length ? (S.boards[0].name === P ? "board" : "board/" + S.boards[0].name) : "";
 async function renderView(current) {
   const { view } = parseHash();
   const home = atHome();
-  if (COPY && (home || /^(home|todo|cal|files|guide)$|^(c|file|history)\//.test(view)) && copyStart()) { location.replace(location.pathname + R(copyStart())); return; }
   if (!P && !home) { location.hash = "#/"; return; }
   document.body.classList.toggle("at-home", home);
   if (!/^board(\/|$)/.test(view) || !LIVE || home) document.body.classList.remove("board-full");   // viewBoard turns it on when a board is shown
@@ -1876,14 +1864,11 @@ function staticBoard(b) {
   const view = h("div", { class: "sb-view", tabindex: "0", role: "group", "aria-label": "Whiteboard " + b.title + ", drawn read-only. Drag to move, scroll or pinch to zoom, plus and minus keys zoom, 0 fits." },
     h("p", { class: "sb-load muted" }, "Drawing the board…"));
   const pane = h("div", { class: "sb" }, view);
-  frame(b.title, COPY ? "View only" : "Read-only demo", pane);
+  frame(b.title, "Read-only demo", pane);
   const url = "boards/" + encodeURIComponent(b.name) + ".json";
   fetch(url, { cache: "no-store" }).then(r => r.ok ? r.json() : Promise.reject(new Error(r.status))).then(data => {
     if (!view.isConnected) return;   // the person went elsewhere meanwhile
-    const placed = new Set((data.elements || []).filter(e => e && typeof e.x === "number" && e.type !== "arrow").map(e => e.id));
-    // an arrow has a place of its own (x, y to x2, y2) or joins two items by id
-    const els = (data.elements || []).filter(e => e && (e.type !== "arrow" ? placed.has(e.id)
-      : (placed.has(e.from) || typeof e.x === "number") && (placed.has(e.to) || typeof e.x2 === "number")));
+    const els = (data.elements || []).filter(e => e && typeof e.x === "number");
     if (!els.length) throw new Error("empty");
     drawStaticBoard(pane, view, b, els);
   }).catch(() => { if (view.isConnected) asText(); });
@@ -1940,14 +1925,13 @@ function drawStaticBoard(pane, view, b, els) {
       ln.setAttribute("class", "sb-arrow"); lines.append(ln);
     } else if (e.type === "pen" && Array.isArray(e.points) && e.points.length > 1) {
       const p = document.createElementNS(NS, "polyline");
-      p.setAttribute("points", e.points.map((v, i) => (i % 2 ? e.y : e.x) + v).join(" ")   /* x, y, x, y… */);
+      p.setAttribute("points", e.points.map(q => (e.x + q[0]) + "," + (e.y + q[1])).join(" "));
       p.setAttribute("class", "sb-pen"); lines.append(p);
     }
   }
   // the board's extent, in board units (frame titles sit above their frames)
   const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
   for (const e of els) {
-    if (e.type === "arrow" && (typeof e.x !== "number" || typeof e.x2 !== "number")) continue;   // it ends at items, which count already
     const r = nodes.has(e.id) ? rect(e) : { x: Math.min(e.x, e.x2 ?? e.x), y: Math.min(e.y, e.y2 ?? e.y), w: Math.abs((e.x2 ?? e.x) - e.x), h: Math.abs((e.y2 ?? e.y) - e.y) };
     box.x0 = Math.min(box.x0, r.x); box.y0 = Math.min(box.y0, r.y - (e.type === "frame" ? 34 : 0));
     box.x1 = Math.max(box.x1, r.x + r.w); box.y1 = Math.max(box.y1, r.y + r.h);
@@ -1995,7 +1979,7 @@ function drawStaticBoard(pane, view, b, els) {
     btn("−", "Zoom out", () => { size(); zoomAt(k / 1.25, vw / 2, vh / 2); }), label,
     btn("+", "Zoom in", () => { size(); zoomAt(k * 1.25, vw / 2, vh / 2); }),
     h("button", { type: "button", class: "sb-btn sb-fit", onclick: fit, title: "Fit the whole board" }, "Fit"));
-  const hint = h("p", { class: "sb-hint" }, (COPY ? "View only" : "Read-only demo") + ". Drag to move, scroll or pinch to zoom.");
+  const hint = h("p", { class: "sb-hint" }, "Read-only demo. Drag to move, scroll or pinch to zoom.");
   view.append(ctl, hint);
   // as text, for screen readers and anyone who prefers it: every note in reading order
   const flat = els.filter(e => e.text && nodes.has(e.id)).sort((a, c) => (a.y - c.y) || (a.x - c.x));
@@ -2600,7 +2584,7 @@ async function init() {
   $("#theme").addEventListener("click", switchTheme);
   if (!LIVE) {
     document.body.classList.add("ro");
-    $("#mode").textContent = COPY ? "View only" : "Read-only";
+    $("#mode").textContent = "Read-only";
     $("#me").closest("label").style.display = "none";
     $("#syncbox").style.display = "none";
     STATIC = await (await fetch("data.json", { cache: "no-store" })).json();

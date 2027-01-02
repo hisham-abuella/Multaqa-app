@@ -232,7 +232,7 @@ console.log(JSON.stringify(rich(text) === esc(text) && trimNewlines(lines + "\n\
 
     def test_mock_ask_ai_is_static_only(self):
         """The prepared-answer Ask AI exists only in a marked static export; live mode keeps the real /api/ask path."""
-        self.assertIn("const DEMO_AI = FORCED_STATIC && !COPY;", self.APP)   # a view-only copy for other people has no Ask AI at all
+        self.assertIn("const DEMO_AI = FORCED_STATIC;", self.APP)
         self.assertIn("const aiOn = () => DEMO_AI || !!(S && S.ai && LIVE);", self.APP)
         send = block(self.APP, "async function aiSend(text, again, proj = P) {", "\n  text = String")
         self.assertIn("if (!LIVE) { toast(READ_ONLY); return; }", send)   # the mock never goes through aiSend
@@ -300,7 +300,7 @@ console.log(JSON.stringify(out));
 let toasts = [];
 const LIVE = false, STATIC = {}; function toast(m) { toasts.push(m); }
 const code = process.argv[1];
-const api = new Function("COPY", "LIVE", "STATIC", "toast", "staticApi", "me", "P", "GLOBAL", code + "\\n; return api;")(false, LIVE, STATIC, toast, p => ({ read: p }), () => "", "garden", []);
+const api = new Function("LIVE", "STATIC", "toast", "staticApi", "me", "P", "GLOBAL", code + "\\n; return api;")(LIVE, STATIC, toast, p => ({ read: p }), () => "", "garden", []);
 (async () => {
   const out = [];
   out.push(await api("/api/todo"));
