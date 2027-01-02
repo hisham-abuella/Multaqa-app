@@ -365,7 +365,7 @@ mark { background: var(--gold-soft); color: inherit; border-radius: 2px; box-sha
 
 #toast { position: fixed; bottom: calc(20px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%) translateY(8px); background: var(--deeper); color: #fff; padding: 9px 16px; border-radius: 7px; opacity: 0; transition: opacity .18s, transform .18s; pointer-events: none; max-width: min(80vw, 560px); white-space: pre-wrap; font-weight: 800; font-size: 14px; border: 1px solid rgba(255,255,255,.1); }
 #toast.show { pointer-events: auto; cursor: pointer; z-index: 160; opacity: 1; transform: translateX(-50%); }
-.ro .write { display: none !important; }
+.ro .write, #bottom > [hidden] { display: none !important; }
 
 @media (max-width: 1000px) {
   .editgrid { grid-template-columns: 1fr; }
@@ -453,6 +453,7 @@ mark { background: var(--gold-soft); color: inherit; border-radius: 2px; box-sha
     padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     background: var(--deeper); color: var(--side-ink);
   }
+  #bottom:has(> #tasks[hidden]) { grid-template-columns: 1fr 1fr !important; }
   #bottom > * { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
     height: 56px; gap: 3px; border: 0; background: none; color: inherit; font: var(--type-small); text-decoration: none; }
   #bottom [aria-current] { color: var(--side-accent); font-weight: 800; }

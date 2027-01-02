@@ -1,0 +1,48 @@
+# Goes in the team's PRIVATE data repo as .github/workflows/update-copy.yml, with the list of what may be shared as
+# .github/share/garden.json. It rebuilds the view-only copy after each sync and replaces the text people see.
+# Anyone who can push to this repo can change this file and use the token. When others can push: keep this file, the
+# list and the token in a repo only the owner can write to, and read the data repo from there with a read-only key.
+# The Cloudflare token may only edit Workers KV storage: it can't change code, sign-in rules or other settings.
+name: Update the view-only copy
+
+on:
+  push:
+    branches: [main]
+    paths: ["projects/garden/**", "boards/garden*.json", ".github/share/garden.json"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-copy
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: view-only-copy               # holds the token; only the main branch may use it
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with: { path: data, ref: refs/heads/main, persist-credentials: false }      # always the newest text, also when an old run is repeated
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          repository: hisham-abuella/Multaqa-app
+          ref: FULL_COMMIT_ID                 # one exact, reviewed version of the app, never a branch
+          path: app
+          persist-credentials: false
+      - name: Build and check (stops on names, keys and personal data)
+        run: |
+          mkdir -p "$RUNNER_TEMP/share"
+          cp data/.github/share/garden.json "$RUNNER_TEMP/share/garden.json"
+          python3 app/tools/share-copy.py "$RUNNER_TEMP/share/garden.json"
+        env:
+          MULTAQA_DATA: ${{ github.workspace }}/data
+      - name: Replace the text
+        run: python3 app/tools/share-upload.py "$RUNNER_TEMP/share/garden-site"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.COPY_KV_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.COPY_ACCOUNT_ID }}
+          COPY_NAMESPACE_ID: ${{ vars.COPY_NAMESPACE_ID }}
